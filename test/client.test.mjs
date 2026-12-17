@@ -21,12 +21,10 @@ import {
   mergeGuardSnapshot,
   guardRuleView,
   reconcileGuardForm,
-  backupFieldOf,
-  backupSlotsForMode,
-  routesEquivalent,
-  reconcileModeBackups,
-  assignModeBackup,
-  backupAliasOptions,
+  validateDraftModels,
+  modelCandidatesOf,
+  primaryModelRoute,
+  costBoundAliases,
   defaultCostScheduler,
   defaultCostPeak,
   validateCostScheduler,
@@ -111,8 +109,10 @@ assert.equal(zhMeta.description.includes('不会删除'), true, 'uninstall copy 
 assert.equal(zhMeta.description.includes('恢复上次已应用的版本'), true)
 assert.equal(enMeta.description.includes('remain'), true)
 assert.equal(enMeta.description.includes('restores the last applied version'), true)
-assert.ok(zhMeta.description.includes('备选模型') && zhMeta.description.includes('按顺序接替'), 'zh description should mention backup models')
-assert.ok(enMeta.description.includes('backup models') && enMeta.description.includes('take over in order'), 'en description should mention backup models')
+assert.ok(zhMeta.description.includes('每个模型别名') && zhMeta.description.includes('候选模型') && zhMeta.description.includes('角色只绑定一个模型别名'), 'zh description should explain candidates inside each alias')
+assert.ok(enMeta.description.includes('primary model') && enMeta.description.includes('candidate backups') && enMeta.description.includes('binds a single alias'), 'en description should explain candidates inside each alias')
+assert.equal(zhMeta.description.includes('协作模式可为已配置的角色设置最多两个备选模型'), false, 'zh description must not keep the removed per-role backup model claim')
+assert.equal(enMeta.description.includes('Modes can give each configured role up to two backup models'), false, 'en description must not keep the removed per-role backup model claim')
 assert.ok(zhMeta.description.includes('成本调度') && zhMeta.description.includes('有效成本单位') && zhMeta.description.includes('不读取真实账单'), 'zh description should mention cost routing')
 assert.ok(enMeta.description.includes('Cost routing') && enMeta.description.includes('effective cost units') && enMeta.description.includes('does not read actual billing'), 'en description should mention cost routing')
 const icon = read('icon.svg')
@@ -197,430 +197,332 @@ const leaky = structuredClone(sample); leaky.models.analyst.apiKey = 'not-a-real
 expectCode(() => createRelayExport(leaky, validation, signature, 'rev-1'), 'credentials')
 pass('legacy relay.json import stays a safe preview; rejects secrets, malformed/dangerous data and limits; export only matches validated unchanged draft')
 
-// 2b. Role backup slots: import/export validation, defaults, UI helpers and route coupling
-const backupModels = {
+// 2b. Candidate models inside each alias: schema, validation, import/export, legacy compatibility, mode cleanup
+const candModels = {
+  worker: { candidates: [
+    { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'high' },
+    { provider: 'magpie', model: 'gpt-6.2-sol', reasoningEffort: 'low', tier: 2, price: 0.75, peakAware: true },
+  ] },
   alpha: { provider: 'magpie-responses', model: 'codex/alpha', reasoningEffort: 'high' },
-  beta: { provider: 'magpie', model: 'codex/beta' },
-  gamma: { provider: 'magpie', model: 'codex/gamma' },
-  delta: { provider: 'magpie', model: 'codex/delta' },
-  twin: { provider: 'magpie', model: 'codex/beta' },
-  solo: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+  beta: { provider: 'deepseek-account', model: 'deepseek-flash' },
 }
-const backupConfig = {
-  version: 1,
-  models: structuredClone(backupModels),
-  modes: {
-    chain: { name: '链路', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma', primaryBackups: ['delta', 'solo'], executorBackups: ['delta'], helperBackups: ['delta'], reviewerBackups: [], instruction: '保持顺序。' },
-    review: { name: '审阅', role: 'review', primary: 'alpha', primaryBackups: ['beta'] },
-    simple: { name: '简单', role: 'execute', primary: 'gamma', primaryBackups: [] },
-  },
+const candModes = {
+  chain: { name: '链路', role: 'lead', primary: 'worker', executor: 'beta', helper: 'alpha' },
+  simple: { name: '执行', role: 'execute', primary: 'alpha' },
+  review: { name: '审阅', role: 'review', primary: 'worker' },
 }
-const backupParsed = parseRelayImport(JSON.stringify(backupConfig))
-assert.deepEqual(backupParsed.config.modes.chain.primaryBackups, ['delta', 'solo'], 'backup order must be preserved')
-assert.deepEqual(backupParsed.config.modes.chain.executorBackups, ['delta'])
-assert.deepEqual(backupParsed.config.modes.chain.helperBackups, ['delta'])
-assert.equal('reviewerBackups' in backupParsed.config.modes.chain, false, 'empty backup arrays normalize away')
-assert.equal('primaryBackups' in backupParsed.config.modes.simple, false, 'empty primary backups normalize away')
-assert.deepEqual(backupParsed.config.modes.review.primaryBackups, ['beta'])
-assert.equal(JSON.stringify(backupParsed.config).includes('[]'), false, 'normalized draft never keeps empty backup arrays')
-assert.deepEqual(backupParsed.config.models, backupModels, 'backup fields must not change the models block')
-const backupSignature = stableStringify(backupParsed.config)
-const backupValidation = { ok: true, signature: backupSignature, revision: 'rev-backup', warnings: [] }
-const backupExported = createRelayExport(backupParsed.config, backupValidation, backupSignature, 'rev-backup')
-assert.deepEqual(JSON.parse(backupExported.text).modes.chain.primaryBackups, ['delta', 'solo'])
-assert.deepEqual(JSON.parse(backupExported.text).modes.review.primaryBackups, ['beta'])
-assert.deepEqual(JSON.parse(backupExported.text), backupParsed.config, 'export round-trips backups')
-assert.equal(JSON.stringify(JSON.parse(backupExported.text)).includes('[]'), false)
-const backupBrokenDraft = structuredClone(backupParsed.config)
-backupBrokenDraft.modes.chain.primaryBackups = ['ghost']
-expectCode(() => createRelayExport(backupBrokenDraft, backupValidation, backupSignature, 'rev-backup'), 'invalidBackup')
+const candConfig = { version: 1, models: candModels, modes: candModes }
+const candParsed = parseRelayImport(JSON.stringify(candConfig))
+assert.deepEqual(candParsed.config.models.worker, { candidates: [
+  { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, peakAware: false },
+  { provider: 'magpie', model: 'gpt-6.2-sol', reasoningEffort: 'low', tier: 2, price: 0.75, peakAware: true },
+] }, 'candidate form normalizes tier/peakAware defaults and optional price while preserving order')
+assert.equal('price' in candParsed.config.models.worker.candidates[0], false, 'omitted price stays omitted (not zero)')
+assert.deepEqual(candParsed.config.models.alpha, { provider: 'magpie-responses', model: 'codex/alpha', reasoningEffort: 'high' }, 'legacy shorthand keeps its old shape')
+assert.deepEqual(candParsed.config.models.beta, { provider: 'deepseek-account', model: 'deepseek-flash' })
+assert.deepEqual(candParsed.config.modes, candModes, 'modes contain only role alias bindings, no backup fields')
+assert.deepEqual(modelCandidatesOf(candParsed.config.models.worker).map(candidate => candidate.model), ['deepseek-flash', 'gpt-6.2-sol'], 'candidate order is primary then backups')
+assert.deepEqual(modelCandidatesOf(candParsed.config.models.alpha).map(candidate => candidate.model), ['codex/alpha'], 'legacy alias reads as one candidate')
+assert.deepEqual(primaryModelRoute(candParsed.config.models.worker), { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'high' }, 'primary route is the first candidate')
+assert.deepEqual(primaryModelRoute(candParsed.config.models.beta), { provider: 'deepseek-account', model: 'deepseek-flash' })
+const candSig = stableStringify(candParsed.config)
+const candVal = { ok: true, signature: candSig, revision: 'rev-cand', warnings: [] }
+const candExport = createRelayExport(candParsed.config, candVal, candSig, 'rev-cand')
+assert.deepEqual(JSON.parse(candExport.text), candParsed.config, 'export round-trips candidate models')
+assert.equal(JSON.parse(candExport.text).models.worker.candidates.length, 2)
+assert.equal('candidates' in JSON.parse(candExport.text).models.alpha, false, 'export keeps legacy shorthand as shorthand')
+assert.equal(JSON.stringify(candParsed.config).includes('Backups'), false, 'normalized config never carries mode backup fields')
+const singleZeroModel = parseRelayImport(JSON.stringify({ version: 1, models: { z: { candidates: [{ provider: 'p', model: 'm', price: 0, tier: 1 }] } }, modes: { run: { name: 'Run', role: 'execute', primary: 'z' } } }))
+assert.equal(singleZeroModel.config.models.z.candidates[0].price, 0, 'explicit zero price is preserved as a priced candidate')
+assert.equal(singleZeroModel.config.models.z.candidates[0].tier, 1)
+assert.equal(singleZeroModel.config.models.z.candidates[0].peakAware, false)
+const candDraft = validateDraftModels({ worker: { candidates: [
+  { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: '0.75', peakAware: true },
+  { provider: 'magpie', model: 'gpt-6.2-sol', reasoningEffort: 'low', price: '' },
+] } }, { allowNumericText: true })
+assert.equal(candDraft.ok, true)
+assert.deepEqual(candDraft.models.worker.candidates[0], { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.75, peakAware: true }, 'editor numeric price text normalizes to a number')
+assert.deepEqual(candDraft.models.worker.candidates[1], { provider: 'magpie', model: 'gpt-6.2-sol', reasoningEffort: 'low', tier: 3, peakAware: false }, 'empty editor price normalizes to omitted price and default tier 3')
+assert.equal(candDraft.models.worker.candidates[1].price, undefined, 'empty editor price is not treated as zero')
+const candDraftBad = validateDraftModels({ worker: { candidates: [{ provider: 'magpie', model: 'deepseek-flash', tier: 3, price: '-1' }] } }, { allowNumericText: true })
+assert.equal(candDraftBad.ok, false)
+assert.equal(candDraftBad.errors[0].alias, 'worker')
+assert.equal(candDraftBad.errors[0].path, 'candidates[0].price')
+assert.equal(candDraftBad.errors[0].code, 'invalidCandidate')
+assert.equal(validateDraftModels({ worker: { candidates: [{ provider: 'magpie', model: 'deepseek-flash', price: '0.5' }] } }).ok, false, 'strict import model validation rejects numeric strings')
 
-const backupEmptyUnbound = structuredClone(backupConfig)
-backupEmptyUnbound.modes.simple.helperBackups = []
-backupEmptyUnbound.modes.simple.reviewerBackups = []
-const backupEmptyParsed = parseRelayImport(JSON.stringify(backupEmptyUnbound))
-assert.equal('helperBackups' in backupEmptyParsed.config.modes.simple, false, 'empty backups on an unconfigured optional slot are accepted and omitted')
-assert.equal('reviewerBackups' in backupEmptyParsed.config.modes.simple, false)
-const backupEmptyReview = structuredClone(backupConfig)
-backupEmptyReview.modes.review.primaryBackups = []
-assert.equal('primaryBackups' in parseRelayImport(JSON.stringify(backupEmptyReview)).config.modes.review, false)
-const backupCross = structuredClone(backupConfig)
-backupCross.modes.chain.executorBackups = ['alpha']
-backupCross.modes.chain.helperBackups = ['alpha']
-const backupCrossParsed = parseRelayImport(JSON.stringify(backupCross))
-assert.deepEqual(backupCrossParsed.config.modes.chain.executorBackups, ['alpha'], 'cross-slot aliases are allowed')
-assert.deepEqual(backupCrossParsed.config.modes.chain.helperBackups, ['alpha'])
-const backupUnboundRole = structuredClone(backupConfig)
-backupUnboundRole.modes.simple.helper = 'gamma'
-backupUnboundRole.modes.simple.helperBackups = ['beta']
-assert.deepEqual(parseRelayImport(JSON.stringify(backupUnboundRole)).config.modes.simple.helperBackups, ['beta'], 'a newly configured helper slot may carry backups')
-
-const expectInvalidBackup = (mutate, label) => {
-  const draft = structuredClone(backupConfig)
-  mutate(draft)
-  assert.throws(() => parseRelayImport(JSON.stringify(draft)), error => {
-    assert.ok(error instanceof RelayFormatError, label + ': expected RelayFormatError')
-    assert.equal(error.code, 'invalidBackup', label)
-    assert.equal(typeof error.params.path, 'string', label + ': invalidBackup needs a path')
+const expectInvalidModel = (mutate, code, pathPart) => {
+  const raw = structuredClone(candConfig)
+  mutate(raw)
+  assert.throws(() => parseRelayImport(JSON.stringify(raw)), error => {
+    assert.ok(error instanceof RelayFormatError, 'expected RelayFormatError for ' + code)
+    assert.equal(error.code, code, code + ' ' + JSON.stringify(error.params))
+    if (pathPart) assert.ok(String(error.params && error.params.path).includes(pathPart), 'expected path ' + pathPart + ' in ' + JSON.stringify(error.params))
     return true
-  }, label)
+  }, code + ' at ' + pathPart)
 }
-expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['delta', 'solo', 'beta'] }, 'more than two backups')
-expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['alpha'] }, 'backup equals the slot primary')
-expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['delta', 'delta'] }, 'duplicate backup within one slot')
-expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['ghost'] }, 'unknown backup alias')
-expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['delta', 7] }, 'non-string backup alias')
-expectInvalidBackup(d => { d.modes.chain.primaryBackups = 'delta' }, 'backup field must be an array')
-expectInvalidBackup(d => { d.modes.chain.primaryBackups = [null] }, 'null backup alias')
-expectInvalidBackup(d => { d.modes.chain.executorBackups = ['beta'] }, 'backup equals executor primary')
-expectInvalidBackup(d => { d.modes.review.primaryBackups = ['alpha'] }, 'review backup equals review primary')
-expectInvalidBackup(d => { d.modes.review.primary = 'beta'; d.modes.review.primaryBackups = ['twin'] }, 'backup route equals the slot primary route with a different alias')
-expectInvalidBackup(d => { d.modes.review.primaryBackups = ['beta', 'twin'] }, 'Backup 2 route equals Backup 1 route with a different alias')
-expectInvalidBackup(d => { d.modes.chain.executorBackups = ['twin'] }, 'executor backup route equals the executor primary route')
-expectInvalidBackup(d => { d.modes.simple.helperBackups = ['beta'] }, 'backup on an unbound helper slot')
-expectInvalidBackup(d => { d.modes.simple.reviewerBackups = ['beta'] }, 'backup on an unbound reviewer slot')
-expectInvalidBackup(d => { d.modes.review.executorBackups = [] }, 'review mode rejects even empty executor backups')
-expectInvalidBackup(d => { d.modes.review.helperBackups = ['beta'] }, 'review mode rejects helper backups')
-expectInvalidBackup(d => { d.modes.review.reviewerBackups = ['beta'] }, 'review mode rejects reviewer backups')
-expectInvalidBackup(d => {
-  d.modes.pair = { name: '配对', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin', executorBackups: ['delta'], helperBackups: ['solo'] }
-}, 'equivalent executor/helper routes need identical backup lists')
-expectInvalidBackup(d => {
-  d.modes.pair = { name: '配对', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin', executorBackups: ['delta'] }
-}, 'equivalent routes with only one backup list')
-const backupReviewDelegated = structuredClone(backupConfig)
-backupReviewDelegated.modes.review.executor = 'beta'
-expectCode(() => parseRelayImport(JSON.stringify(backupReviewDelegated)), 'reviewDelegation')
-const backupCoupled = structuredClone(backupConfig)
-backupCoupled.modes.pair = { name: '配对', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin', executorBackups: ['delta', 'solo'], helperBackups: ['delta', 'solo'] }
-const backupCoupledParsed = parseRelayImport(JSON.stringify(backupCoupled))
-assert.deepEqual(backupCoupledParsed.config.modes.pair.executorBackups, ['delta', 'solo'])
-assert.deepEqual(backupCoupledParsed.config.modes.pair.helperBackups, ['delta', 'solo'])
-const backupCoupledEmpty = structuredClone(backupConfig)
-backupCoupledEmpty.modes.pair = { name: '配对', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin', executorBackups: [], helperBackups: [] }
-const backupCoupledEmptyParsed = parseRelayImport(JSON.stringify(backupCoupledEmpty))
-assert.equal('executorBackups' in backupCoupledEmptyParsed.config.modes.pair, false)
-assert.equal('helperBackups' in backupCoupledEmptyParsed.config.modes.pair, false)
-
-// Pure helpers used by the Flow editor
-assert.equal(backupFieldOf('primary'), 'primaryBackups')
-assert.equal(backupFieldOf('executor'), 'executorBackups')
-assert.equal(backupFieldOf('helper'), 'helperBackups')
-assert.equal(backupFieldOf('reviewer'), 'reviewerBackups')
-assert.equal(backupFieldOf('other'), null)
-assert.deepEqual(backupSlotsForMode({ role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma' }), ['primary', 'executor', 'helper'])
-assert.deepEqual(backupSlotsForMode({ role: 'review', primary: 'alpha' }), ['primary'], 'review modes only allow primary backups')
-assert.deepEqual(backupSlotsForMode({ role: 'execute', primary: 'alpha', helper: 'gamma' }), ['primary', 'helper'])
-assert.deepEqual(backupSlotsForMode({ role: 'lead', primary: 'alpha', executor: 'beta', helper: '', reviewer: 'delta' }), ['primary', 'executor', 'reviewer'])
-assert.deepEqual(backupSlotsForMode(null), [])
-const routeProbe = { sameA: { provider: 'p', model: 'm' }, sameB: { provider: 'p', model: 'm' }, high: { provider: 'p', model: 'm', reasoningEffort: 'high' }, other: { provider: 'q', model: 'm' } }
-assert.equal(routesEquivalent(routeProbe, 'sameA', 'sameB'), true)
-assert.equal(routesEquivalent(routeProbe, 'sameA', 'high'), false, 'missing effort is not the same route as high')
-assert.equal(routesEquivalent(routeProbe, 'sameA', 'other'), false)
-assert.equal(routesEquivalent(routeProbe, 'missing', 'sameB'), false)
-assert.equal(routesEquivalent(backupModels, 'beta', 'twin'), true)
-const backupOptionNames = ['alpha', 'beta', 'gamma', 'delta']
-const backupOptionMode = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma' }
-assert.deepEqual(backupAliasOptions(backupOptionMode, 'primary', 0, backupOptionNames, backupModels), ['beta', 'gamma', 'delta'])
-backupOptionMode.primaryBackups = ['beta', 'gamma']
-assert.deepEqual(backupAliasOptions(backupOptionMode, 'primary', 0, backupOptionNames, backupModels), ['beta', 'delta'], 'Backup 1 hides the alias chosen in Backup 2')
-assert.deepEqual(backupAliasOptions(backupOptionMode, 'primary', 1, backupOptionNames, backupModels), ['gamma', 'delta'], 'Backup 2 hides the alias chosen in Backup 1')
-assert.deepEqual(backupAliasOptions(backupOptionMode, 'helper', 0, backupOptionNames, backupModels), ['alpha', 'beta', 'delta'], 'helper primary is hidden; other slots are allowed')
-assert.deepEqual(backupAliasOptions({ role: 'review', primary: 'alpha' }, 'executor', 0, backupOptionNames, backupModels), [])
-assert.deepEqual(backupAliasOptions(backupOptionMode, 'primary', 2, backupOptionNames, backupModels), [])
-const backupOptionSyncMode = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin' }
-assert.deepEqual(backupAliasOptions(backupOptionSyncMode, 'executor', 0, ['beta', 'gamma', 'twin', 'delta'], backupModels), ['gamma', 'delta'], 'shared executor/helper routes hide the sibling primary')
-assert.deepEqual(backupAliasOptions(backupOptionSyncMode, 'helper', 0, ['beta', 'gamma', 'twin', 'delta'], backupModels), ['gamma', 'delta'])
-
-const backupAssignMode = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma' }
-assert.equal(assignModeBackup(backupAssignMode, 'primary', 0, '', backupOptionNames, backupModels), backupAssignMode)
-assert.equal('primaryBackups' in backupAssignMode, false, 'choosing None must not create an empty backup field')
-assignModeBackup(backupAssignMode, 'primary', 0, 'beta', backupOptionNames, backupModels)
-assert.deepEqual(backupAssignMode.primaryBackups, ['beta'])
-assignModeBackup(backupAssignMode, 'primary', 1, 'gamma', backupOptionNames, backupModels)
-assert.deepEqual(backupAssignMode.primaryBackups, ['beta', 'gamma'])
-assignModeBackup(backupAssignMode, 'primary', 0, 'gamma', backupOptionNames, backupModels)
-assert.deepEqual(backupAssignMode.primaryBackups, ['beta', 'gamma'], 'duplicate choices are ignored')
-assignModeBackup(backupAssignMode, 'primary', 0, 'alpha', backupOptionNames, backupModels)
-assert.deepEqual(backupAssignMode.primaryBackups, ['beta', 'gamma'], 'the slot primary cannot become a backup')
-assignModeBackup(backupAssignMode, 'primary', 0, 'ghost', backupOptionNames, backupModels)
-assert.deepEqual(backupAssignMode.primaryBackups, ['beta', 'gamma'], 'unknown aliases are ignored')
-assignModeBackup(backupAssignMode, 'primary', 0, '', backupOptionNames, backupModels)
-assert.deepEqual(backupAssignMode.primaryBackups, ['gamma'], 'clearing Backup 1 promotes Backup 2 to keep order contiguous')
-assignModeBackup(backupAssignMode, 'primary', 0, '', backupOptionNames, backupModels)
-assert.equal('primaryBackups' in backupAssignMode, false, 'clearing the last backup removes the field')
-
-const backupUnboundMode = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta' }
-assignModeBackup(backupUnboundMode, 'helper', 0, 'delta', backupOptionNames, backupModels)
-assert.equal('helperBackups' in backupUnboundMode, false, 'unbound roles cannot keep backups')
-const backupReviewMode = { name: 'x', role: 'review', primary: 'alpha' }
-assignModeBackup(backupReviewMode, 'executor', 0, 'beta', backupOptionNames, backupModels)
-assert.equal('executorBackups' in backupReviewMode, false, 'review modes cannot gain delegation backups')
-assignModeBackup(backupReviewMode, 'primary', 0, 'beta', backupOptionNames, backupModels)
-assert.deepEqual(backupReviewMode.primaryBackups, ['beta'])
-const backupPrimaryChange = { name: 'x', role: 'execute', primary: 'alpha', primaryBackups: ['beta', 'gamma'] }
-backupPrimaryChange.primary = 'beta'
-reconcileModeBackups(backupPrimaryChange, backupModels)
-assert.deepEqual(backupPrimaryChange.primaryBackups, ['gamma'], 'changing the primary drops its alias from backups')
-const backupDropTarget = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma', executorBackups: ['delta'], helperBackups: ['delta'] }
-delete backupDropTarget.helper
-reconcileModeBackups(backupDropTarget, backupModels)
-assert.equal('helperBackups' in backupDropTarget, false, 'removing a role target removes its backups')
-assert.deepEqual(backupDropTarget.executorBackups, ['delta'])
-
-const syncModels = { a: { provider: 'p', model: 'm' }, b: { provider: 'p', model: 'm' }, c: { provider: 'q', model: 'n' }, d: { provider: 'r', model: 'n' }, e: { provider: 'q', model: 'n' } }
-const syncAliases = ['a', 'b', 'c', 'd', 'e']
-const backupSyncMode = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'b' }
-assignModeBackup(backupSyncMode, 'executor', 0, 'd', syncAliases, syncModels)
-assert.deepEqual(backupSyncMode.executorBackups, ['d'])
-assert.deepEqual(backupSyncMode.helperBackups, ['d'], 'equivalent executor/helper routes keep identical backup lists')
-assignModeBackup(backupSyncMode, 'helper', 1, 'c', syncAliases, syncModels)
-assert.deepEqual(backupSyncMode.executorBackups, ['d', 'c'], 'editing helper backups mirrors them to executor')
-assert.deepEqual(backupSyncMode.helperBackups, ['d', 'c'])
-assignModeBackup(backupSyncMode, 'executor', 0, '', syncAliases, syncModels)
-assert.deepEqual(backupSyncMode.executorBackups, ['c'])
-assert.deepEqual(backupSyncMode.helperBackups, ['c'])
-assert.deepEqual(backupAliasOptions(backupSyncMode, 'executor', 1, syncAliases, syncModels), ['d'], 'options hide aliases whose route matches the earlier backup')
-assignModeBackup(backupSyncMode, 'helper', 1, 'e', syncAliases, syncModels)
-assert.deepEqual(backupSyncMode.executorBackups, ['c'], 'a second backup with the same route as Backup 1 is ignored')
-assert.deepEqual(backupSyncMode.helperBackups, ['c'])
-const backupIndependentMode = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'c' }
-assignModeBackup(backupIndependentMode, 'executor', 0, 'd', syncAliases, syncModels)
-assert.deepEqual(backupIndependentMode.executorBackups, ['d'])
-assert.equal('helperBackups' in backupIndependentMode, false, 'different routes keep backups independent')
-const backupAssignSyncMode = { name: 'x', role: 'lead', primary: 'd', executor: 'a', helper: 'b' }
-assignModeBackup(backupAssignSyncMode, 'executor', 0, 'b', syncAliases, syncModels)
-assert.equal('executorBackups' in backupAssignSyncMode, false, 'the equivalent sibling primary cannot be chosen as a backup')
-const backupSharedSource = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'b', executorBackups: ['b', 'd'] }
-reconcileModeBackups(backupSharedSource, syncModels)
-assert.deepEqual(backupSharedSource.executorBackups, ['d'], 'shared lists drop the helper primary')
-assert.deepEqual(backupSharedSource.helperBackups, ['d'])
-const backupRouteJoin = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'c', executorBackups: ['d'] }
-backupRouteJoin.helper = 'b'
-reconcileModeBackups(backupRouteJoin, syncModels)
-assert.deepEqual(backupRouteJoin.executorBackups, ['d'], 'existing backups propagate when routes become equivalent')
-assert.deepEqual(backupRouteJoin.helperBackups, ['d'])
-const backupRouteJoinConflict = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'c', executorBackups: ['b', 'd'] }
-backupRouteJoinConflict.helper = 'b'
-reconcileModeBackups(backupRouteJoinConflict, syncModels)
-assert.deepEqual(backupRouteJoinConflict.executorBackups, ['d'], 'a backup that becomes the sibling primary is removed from both lists')
-assert.deepEqual(backupRouteJoinConflict.helperBackups, ['d'])
-const routeOptionMode = { name: 'x', role: 'review', primary: 'beta' }
-assert.deepEqual(backupAliasOptions(routeOptionMode, 'primary', 0, ['alpha', 'beta', 'gamma', 'twin', 'delta'], backupModels), ['alpha', 'gamma', 'delta'], 'an alias with the primary route is hidden even when the alias differs')
-const routeDupOptions = { name: 'x', role: 'review', primary: 'alpha', primaryBackups: ['beta'] }
-assert.deepEqual(backupAliasOptions(routeDupOptions, 'primary', 1, ['alpha', 'beta', 'gamma', 'twin', 'delta'], backupModels), ['gamma', 'delta'], 'Backup 2 hides aliases with the earlier backup route')
-const routeAssignMode = { name: 'x', role: 'review', primary: 'beta' }
-assignModeBackup(routeAssignMode, 'primary', 0, 'twin', ['alpha', 'beta', 'gamma', 'twin', 'delta'], backupModels)
-assert.equal('primaryBackups' in routeAssignMode, false, 'an alias sharing the primary route is ignored')
-const routeAssignMode2 = { name: 'x', role: 'review', primary: 'alpha' }
-assignModeBackup(routeAssignMode2, 'primary', 0, 'beta', ['alpha', 'beta', 'gamma', 'twin', 'delta'], backupModels)
-assert.deepEqual(routeAssignMode2.primaryBackups, ['beta'])
-assignModeBackup(routeAssignMode2, 'primary', 1, 'twin', ['alpha', 'beta', 'gamma', 'twin', 'delta'], backupModels)
-assert.deepEqual(routeAssignMode2.primaryBackups, ['beta'], 'a second backup that shares the earlier route is ignored')
-const routeReconcileMode = { name: 'x', role: 'review', primary: 'alpha', primaryBackups: ['beta', 'twin', 'gamma'] }
-reconcileModeBackups(routeReconcileMode, backupModels)
-assert.deepEqual(routeReconcileMode.primaryBackups, ['beta', 'gamma'], 'reconcile drops same-route later backups and applies the two-backup limit')
-const routePrimaryReconcileMode = { name: 'x', role: 'review', primary: 'beta', primaryBackups: ['twin', 'gamma'] }
-reconcileModeBackups(routePrimaryReconcileMode, backupModels)
-assert.deepEqual(routePrimaryReconcileMode.primaryBackups, ['gamma'], 'reconcile drops backups sharing the primary route even with another alias')
-pass('role backups validate and normalize on import/export, keep empty/absent slots default, and UI helpers clear conflicts and sync equivalent executor/helper routes')
-
-// 2c. Backup UI wiring: editable selects in Flow, readonly summaries and localized help
-for (const wiring of [
-  "backupFieldOf(slot)",
-  "backupAliasOptions(m, slot, index, models, config.models)",
-  "assignModeBackup(c.modes[id], slot, index, value, models, c.models)",
-  "reconcileModeBackups(c.modes[id], c.models)",
-  "changeBackup: setModeBackup",
-  "t('flow.backupLabel', { index: index + 1 })",
-  "t('flow.backupNone')",
-  "t('flow.backupAria', { title, index: index + 1 })",
-  "t('flow.backupPickFirst')",
-  "t('flow.backupsLabel')",
-  "t('flow.backupsHelpTitle')",
-  "t('flow.backupsHelpGuard')",
-  "t('flow.backupsHelpFallback')",
-  "t('flow.backupsHelpLimits')",
-  "!changeBackup ? backupSummary(slot) : null",
-  "if (next.modes[modeId] && typeof next.modes[modeId] === 'object') reconcileModeBackups(next.modes[modeId], next.models)",
-  "h(Flow, { config: draft, mode: id, t })",
-  "badge(t('flow.backupLabel', { index: index + 1 }), 'blue')",
-  "const fallbackText = [fallback.provider, fallback.model, fallback.reasoningEffort].filter(Boolean).join(' / ')",
-  "t('guard.fallbackTitle')",
-]) assert.equal(client.includes(wiring), true, 'missing backup UI wiring: ' + wiring)
-assert.equal(client.includes("'guard.fallbackTitle': '固定回退目标'"), false)
-assert.equal(client.includes("'guard.fallbackTitle': 'Fixed fallback target'"), false)
-pass('Flow renders two backup selects for configured role slots and readonly backup summaries on the overview chain; guard page uses the new default-fallback label')
-
-// 2d. Cost routing: defaults, validation, import/export and static peak previews
-const costModels = {
-  alpha: { provider: 'magpie-responses', model: 'codex/alpha', reasoningEffort: 'high' },
-  beta: { provider: 'magpie', model: 'codex/beta' },
-  gamma: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+expectInvalidModel(c => { c.models.worker = { candidates: [] } }, 'invalidCandidate', '$.models.worker.candidates')
+expectInvalidModel(c => { c.models.worker = { candidates: 'x' } }, 'invalidType', '$.models.worker.candidates')
+expectInvalidModel(c => { c.models.worker = { candidates: [1, 2, 3, 4].map(index => ({ provider: 'p', model: 'm' + index })) } }, 'limitExceeded', '$.models.worker.candidates')
+expectInvalidModel(c => { delete c.models.worker.candidates[0].provider }, 'missingKey', '$.models.worker.candidates[0].provider')
+expectInvalidModel(c => { delete c.models.worker.candidates[0].model }, 'missingKey', '$.models.worker.candidates[0].model')
+expectInvalidModel(c => { c.models.worker.candidates[0].provider = 'bad provider!' }, 'invalidValue', '$.models.worker.candidates[0].provider')
+expectInvalidModel(c => { c.models.worker.candidates[0].model = '-bad' }, 'invalidValue', '$.models.worker.candidates[0].model')
+expectInvalidModel(c => { c.models.worker.candidates[0].reasoningEffort = 'turbo' }, 'invalidValue', '$.models.worker.candidates[0].reasoningEffort')
+expectInvalidModel(c => { c.models.worker.candidates[0].tier = 0 }, 'invalidCandidate', '$.models.worker.candidates[0].tier')
+expectInvalidModel(c => { c.models.worker.candidates[0].tier = 4 }, 'invalidCandidate', '$.models.worker.candidates[0].tier')
+expectInvalidModel(c => { c.models.worker.candidates[0].tier = 1.5 }, 'invalidCandidate', '$.models.worker.candidates[0].tier')
+expectInvalidModel(c => { c.models.worker.candidates[0].tier = '2' }, 'invalidType', '$.models.worker.candidates[0].tier')
+expectInvalidModel(c => { c.models.worker.candidates[0].price = -0.1 }, 'invalidCandidate', '$.models.worker.candidates[0].price')
+expectInvalidModel(c => { c.models.worker.candidates[0].price = NaN }, 'invalidType', '$.models.worker.candidates[0].price')
+expectInvalidModel(c => { c.models.worker.candidates[0].price = Infinity }, 'invalidType', '$.models.worker.candidates[0].price')
+for (const nonFinite of [NaN, Infinity, -Infinity]) {
+  const strictPrice = validateDraftModels({ worker: { candidates: [{ provider: 'p', model: 'm', price: nonFinite }] } })
+  assert.equal(strictPrice.ok, false)
+  assert.equal(strictPrice.errors[0].path, 'candidates[0].price')
+  assert.equal(strictPrice.errors[0].code, 'invalidCandidate')
 }
-const costBaseMode = { name: '执行', role: 'execute', primary: 'alpha' }
+expectInvalidModel(c => { c.models.worker.candidates[0].price = '0.5' }, 'invalidType', '$.models.worker.candidates[0].price')
+expectInvalidModel(c => { c.models.worker.candidates[0].peakAware = 'yes' }, 'invalidType', '$.models.worker.candidates[0].peakAware')
+expectInvalidModel(c => { c.models.worker.candidates[0].extra = true }, 'unknownKey', '$.models.worker.candidates[0].extra')
+expectInvalidModel(c => { c.models.worker.candidates[0].apiKey = 'sk-secret123456789' }, 'credentials', '$.models.worker.candidates[0].apiKey')
+expectInvalidModel(c => { c.models.worker.candidates[1] = { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'high', tier: 1, price: 2 } }, 'invalidCandidate', '$.models.worker.candidates[1]')
+expectInvalidModel(c => { c.models.worker.extra = true }, 'unknownKey', '$.models.worker.extra')
+expectInvalidModel(c => { c.models.alpha.candidates = [{ provider: 'magpie', model: 'codex/alpha' }] }, 'unknownKey', '$.models.alpha.provider')
+expectInvalidModel(c => { c.models.worker.provider = 'magpie' }, 'unknownKey', '$.models.worker.provider')
+const candDuplicateAcrossAliases = structuredClone(candConfig)
+candDuplicateAcrossAliases.models.beta = { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'high' }
+assert.equal(parseRelayImport(JSON.stringify(candDuplicateAcrossAliases)).config.models.beta.reasoningEffort, 'high', 'candidate route may repeat across aliases')
+const candDifferentEffort = structuredClone(candConfig)
+candDifferentEffort.models.worker.candidates.push({ provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'low' })
+assert.equal(parseRelayImport(JSON.stringify(candDifferentEffort)).config.models.worker.candidates.length, 3, 'same provider/model with different effort is a distinct route')
+
+for (const field of ['primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups']) {
+  for (const value of [[], ['alpha']]) {
+    const stamped = structuredClone(candConfig)
+    stamped.modes.simple[field] = value
+    assert.throws(() => parseRelayImport(JSON.stringify(stamped)), error => {
+      assert.ok(error instanceof RelayFormatError)
+      assert.equal(error.code, 'modeBackupsRemoved', 'old ' + field + ' must be rejected, never migrated')
+      assert.equal(error.params.path, '$.modes.simple.' + field)
+      return true
+    }, field + ' ' + JSON.stringify(value))
+  }
+}
+const candUnknownMode = structuredClone(candConfig); candUnknownMode.modes.simple.extra = true
+expectCode(() => parseRelayImport(JSON.stringify(candUnknownMode)), 'unknownKey')
+const candBrokenDraft = structuredClone(candParsed.config)
+candBrokenDraft.models.worker.candidates[1].provider = 'magpie'
+candBrokenDraft.models.worker.candidates[1].model = 'deepseek-flash'
+candBrokenDraft.models.worker.candidates[1].reasoningEffort = 'high'
+expectCode(() => createRelayExport(candBrokenDraft, candVal, candSig, 'rev-cand'), 'invalidCandidate')
+pass('candidate models validate/normalize inside each alias (1..3, defaults, optional price, duplicate routes) and legacy modes/shorthand stay compatible')
+
+// 2c. Candidate editor wiring, mode binding cleanup, primary route reads
+const panelSource = read('panel.js')
+const candidateWiring = [
+  "function CandidateRow({ alias, index, count, candidate, providers, onChange, onMove, onRemove, errors, call, report, busy, run, t }) {",
+  "function ModelEditor({ name, model, providers, change, call, report, busy, run, t, errors }) {",
+  'const route = candidateRoute(candidate)',
+  "const data = await call({ action: 'model', model: route })",
+  "const { ms } = await call({ action: 'test', model: route })",
+  "change(c => fn(c.models[name]))",
+  'if (!Array.isArray(m.candidates)) {',
+  'delete m.provider; delete m.model; delete m.reasoningEffort',
+  "copy.tier = 3; copy.peakAware = false",
+  "next.tier = 3; next.peakAware = false",
+  'if (list.length >= 3) return',
+  'if (list.length > 1 && index >= 0 && index < list.length) list.splice(index, 1)',
+  '[list[index], list[other]] = [list[other], list[index]]',
+  "t('candidate.add')",
+  "t('candidate.remove')",
+  "t('candidate.moveUp')",
+  "t('candidate.moveDown')",
+  "t('candidate.primaryBadge')",
+  "t('candidate.backupBadge')",
+  "t('candidate.pricePlaceholder')",
+  "t('candidate.tier')",
+  "t('candidate.peakAware')",
+  "t('candidate.unpriced')",
+  "t('candidate.keepOne')",
+  "t('candidate.addLimit')",
+  "t('candidate.testName', { alias, index: index + 1 })",
+  "t('candidate.providerAria', { index: index + 1 })",
+  "t('candidate.modelAria', { index: index + 1 })",
+  "t('candidate.effortAria', { index: index + 1 })",
+  "t('candidate.catalogAria', { index: index + 1 })",
+  "t('candidate.tierAria', { index: index + 1 })",
+  "t('candidate.priceAria', { index: index + 1 })",
+  "t('candidate.peakAwareAria', { index: index + 1 })",
+  "t('candidate.error.duplicate')",
+  "candidate.error.tier",
+  "candidate.error.price",
+  'validateDraftModels(draft.models, { allowNumericText: true })',
+  'const modelInvalid = !!(modelCheckResult && !modelCheckResult.ok)',
+  "const invalidTitle = modelInvalid ? t('candidate.fixBeforeSubmit') : costInvalid ? t('cost.fixBeforeSubmit') : undefined",
+  'canSaveDraft = canSave && dirty && !busyKey && !modelInvalid && !costInvalid',
+  'const draftState = normalizeDraftForSubmit()',
+  "draftState.scope === 'models' ? t('candidate.invalidBeforeSubmit') : t('cost.invalidBeforeSubmit')",
+  'const modelChecked = validateDraftModels(current.models, { allowNumericText: true })',
+  'next.models = modelChecked.models',
+  'errors: modelCheckResult && !modelCheckResult.ok ? modelCheckResult.errors.filter(error => error.alias === name) : []',
+  'mainRoute(model)',
+  'primaryModelRoute(model)',
+  'modelCandidatesOf(model)',
+]
+for (const wiring of candidateWiring) assert.equal(client.includes(wiring), true, 'missing candidate model wiring: ' + wiring)
+for (const stale of ['primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups', 'reconcileModeBackups', 'assignModeBackup', 'backupAliasOptions', 'backupFieldOf', 'backupSlotsForMode', 'changeBackup', 'setModeBackup', 'flow.backupLabel', 'flow.backupNone', 'flow.backupAria', 'flow.backupPickFirst', 'flow.backupsLabel', 'flow.backupsHelpTitle', 'flow.backupsHelpGuard', 'flow.backupsHelpFallback', 'flow.backupsHelpLimits', 'import.error.invalidBackup', 'cost.candidatesTitle', 'cost.candidatesEmpty', 'cost.candidateLabel', 'cost.addCandidate', 'cost.moveUp', 'cost.moveDown', 'cost.peakAwareOn', 'costScheduler.candidates.map', 'costScheduler.candidates[0]']) {
+  assert.equal(panelSource.includes(stale), false, 'removed backup/global-candidate UI/copy must not remain in panel.js: ' + stale)
+}
+for (const wiring of ["t('flow.candidateCount', { count: list.length })", "t('flow.candidateSummary', { index: index + 2", "t('flow.candidatesInAlias')", 'h(Flow, { config: draft, mode: id, t, change: setModeField })', 'h(Flow, { config: draft, mode: id, t })']) assert.equal(client.includes(wiring), true, 'missing Flow candidate summary wiring: ' + wiring)
+const panelCss = read('panel.css')
+assert.equal(panelCss.includes('.dmr-cost-candidate-grid'), false, 'removed global cost candidate table CSS must be gone')
+assert.equal(panelCss.includes('.dmr-backup'), false, 'removed mode backup CSS must be gone')
+assert.ok(panelCss.includes('.dmr-candidate-row') && panelCss.includes('.dmr-candidate-fields') && panelCss.includes('.dmr-candidate-pricing'), 'candidate editor CSS should exist')
+pass('model alias candidate editor wiring, Flow readonly candidate summary, primary-route diagnostics and removal of mode/global backup UI are in place')
+// 2d. Cost scheduling policy (no global candidates) and role-bound alias candidate previews
 const costDefault = defaultCostScheduler()
-assert.deepEqual(costDefault, { enabled: true, timezone: 'Asia/Shanghai', peak: { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }], multiplier: 2, skipDates: [] }, candidates: [], roleTiers: { executor: 3, helper: 1 } }, 'cost defaults must match the backend contract')
+assert.deepEqual(costDefault, { enabled: true, timezone: 'Asia/Shanghai', peak: { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }], multiplier: 2, skipDates: [] }, roleTiers: { executor: 3, helper: 1 } }, 'cost defaults hold only scheduling fields; candidates live on aliases')
+assert.equal('candidates' in costDefault, false, 'costScheduler must not contain global candidates')
 assert.deepEqual(defaultCostPeak(), costDefault.peak)
-assert.deepEqual(validateCostScheduler(costDefault, costModels), { ok: true, settings: costDefault, errors: [] })
-assert.equal('costScheduler' in parseRelayImport(JSON.stringify({ version: 1, models: costModels, modes: { simple: costBaseMode } })).config, false, 'legacy drafts without costScheduler stay valid and unchanged')
-assert.deepEqual(validateCostScheduler({ candidates: [] }, costModels).settings, { enabled: true, timezone: 'Asia/Shanghai', candidates: [], roleTiers: { executor: 3, helper: 1 } }, 'optional fields default and omitted peak means no peak policy')
-assert.equal('peak' in validateCostScheduler({ candidates: [] }, costModels).settings, false)
-assert.deepEqual(validateCostScheduler({ candidates: [], roleTiers: { executor: 2 } }, costModels).settings.roleTiers, { executor: 2, helper: 1 }, 'partial roleTiers keep defaults for missing roles')
+assert.deepEqual(validateCostScheduler(costDefault), { ok: true, settings: costDefault, errors: [] })
+assert.deepEqual(validateCostScheduler({ enabled: false }).settings, { enabled: false, timezone: 'Asia/Shanghai', roleTiers: { executor: 3, helper: 1 } }, 'disabled policy may omit timezone/peak and defaults roleTiers')
+assert.equal('peak' in validateCostScheduler({ enabled: false }).settings, false)
+assert.deepEqual(validateCostScheduler({}).settings, { enabled: true, timezone: 'Asia/Shanghai', roleTiers: { executor: 3, helper: 1 } }, 'an empty object is a valid policy with no peak')
+assert.deepEqual(validateCostScheduler({ roleTiers: { executor: 2 } }).settings.roleTiers, { executor: 2, helper: 1 }, 'partial roleTiers keep defaults for missing roles')
+assert.equal('costScheduler' in parseRelayImport(JSON.stringify({ version: 1, models: candModels, modes: { simple: candModes.simple } })).config, false, 'legacy drafts without costScheduler stay valid and unchanged')
 
 const costRawValid = {
   enabled: true,
   timezone: ' Asia/Shanghai ',
-  candidates: [
-    { alias: 'beta', tier: 1, price: 0.5, peakAware: true },
-    { alias: 'alpha', tier: 3, price: 0.75 },
-  ],
-  roleTiers: { executor: 3, helper: 1 },
+  roleTiers: { executor: 2, helper: 1 },
   peak: { weekdays: [5, 1, 3, 3, 2, 4], windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }], multiplier: 2, skipDates: ['2026-12-17', '2026-12-17'] },
 }
-const costNormalized = validateCostScheduler(costRawValid, costModels)
+const costNormalized = validateCostScheduler(costRawValid)
 assert.equal(costNormalized.ok, true)
 assert.equal(costNormalized.settings.timezone, 'Asia/Shanghai')
+assert.deepEqual(costNormalized.settings.roleTiers, { executor: 2, helper: 1 })
 assert.deepEqual(costNormalized.settings.peak.weekdays, [5, 1, 3, 3, 2, 4], 'weekday order and duplicates are preserved like the backend')
 assert.deepEqual(costNormalized.settings.peak.skipDates, ['2026-12-17', '2026-12-17'], 'skip date order and duplicates are preserved like the backend')
-assert.deepEqual(costNormalized.settings.candidates, [{ alias: 'beta', tier: 1, price: 0.5, peakAware: true }, { alias: 'alpha', tier: 3, price: 0.75, peakAware: false }], 'candidate order is preserved and peakAware defaults to false')
-const costNoSkip = validateCostScheduler({ candidates: [], peak: { weekdays: [], windows: [], multiplier: 2 } }, costModels)
+assert.equal('candidates' in costNormalized.settings, false)
+const costNoSkip = validateCostScheduler({ peak: { weekdays: [], windows: [], multiplier: 2 } })
 assert.equal(costNoSkip.ok, true)
 assert.equal('skipDates' in costNoSkip.settings.peak, false, 'an omitted skipDates stays omitted')
 assert.deepEqual(costNoSkip.settings.peak.weekdays, [], 'empty weekdays are allowed (no peak days)')
 assert.deepEqual(costNoSkip.settings.peak.windows, [], 'empty windows are allowed (no peak windows)')
-const costTextOk = validateCostScheduler({ candidates: [{ alias: 'beta', tier: 1, price: '0.75', peakAware: false }], peak: { weekdays: [], windows: [], multiplier: '2.5' } }, costModels, { allowNumericText: true })
+const costTextOk = validateCostScheduler({ peak: { weekdays: [], windows: [], multiplier: '2.5' } }, undefined, { allowNumericText: true })
 assert.equal(costTextOk.ok, true)
-assert.equal(costTextOk.settings.candidates[0].price, 0.75, 'editor text numerics normalize before submission')
-assert.equal(costTextOk.settings.peak.multiplier, 2.5)
-assert.equal(validateCostScheduler({ candidates: [{ alias: 'beta', tier: 1, price: '0.75' }] }, costModels).ok, false, 'import validation rejects numeric strings')
-assert.equal(validateCostScheduler({ candidates: [{ alias: 'beta', tier: 1, price: 0 }], peak: { weekdays: [], windows: [], multiplier: 2, skipDates: ['2028-02-29', '2026-12-17'] } }, costModels).ok, true, 'leap-day skip dates are valid')
+assert.equal(costTextOk.settings.peak.multiplier, 2.5, 'editor text multiplier normalizes before submission')
+assert.equal(validateCostScheduler({ peak: { weekdays: [], windows: [], multiplier: '2.5' } }).ok, false, 'strict validation rejects numeric strings')
+assert.equal(validateCostScheduler({ peak: { weekdays: [], windows: [], multiplier: 2, skipDates: ['2028-02-29', '2026-12-17'] } }).ok, true, 'leap-day skip dates are valid')
 
 const costExpectError = (raw, path, code, options) => {
-  const checked = validateCostScheduler(raw, costModels, options)
+  const checked = validateCostScheduler(raw, undefined, options)
   assert.equal(checked.ok, false, 'expected invalid costScheduler at ' + path)
   assert.equal(checked.settings, null, 'invalid costScheduler must not return normalized settings')
   assert.ok(checked.errors.some(item => item.path === path && item.code === code), 'expected ' + code + ' at ' + path + ', got ' + JSON.stringify(checked.errors))
 }
 costExpectError(null, '', 'object')
 costExpectError([], '', 'object')
-let costBad = structuredClone(costDefault); costBad.extra = true; costExpectError(costBad, 'extra', 'unknownField')
-costExpectError({ enabled: 'yes', candidates: [] }, 'enabled', 'boolean')
-costExpectError({}, 'candidates', 'required')
-costExpectError({ candidates: {} }, 'candidates', 'array')
-costExpectError({ candidates: Array.from({ length: 33 }, () => ({ alias: 'alpha', tier: 1, price: 0 })) }, 'candidates', 'limit')
-costExpectError({ candidates: [], timezone: 'Mars/Nowhere' }, 'timezone', 'timezone')
-costExpectError({ candidates: [], timezone: '' }, 'timezone', 'timezone')
-costExpectError({ candidates: [], timezone: 7 }, 'timezone', 'timezone')
-costExpectError({ candidates: [], roleTiers: [] }, 'roleTiers', 'object')
-costExpectError({ candidates: [], roleTiers: { executor: 4 } }, 'roleTiers.executor', 'tier')
-costExpectError({ candidates: [], roleTiers: { helper: 0 } }, 'roleTiers.helper', 'tier')
-costExpectError({ candidates: [], roleTiers: { helper: '1' } }, 'roleTiers.helper', 'tier')
-costExpectError({ candidates: [], roleTiers: { reviewer: 1 } }, 'roleTiers.reviewer', 'unknownField')
-costExpectError({ candidates: [null] }, 'candidates[0]', 'object')
-costExpectError({ candidates: [{}] }, 'candidates[0].alias', 'required')
-costExpectError({ candidates: [{ alias: 'ghost', tier: 1, price: 0 }] }, 'candidates[0].alias', 'alias')
-costExpectError({ candidates: [{ alias: 'beta', tier: 1, price: 0 }, { alias: 'beta', tier: 1, price: 0 }] }, 'candidates[1].alias', 'duplicateAlias')
-costExpectError({ candidates: [{ alias: 'beta', tier: 0, price: 0 }] }, 'candidates[0].tier', 'tier')
-costExpectError({ candidates: [{ alias: 'beta', tier: 4, price: 0 }] }, 'candidates[0].tier', 'tier')
-costExpectError({ candidates: [{ alias: 'beta', tier: 1.5, price: 0 }] }, 'candidates[0].tier', 'tier')
-costExpectError({ candidates: [{ alias: 'beta', tier: '1', price: 0 }] }, 'candidates[0].tier', 'tier')
-costExpectError({ candidates: [{ alias: 'beta', tier: 1, price: -0.1 }] }, 'candidates[0].price', 'price')
-costExpectError({ candidates: [{ alias: 'beta', tier: 1, price: '0' }] }, 'candidates[0].price', 'number')
-costExpectError({ candidates: [{ alias: 'beta', tier: 1, price: NaN }] }, 'candidates[0].price', 'number')
-costExpectError({ candidates: [{ alias: 'beta', tier: 1, price: 0, peakAware: 'yes' }] }, 'candidates[0].peakAware', 'boolean')
-costExpectError({ candidates: [{ alias: 'beta', tier: 1, price: 0, extra: true }] }, 'candidates[0].extra', 'unknownField')
-costExpectError({ candidates: [{ alias: 'beta', tier: 1 }] }, 'candidates[0].price', 'required')
-costExpectError({ candidates: [], peak: null }, 'peak', 'object')
-costExpectError({ candidates: [], peak: [] }, 'peak', 'object')
-costExpectError({ candidates: [], peak: { windows: [], multiplier: 2 } }, 'peak.weekdays', 'required')
-costExpectError({ candidates: [], peak: { weekdays: [], multiplier: 2 } }, 'peak.windows', 'required')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [] } }, 'peak.multiplier', 'required')
-costExpectError({ candidates: [], peak: { weekdays: [0], windows: [], multiplier: 2 } }, 'peak.weekdays[0]', 'weekday')
-costExpectError({ candidates: [], peak: { weekdays: [8], windows: [], multiplier: 2 } }, 'peak.weekdays[0]', 'weekday')
-costExpectError({ candidates: [], peak: { weekdays: [1.2], windows: [], multiplier: 2 } }, 'peak.weekdays[0]', 'weekday')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: 'x', multiplier: 2 } }, 'peak.windows', 'array')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [null], multiplier: 2 } }, 'peak.windows[0]', 'object')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [{ start: '9:00', end: '10:00' }], multiplier: 2 } }, 'peak.windows[0].start', 'time')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [{ start: '09:00', end: '24:00' }], multiplier: 2 } }, 'peak.windows[0].end', 'time')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [{ start: '12:00', end: '09:00' }], multiplier: 2 } }, 'peak.windows[0].end', 'windowOrder')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [{ start: '09:00', end: '09:00' }], multiplier: 2 } }, 'peak.windows[0].end', 'windowOrder')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [{ start: '09:00', end: '10:00', zone: 'x' }], multiplier: 2 } }, 'peak.windows[0].zone', 'unknownField')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [], multiplier: 0 } }, 'peak.multiplier', 'multiplier')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [], multiplier: -2 } }, 'peak.multiplier', 'multiplier')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [], multiplier: '2' } }, 'peak.multiplier', 'number')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [], multiplier: 2, skipDates: ['2026-02-30'] } }, 'peak.skipDates[0]', 'date')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [], multiplier: 2, skipDates: ['2026-2-3'] } }, 'peak.skipDates[0]', 'date')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [], multiplier: 2, skipDates: '2026-12-17' } }, 'peak.skipDates', 'array')
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [], multiplier: 2, extra: true } }, 'peak.extra', 'unknownField')
-costExpectError({ candidates: [{ alias: 'beta', tier: 1, price: '' }] }, 'candidates[0].price', 'number', { allowNumericText: true })
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [], multiplier: '' } }, 'peak.multiplier', 'number', { allowNumericText: true })
-costExpectError({ candidates: [], peak: { weekdays: [], windows: [], multiplier: 'abc' } }, 'peak.multiplier', 'number', { allowNumericText: true })
+costExpectError({ enabled: 'yes' }, 'enabled', 'boolean')
+costExpectError({ candidates: [] }, 'candidates', 'unknownField')
+costExpectError({ candidates: [{ alias: 'beta', tier: 1, price: 0 }] }, 'candidates', 'unknownField')
+costExpectError({ timezone: 'Mars/Nowhere' }, 'timezone', 'timezone')
+costExpectError({ timezone: '' }, 'timezone', 'timezone')
+costExpectError({ timezone: 7 }, 'timezone', 'timezone')
+costExpectError({ roleTiers: [] }, 'roleTiers', 'object')
+costExpectError({ roleTiers: { executor: 4 } }, 'roleTiers.executor', 'tier')
+costExpectError({ roleTiers: { helper: 0 } }, 'roleTiers.helper', 'tier')
+costExpectError({ roleTiers: { helper: '1' } }, 'roleTiers.helper', 'tier')
+costExpectError({ roleTiers: { reviewer: 1 } }, 'roleTiers.reviewer', 'unknownField')
+costExpectError({ peak: null }, 'peak', 'object')
+costExpectError({ peak: [] }, 'peak', 'object')
+costExpectError({ peak: { windows: [], multiplier: 2 } }, 'peak.weekdays', 'required')
+costExpectError({ peak: { weekdays: [], multiplier: 2 } }, 'peak.windows', 'required')
+costExpectError({ peak: { weekdays: [], windows: [] } }, 'peak.multiplier', 'required')
+costExpectError({ peak: { weekdays: [0], windows: [], multiplier: 2 } }, 'peak.weekdays[0]', 'weekday')
+costExpectError({ peak: { weekdays: [8], windows: [], multiplier: 2 } }, 'peak.weekdays[0]', 'weekday')
+costExpectError({ peak: { weekdays: [1.2], windows: [], multiplier: 2 } }, 'peak.weekdays[0]', 'weekday')
+costExpectError({ peak: { weekdays: [], windows: 'x', multiplier: 2 } }, 'peak.windows', 'array')
+costExpectError({ peak: { weekdays: [], windows: [null], multiplier: 2 } }, 'peak.windows[0]', 'object')
+costExpectError({ peak: { weekdays: [], windows: [{ start: '9:00', end: '10:00' }], multiplier: 2 } }, 'peak.windows[0].start', 'time')
+costExpectError({ peak: { weekdays: [], windows: [{ start: '09:00', end: '24:00' }], multiplier: 2 } }, 'peak.windows[0].end', 'time')
+costExpectError({ peak: { weekdays: [], windows: [{ start: '12:00', end: '09:00' }], multiplier: 2 } }, 'peak.windows[0].end', 'windowOrder')
+costExpectError({ peak: { weekdays: [], windows: [{ start: '09:00', end: '09:00' }], multiplier: 2 } }, 'peak.windows[0].end', 'windowOrder')
+costExpectError({ peak: { weekdays: [], windows: [{ start: '09:00', end: '10:00', zone: 'x' }], multiplier: 2 } }, 'peak.windows[0].zone', 'unknownField')
+costExpectError({ peak: { weekdays: [], windows: [], multiplier: 0 } }, 'peak.multiplier', 'multiplier')
+costExpectError({ peak: { weekdays: [], windows: [], multiplier: -2 } }, 'peak.multiplier', 'multiplier')
+costExpectError({ peak: { weekdays: [], windows: [], multiplier: '2' } }, 'peak.multiplier', 'number')
+costExpectError({ peak: { weekdays: [], windows: [], multiplier: 'abc' } }, 'peak.multiplier', 'number', { allowNumericText: true })
+costExpectError({ peak: { weekdays: [], windows: [], multiplier: '' } }, 'peak.multiplier', 'number', { allowNumericText: true })
+costExpectError({ peak: { weekdays: [], windows: [], multiplier: 2, skipDates: ['2026-02-30'] } }, 'peak.skipDates[0]', 'date')
+costExpectError({ peak: { weekdays: [], windows: [], multiplier: 2, skipDates: ['2026-2-3'] } }, 'peak.skipDates[0]', 'date')
+costExpectError({ peak: { weekdays: [], windows: [], multiplier: 2, skipDates: '2026-12-17' } }, 'peak.skipDates', 'array')
+costExpectError({ peak: { weekdays: [], windows: [], multiplier: 2, extra: true } }, 'peak.extra', 'unknownField')
 
-const costConfigRaw = { version: 1, models: costModels, modes: { simple: costBaseMode }, costScheduler: structuredClone(costRawValid) }
+const costConfigRaw = { version: 1, models: structuredClone(candModels), modes: { simple: structuredClone(candModes.simple) }, costScheduler: structuredClone(costRawValid) }
 const costParsed = parseRelayImport(JSON.stringify(costConfigRaw))
-assert.deepEqual(costParsed.config.costScheduler, costNormalized.settings, 'import normalizes and preserves costScheduler')
-assert.deepEqual(costParsed.config.models, costModels)
-assert.deepEqual(costParsed.config.modes, { simple: costBaseMode })
+assert.deepEqual(costParsed.config.costScheduler, costNormalized.settings, 'import normalizes and preserves scheduling policy')
+assert.deepEqual(costParsed.config.models, candParsed.config.models, 'import normalizes candidate models alongside costScheduler')
+assert.deepEqual(costParsed.config.modes, { simple: candModes.simple })
+assert.equal(JSON.stringify(costParsed.config).includes('costScheduler.candidates'), false)
 const costSignature = stableStringify(costParsed.config)
 const costValidation = { ok: true, signature: costSignature, revision: 'rev-cost', warnings: [] }
 const costExported = createRelayExport(costParsed.config, costValidation, costSignature, 'rev-cost')
-assert.deepEqual(JSON.parse(costExported.text), costParsed.config, 'export round-trips costScheduler')
+assert.deepEqual(JSON.parse(costExported.text), costParsed.config, 'export round-trips costScheduler and candidate models')
 assert.deepEqual(Object.keys(JSON.parse(costExported.text)).sort(), ['costScheduler', 'models', 'modes', 'version'])
-assert.deepEqual(JSON.parse(costExported.text).costScheduler.candidates.map(candidate => candidate.alias), ['beta', 'alpha'])
+assert.equal('candidates' in JSON.parse(costExported.text).costScheduler, false)
+assert.equal(JSON.parse(costExported.text).models.worker.candidates.length, 2)
 const costBrokenDraft = structuredClone(costParsed.config)
-costBrokenDraft.costScheduler.candidates[0].alias = 'ghost'
+costBrokenDraft.costScheduler.peak.multiplier = 0
 expectCode(() => createRelayExport(costBrokenDraft, costValidation, costSignature, 'rev-cost'), 'invalidCostScheduler')
-const expectInvalidCost = (mutate, label) => {
+const expectInvalidCost = (mutate, label, expected = 'invalidCostScheduler') => {
   const raw = structuredClone(costConfigRaw)
   mutate(raw.costScheduler, raw)
   assert.throws(() => parseRelayImport(JSON.stringify(raw)), error => {
     assert.ok(error instanceof RelayFormatError, label + ': expected RelayFormatError')
-    assert.equal(error.code, 'invalidCostScheduler', label)
+    assert.equal(error.code, expected, label + ': ' + JSON.stringify(error.params))
     assert.ok(error.params && typeof error.params.path === 'string' && error.params.path.startsWith('$.costScheduler'), label + ': path ' + JSON.stringify(error.params))
     return true
   }, label)
 }
-expectInvalidCost((cost) => { delete cost.candidates }, 'missing candidates')
-expectInvalidCost((cost) => { cost.candidates = 'none' }, 'candidates not an array')
+expectInvalidCost((cost) => { cost.candidates = [] }, 'old global candidates are rejected clearly', 'costCandidatesMoved')
+expectInvalidCost((cost) => { cost.candidates = [{ alias: 'alpha', tier: 3, price: 1 }] }, 'old global candidates even with rows are rejected clearly', 'costCandidatesMoved')
+expectInvalidCost((cost) => { cost.enabled = 'yes' }, 'enabled type')
 expectInvalidCost((cost) => { cost.timezone = 'Mars/Nowhere' }, 'invalid timezone')
+expectInvalidCost((cost) => { cost.roleTiers.executor = 4 }, 'roleTier out of range')
+expectInvalidCost((cost) => { cost.roleTiers.reviewer = 1 }, 'unknown roleTier key')
 expectInvalidCost((cost) => { cost.peak.weekdays = [0] }, 'invalid weekday')
 expectInvalidCost((cost) => { cost.peak.windows[0].start = '12:00'; cost.peak.windows[0].end = '09:00' }, 'window start after end')
 expectInvalidCost((cost) => { cost.peak.multiplier = 0 }, 'multiplier must be positive')
 expectInvalidCost((cost) => { cost.peak.skipDates = ['2026-02-30'] }, 'invalid skip date')
-expectInvalidCost((cost) => { cost.roleTiers.executor = 4 }, 'roleTier out of range')
-expectInvalidCost((cost) => { cost.candidates[0].alias = 'ghost' }, 'candidate alias missing from models')
-expectInvalidCost((cost) => { cost.candidates[1].alias = 'beta' }, 'duplicate candidate alias')
-expectInvalidCost((cost) => { cost.candidates[0].tier = 0 }, 'candidate tier out of range')
-expectInvalidCost((cost) => { cost.candidates[0].price = -1 }, 'candidate price negative')
-expectInvalidCost((cost) => { cost.candidates[0].price = '0.5' }, 'candidate price must be numeric on import')
-expectInvalidCost((cost) => { cost.unknown = true }, 'unknown scheduler field')
-expectInvalidCost((cost) => { cost.candidates[0].extra = true }, 'unknown candidate field')
+expectInvalidCost((cost) => { cost.peak.extra = true }, 'unknown peak field')
 expectInvalidCost((cost, raw) => { raw.costScheduler = null }, 'null costScheduler')
+const costNoModelChanges = parseRelayImport(JSON.stringify({ version: 1, models: { alpha: { provider: 'p', model: 'm' } }, modes: { run: { name: 'Run', role: 'execute', primary: 'alpha' } }, costScheduler: { enabled: false } }))
+assert.deepEqual(costNoModelChanges.config.costScheduler, { enabled: false, timezone: 'Asia/Shanghai', roleTiers: { executor: 3, helper: 1 } }, 'disabled policy needs no peak or candidates')
 
-// Preview helpers (timezone-aware, static, no rounding)
+// Preview helpers (timezone-aware, static, no rounding; candidates come from role-bound aliases)
 const costInstant = new Date(Date.UTC(2026, 11, 17, 2, 0)) // Thursday 10:00 in Asia/Shanghai
+const costNoon = new Date(Date.UTC(2026, 11, 17, 4, 0)) // Thursday 12:00 (window end exclusive)
+const costWeekend = new Date(Date.UTC(2026, 11, 19, 2, 0)) // Saturday 10:00
 assert.deepEqual(costLocalParts(costInstant, 'Asia/Shanghai'), { weekday: 4, date: '2026-12-17', time: '10:00' })
 assert.deepEqual(costLocalParts(costInstant, 'UTC'), { weekday: 4, date: '2026-12-17', time: '02:00' })
 assert.equal(costLocalParts(costInstant, 'Mars/Nowhere'), null)
 const costPeakSettings = defaultCostScheduler()
 assert.equal(costPeakState(costPeakSettings, costInstant).inPeak, true)
 assert.equal(costPeakState(costPeakSettings, new Date(Date.UTC(2026, 11, 17, 1, 0))).inPeak, true, 'window start is inclusive')
-assert.equal(costPeakState(costPeakSettings, new Date(Date.UTC(2026, 11, 17, 4, 0))).inPeak, false, 'window end is exclusive')
-assert.equal(costPeakState(costPeakSettings, new Date(Date.UTC(2026, 11, 17, 4, 0))).reason, 'outside-window')
+assert.equal(costPeakState(costPeakSettings, costNoon).inPeak, false, 'window end is exclusive')
+assert.equal(costPeakState(costPeakSettings, costNoon).reason, 'outside-window')
 assert.equal(costPeakState(costPeakSettings, new Date(Date.UTC(2026, 11, 17, 0, 59))).inPeak, false)
 assert.equal(costPeakState(costPeakSettings, new Date(Date.UTC(2026, 11, 17, 6, 0))).inPeak, true, '14:00 starts the second window')
 assert.equal(costPeakState(costPeakSettings, new Date(Date.UTC(2026, 11, 17, 9, 59))).inPeak, true, '17:59 is inside the second window')
 assert.equal(costPeakState(costPeakSettings, new Date(Date.UTC(2026, 11, 17, 10, 0))).inPeak, false, '18:00 ends the second window')
-const costWeekendInstant = new Date(Date.UTC(2026, 11, 19, 2, 0)) // Saturday 10:00
-assert.equal(costPeakState(costPeakSettings, costWeekendInstant).inPeak, false)
-assert.equal(costPeakState(costPeakSettings, costWeekendInstant).reason, 'non-peak-weekday')
+assert.equal(costPeakState(costPeakSettings, costWeekend).inPeak, false)
+assert.equal(costPeakState(costPeakSettings, costWeekend).reason, 'non-peak-weekday')
 const costSkipSettings = { ...costPeakSettings, peak: { ...costPeakSettings.peak, skipDates: ['2026-12-17'] } }
 assert.equal(costPeakState(costSkipSettings, costInstant).inPeak, false)
 assert.equal(costPeakState(costSkipSettings, costInstant).reason, 'skip-date')
-const costNoPeakSettings = { candidates: [] }
-assert.equal(costPeakState(costNoPeakSettings, costInstant).inPeak, false)
-assert.equal(costPeakState(costNoPeakSettings, costInstant).reason, 'no-peak')
+assert.equal(costPeakState({ enabled: true }, costInstant).reason, 'no-peak')
 assert.equal(costPeakState({ ...costPeakSettings, timezone: 'Mars/Nowhere' }, costInstant).reason, 'invalid-timezone')
 assert.equal(costPeakState({ ...costPeakSettings, timezone: 'UTC' }, costInstant).inPeak, false, 'timezone changes the local time')
 assert.equal(costRoleTier({}, 'executor'), 3)
@@ -628,64 +530,124 @@ assert.equal(costRoleTier({}, 'helper'), 1)
 assert.equal(costRoleTier({ roleTiers: { executor: 2, helper: 3 } }, 'executor'), 2)
 assert.equal(costRoleTier({ roleTiers: { executor: 9 } }, 'executor'), 3)
 
-const costSwing = {
-  enabled: true, timezone: 'Asia/Shanghai', peak: defaultCostPeak(),
-  candidates: [
-    { alias: 'beta', tier: 1, price: 0.5, peakAware: true },
-    { alias: 'gamma', tier: 3, price: 1.5, peakAware: false },
-    { alias: 'alpha', tier: 3, price: 1, peakAware: true },
-  ], roleTiers: { executor: 3, helper: 1 },
+const previewModels = {
+  worker: { candidates: [
+    { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, peakAware: false },
+    { provider: 'magpie', model: 'gpt-6.2-sol', reasoningEffort: 'low', tier: 3, price: 1, peakAware: true },
+  ] },
+  exec: { candidates: [
+    { provider: 'p', model: 'exec-main', tier: 3, price: 1.5, peakAware: false },
+    { provider: 'p', model: 'exec-mid', tier: 2, price: 0.01, peakAware: true },
+  ] },
+  helper: { candidates: [
+    { provider: 'p', model: 'helper-main', tier: 1, price: 0.5, peakAware: true },
+    { provider: 'p', model: 'helper-alt', tier: 1, price: 0.8, peakAware: false },
+  ] },
+  plain: { provider: 'p', model: 'plain' },
+  reviewOnly: { candidates: [{ provider: 'p', model: 'review-main', tier: 3, price: 0.01, peakAware: false }] },
 }
-const costPeakPreview = costPreview(costSwing, costInstant)
+const previewModes = {
+  lead: { name: 'Lead', role: 'lead', primary: 'plain', executor: 'worker', helper: 'helper', reviewer: 'exec' },
+  run: { name: 'Run', role: 'execute', primary: 'exec', helper: 'helper' },
+  review: { name: 'Review', role: 'review', primary: 'worker', reviewer: 'reviewOnly' },
+}
+assert.deepEqual(costBoundAliases(previewModels, previewModes, 'executor'), ['worker', 'exec'], 'executor binds execute primary plus executor targets, never lead/review primary or reviewers')
+assert.deepEqual(costBoundAliases(previewModels, previewModes, 'helper'), ['helper'], 'helper binds helper targets only; reviewer aliases never participate')
+const costPeakPreview = costPreview(costPeakSettings, previewModels, previewModes, costInstant)
 assert.equal(costPeakPreview.enabled, true)
 assert.equal(costPeakPreview.peak.inPeak, true)
 assert.equal(costPeakPreview.local.time, '10:00')
-assert.equal(costPeakPreview.roles.executor.alias, 'gamma', 'peakAware false keeps its base price in peak')
-assert.equal(costPeakPreview.roles.executor.effectiveCost, 1.5)
+assert.deepEqual(costPeakPreview.bindings, { executor: ['worker', 'exec'], helper: ['helper'] })
+assert.equal(costPeakPreview.roles.executor.alias, 'exec', 'executor uses candidates of executor-bound aliases only at peak')
+assert.equal(costPeakPreview.roles.executor.effectiveCost, 1.5, 'peakAware false keeps base price in peak')
 assert.equal(costPeakPreview.roles.executor.basePrice, 1.5)
 assert.equal(costPeakPreview.roles.executor.appliedMultiplier, 1)
 assert.equal(costPeakPreview.roles.executor.peakAware, false)
 assert.equal(costPeakPreview.roles.executor.inPeak, false)
-assert.equal(costPeakPreview.roles.executor.candidateIndex, 1)
-assert.equal(costPeakPreview.roles.helper.alias, 'beta')
-assert.equal(costPeakPreview.roles.helper.effectiveCost, 1)
-assert.equal(costPeakPreview.roles.helper.basePrice, 0.5)
-assert.equal(costPeakPreview.roles.helper.appliedMultiplier, 2)
-assert.equal(costPeakPreview.roles.helper.inPeak, true)
-const costNoonPreview = costPreview(costSwing, new Date(Date.UTC(2026, 11, 17, 4, 0)))
+assert.equal(costPeakPreview.roles.executor.candidateIndex, 0)
+assert.equal(costPeakPreview.roles.executor.tier, 3)
+assert.equal(costPeakPreview.roles.helper.alias, 'helper', 'helper picks its own alias candidates and never cheaper executor-bound tiers')
+assert.equal(costPeakPreview.roles.helper.effectiveCost, 0.8, 'non-peak-aware helper-alt beats peak-priced helper-main at peak')
+assert.equal(costPeakPreview.roles.helper.basePrice, 0.8)
+assert.equal(costPeakPreview.roles.helper.appliedMultiplier, 1)
+assert.equal(costPeakPreview.roles.helper.candidateIndex, 1)
+assert.notEqual(costPeakPreview.roles.helper.alias, 'exec', 'helper must never read executor-bound alias candidates')
+assert.notEqual(costPeakPreview.roles.executor.alias, 'helper', 'executor must never read helper-bound alias candidates')
+assert.notEqual(costPeakPreview.roles.executor.effectiveCost, 0.02, 'tier-2 exec candidate is excluded for the executor tier 3 threshold')
+const costNoonPreview = costPreview(costPeakSettings, previewModels, previewModes, costNoon)
 assert.equal(costNoonPreview.peak.inPeak, false)
-assert.equal(costNoonPreview.roles.executor.alias, 'alpha')
+assert.equal(costNoonPreview.roles.executor.alias, 'worker', 'outside peak the priced backup in worker wins')
+assert.equal(costNoonPreview.roles.executor.candidateIndex, 1, 'unpriced primary is skipped; priced backup is candidate index 1')
 assert.equal(costNoonPreview.roles.executor.effectiveCost, 1)
+assert.equal(costNoonPreview.roles.executor.basePrice, 1)
+assert.equal(costNoonPreview.roles.executor.peakAware, true)
+assert.equal(costNoonPreview.roles.executor.inPeak, false)
 assert.equal(costNoonPreview.roles.executor.appliedMultiplier, 1)
-assert.equal(costNoonPreview.roles.helper.alias, 'beta')
-assert.equal(costNoonPreview.roles.helper.effectiveCost, 0.5)
-const costSwingNoPeak = { ...costSwing }; delete costSwingNoPeak.peak
-const costNoPeakPreview = costPreview(costSwingNoPeak, costInstant)
+assert.equal(costNoonPreview.roles.helper.alias, 'helper')
+assert.equal(costNoonPreview.roles.helper.candidateIndex, 0)
+assert.equal(costNoonPreview.roles.helper.effectiveCost, 0.5, 'outside peak the peak-aware helper-main is cheaper')
+assert.equal(costNoonPreview.roles.helper.basePrice, 0.5)
+assert.equal(costNoonPreview.roles.helper.appliedMultiplier, 1)
+assert.equal(costPeakPreview.roles.helper.peakAware, false)
+const costWeekendPreview = costPreview(costPeakSettings, previewModels, previewModes, costWeekend)
+assert.equal(costWeekendPreview.peak.inPeak, false)
+assert.equal(costWeekendPreview.roles.executor.alias, 'worker')
+const costSkippedPreview = costPreview(costSkipSettings, previewModels, previewModes, costInstant)
+assert.equal(costSkippedPreview.peak.reason, 'skip-date')
+assert.equal(costSkippedPreview.roles.executor.effectiveCost, 1, 'skip date disables the peak multiplier')
+const costNoPeakPreview = costPreview({ enabled: true }, previewModels, previewModes, costInstant)
 assert.equal(costNoPeakPreview.peak.reason, 'no-peak')
-assert.equal(costNoPeakPreview.roles.executor.alias, 'alpha')
+assert.equal(costNoPeakPreview.roles.executor.alias, 'worker')
 assert.equal(costNoPeakPreview.roles.executor.effectiveCost, 1)
 assert.equal(costNoPeakPreview.roles.helper.effectiveCost, 0.5)
-const costDisabledPreview = costPreview({ ...costSwing, enabled: false }, costInstant)
+const costDisabledPreview = costPreview({ ...costPeakSettings, enabled: false }, previewModels, previewModes, costInstant)
 assert.equal(costDisabledPreview.enabled, false)
 assert.equal(costDisabledPreview.roles.executor, null)
 assert.equal(costDisabledPreview.roles.helper, null)
 assert.equal(costDisabledPreview.peak.inPeak, true, 'peak state is still reported while disabled')
-const costTierPreview = costPreview({ ...costSwing, roleTiers: { executor: 3, helper: 2 } }, costInstant)
-assert.equal(costTierPreview.roles.helper.alias, 'gamma', 'helper minimum tier excludes tier-1 candidates')
-assert.equal(costTierPreview.roles.helper.effectiveCost, 1.5)
-const costTieA = { enabled: true, timezone: 'Asia/Shanghai', peak: defaultCostPeak(), candidates: [{ alias: 'gamma', tier: 3, price: 1, peakAware: true }, { alias: 'alpha', tier: 3, price: 2, peakAware: false }], roleTiers: { executor: 3, helper: 1 } }
-assert.equal(costPreview(costTieA, costInstant).roles.executor.alias, 'gamma', 'equal effective cost keeps candidate order')
-assert.equal(costPreview(costTieA, costInstant).roles.executor.effectiveCost, 2)
-const costTieB = { ...costTieA, candidates: [costTieA.candidates[1], costTieA.candidates[0]] }
-assert.equal(costPreview(costTieB, costInstant).roles.executor.alias, 'alpha', 'equal effective cost prefers the earlier candidate')
-const costNoEligible = costPreview({ ...costSwing, candidates: [{ alias: 'beta', tier: 1, price: 0.5, peakAware: false }] }, costInstant)
-assert.equal(costNoEligible.roles.executor, null)
-assert.equal(costNoEligible.roles.helper.alias, 'beta')
-const costEmptyCandidates = costPreview({ ...costSwing, candidates: [] }, costInstant)
-assert.equal(costEmptyCandidates.roles.executor, null)
-assert.equal(costEmptyCandidates.roles.helper, null)
-assert.equal(costPreview(null, costInstant).roles.executor, null)
-pass('costScheduler defaults, strict/editor validation, import/export normalization and timezone peak previews match the backend contract')
+const costTierPreview = costPreview({ ...costPeakSettings, roleTiers: { executor: 2, helper: 3 } }, previewModels, previewModes, costInstant)
+assert.equal(costTierPreview.roles.executor.alias, 'exec', 'lower executor threshold admits the cheap tier-2 candidate')
+assert.equal(costTierPreview.roles.executor.candidateIndex, 1)
+assert.equal(costTierPreview.roles.executor.tier, 2)
+assert.equal(costTierPreview.roles.executor.effectiveCost, 0.02)
+assert.equal(costTierPreview.roles.helper, null, 'helper tier 3 rejects tier-1 candidates even though helper aliases are bound')
+assert.deepEqual(costTierPreview.bindings.helper, ['helper'])
+const unpricedModels = { plain: { candidates: [{ provider: 'p', model: 'unpriced', tier: 3 }] } }
+const unpricedModes = { run: { name: 'Run', role: 'execute', primary: 'plain' } }
+const unpricedPreview = costPreview(costPeakSettings, unpricedModels, unpricedModes, costInstant)
+assert.deepEqual(unpricedPreview.bindings.executor, ['plain'])
+assert.equal(unpricedPreview.roles.executor, null, 'candidates without price never participate in cost routing')
+assert.equal(unpricedPreview.roles.helper, null)
+const noBindingsPreview = costPreview(costPeakSettings, previewModels, { review: previewModes.review }, costInstant)
+assert.deepEqual(noBindingsPreview.bindings, { executor: [], helper: [] }, 'lead/review primaries and reviewers are not scheduled')
+assert.equal(noBindingsPreview.roles.executor, null)
+assert.equal(noBindingsPreview.roles.helper, null)
+const zeroModels = { z: { candidates: [{ provider: 'p', model: 'z1', tier: 1, price: 0, peakAware: true }] } }
+const zeroPreview = costPreview(costPeakSettings, zeroModels, { run: { name: 'Run', role: 'execute', primary: 'z', helper: 'z' } }, costInstant)
+assert.equal(zeroPreview.roles.helper.alias, 'z')
+assert.equal(zeroPreview.roles.helper.basePrice, 0, 'explicit zero price participates; it is not unpriced')
+assert.equal(zeroPreview.roles.helper.effectiveCost, 0)
+assert.equal(zeroPreview.roles.helper.candidateIndex, 0)
+assert.equal(zeroPreview.roles.executor, null, 'tier-1 candidate does not meet the executor threshold')
+const tieModels = {
+  a: { candidates: [{ provider: 'p', model: 'a1', tier: 3, price: 1, peakAware: false }, { provider: 'p', model: 'a2', tier: 3, price: 1, peakAware: false }] },
+  b: { candidates: [{ provider: 'p', model: 'b1', tier: 3, price: 1, peakAware: false }] },
+  plain: { provider: 'p', model: 'plain' },
+}
+const tieSettings = { enabled: true, timezone: 'Asia/Shanghai', roleTiers: { executor: 3, helper: 1 } }
+const tieWithinAlias = costPreview(tieSettings, tieModels, { run: { role: 'execute', primary: 'a' } }, costInstant)
+assert.equal(tieWithinAlias.roles.executor.alias, 'a')
+assert.equal(tieWithinAlias.roles.executor.candidateIndex, 0, 'equal effective cost keeps candidate order within an alias')
+const tieAliasAB = costPreview(tieSettings, tieModels, { one: { role: 'execute', primary: 'a' }, two: { role: 'lead', primary: 'plain', executor: 'b' } }, costInstant)
+assert.equal(tieAliasAB.roles.executor.alias, 'a', 'equal effective cost keeps bound-alias order')
+const tieAliasBA = costPreview(tieSettings, tieModels, { one: { role: 'lead', primary: 'plain', executor: 'b' }, two: { role: 'execute', primary: 'a' } }, costInstant)
+assert.equal(tieAliasBA.roles.executor.alias, 'b', 'earlier bound alias wins an equal-cost tie')
+const costInvalidTimezonePreview = costPreview({ ...costPeakSettings, timezone: 'Mars/Nowhere' }, previewModels, previewModes, costInstant)
+assert.equal(costInvalidTimezonePreview.local, null)
+assert.equal(costInvalidTimezonePreview.peak.valid, false)
+assert.equal(costInvalidTimezonePreview.roles.executor.alias, 'worker')
+assert.equal(costInvalidTimezonePreview.roles.executor.effectiveCost, 1)
+pass('costScheduler policy excludes global candidates; static previews select priced, tier-eligible candidates from role-bound aliases only')
 
 // 2e. Cost routing UI wiring and draft gating
 const costTabMatch = client.match(/const tabs = \[[^\n]+\]/)
@@ -697,39 +659,30 @@ for (const wiring of [
   "if (page === 'cost') return h(Cost, { draft, t, change, check: costCheckResult })",
   "function Cost({ draft, t, change, check }) {",
   "c.costScheduler = defaultCostScheduler()",
-  "t('cost.enable')",
+  "validateCostScheduler(cs, draft.models, { allowNumericText: true })",
   "validateCostScheduler(draft.costScheduler, draft.models, { allowNumericText: true })",
   "const costInvalid = !!(costCheckResult && !costCheckResult.ok)",
-  "canSaveDraft = canSave && dirty && !busyKey && !costInvalid",
-  "runState.kind !== 'applied') && !costInvalid",
-  "function normalizeCostDraftForSubmit() {",
-  "const costState = normalizeCostDraftForSubmit()",
-  "if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }",
-  "next.costScheduler = checked.settings",
-  "costPreview(settings, Date.now())",
-  "t('cost.previewPeakActive', { multiplier: fmt(preview.peak.multiplier) })",
-  "'cost.previewRoleExecutor'",
-  "'cost.previewRoleHelper'",
-  "t('cost.previewNoCandidate')",
-  "t('cost.previewDisabled')",
-  "t('cost.previewUnavailable')",
-  "t('cost.candidatesEmpty')",
-  "t('cost.addCandidate')",
-  "t('cost.moveUp')",
-  "t('cost.moveDown')",
-  "t('cost.remove')",
-  "t('cost.candidateAliasAria', { index: index + 1 })",
-  "t('cost.weekday.' + day)",
-  "t('cost.peakReason.' + preview.peak.reason)",
-  "t('cost.error.' + item.code)",
+  "const canApply = canSave && validated && !runtimeForeign && !busyKey && (dirty || runState.kind !== 'applied') && !modelInvalid && !costInvalid",
+  "costPreview(settings, draft.models, draft.modes, Date.now())",
+  "t('cost.previewBoundAliases', { aliases: bound.join(' · ') })",
+  "t('cost.previewNoBound')",
+  "t('cost.previewCandidate', { index: pick.candidateIndex + 1 })",
+  "t('cost.candidatesMoved')",
+  "t('cost.previewNote')",
+  "t('cost.roleScope')",
+  "t('cost.costExplanation')",
   "t('cost.fixBeforeSubmit')",
-  "cost.candidates.push({ alias, tier: 1, price: 0, peakAware: false })",
-  "const costCheckResult = draft && draft.costScheduler ? validateCostScheduler(draft.costScheduler, draft.models, { allowNumericText: true }) : null",
 ]) assert.equal(client.includes(wiring), true, 'missing cost UI wiring: ' + wiring)
-pass('cost routing tab, default-enable action, validated draft gating and static preview are wired into the panel')
-
-
-
+for (const wiring of ["t('cost.previewBoundAliases', { aliases: bound.join(' · ') })", "t('cost.previewNoCandidate')", "t('cost.previewDisabled')", "t('cost.previewUnavailable')", "t('cost.previewDisclaimer')", "costPreview(settings, draft.models, draft.modes, Date.now())", 'draftState = normalizeDraftForSubmit()', 'validateCostScheduler(current.costScheduler, current.models, { allowNumericText: true })', 'next.costScheduler = costChecked.settings']) assert.equal(client.includes(wiring), true, 'missing cost preview/status wiring: ' + wiring)
+const costUiStart = panelSource.indexOf('function Cost({ draft, t, change, check }) {')
+const costUiEnd = panelSource.indexOf('function Center(', costUiStart)
+assert.ok(costUiStart >= 0 && costUiEnd > costUiStart, 'cost component must exist before Center')
+const costUiSource = panelSource.slice(costUiStart, costUiEnd)
+for (const forbidden of ['cost.addCandidate', 'cost.candidatesTitle', 'cost.candidateLabel', 'cost.candidatesEmpty', 'cost.peakAware', 'candidate.add', 'candidate.price', 'costScheduler.candidates', 'settings.candidates', 'cost.moveUp', 'cost.addLimit']) {
+  assert.equal(costUiSource.includes(forbidden), false, 'global candidate control/text must not remain in Cost page: ' + forbidden)
+}
+for (const required of ['dmr-cost-weekdays', 'dmr-cost-windows', 'peak.multiplier', 'roleTiers.executor', 'roleTiers.helper', 'cost.weekday.', 'cost.peakReason.']) assert.equal(costUiSource.includes(required), true, 'cost page should keep scheduling controls: ' + required)
+pass('cost routing tab/editor keeps only enabled, timezone, peak and roleTiers; preview uses bound alias candidates and draft gating is wired')
 // 3. Run-state resolution: recorded application is not the same as active routing
 const stateOf = (approved, runtime) => relayRunState({ approved, runtime }).kind
 assert.equal(stateOf(true, { appliedActive: true, draftActive: true, active: true }), 'applied')
@@ -1127,7 +1080,7 @@ for (const selected of ['other', key]) {
     assert.ok(Object.prototype.hasOwnProperty.call(zh, used), 'missing zh key ' + used)
     assert.ok(Object.prototype.hasOwnProperty.call(en, used), 'missing en key ' + used)
   }
-  const errorCodes = ['tooLarge', 'invalidJson', 'invalidShape', 'invalidVersion', 'invalidType', 'missingKey', 'missingModels', 'missingModes', 'limitExceeded', 'invalidAlias', 'invalidModeId', 'invalidValue', 'danglingReference', 'missingExecutor', 'reviewDelegation', 'credentials', 'unknownKey', 'unverified', 'invalidBackup']
+  const errorCodes = ['tooLarge', 'invalidJson', 'invalidShape', 'invalidVersion', 'invalidType', 'missingKey', 'missingModels', 'missingModes', 'limitExceeded', 'invalidAlias', 'invalidModeId', 'invalidValue', 'danglingReference', 'missingExecutor', 'reviewDelegation', 'credentials', 'unknownKey', 'unverified', 'invalidCandidate', 'modeBackupsRemoved', 'costCandidatesMoved']
   for (const suffix of errorCodes) assert.ok(Object.prototype.hasOwnProperty.call(zh, 'import.error.' + suffix), 'missing import error ' + suffix)
   for (const role of ['lead', 'execute', 'review']) assert.ok(Object.prototype.hasOwnProperty.call(zh, 'mode.role.' + role))
   for (const kind of ['apply', 'undo', 'discard', 'refresh', 'exit', 'import']) for (const part of ['title', 'body', 'button']) assert.ok(Object.prototype.hasOwnProperty.call(zh, 'confirm.' + kind + '.' + part), 'missing confirm copy ' + kind + '.' + part)
@@ -1168,14 +1121,14 @@ assert.ok(guardDictZh['guard.pathHint'].includes('~/.config/magpie/quotas.json')
 assert.ok(guardDictEn['guard.pathHint'].includes('~/.config/magpie/quotas.json') && guardDictEn['guard.pathHint'].includes('home directory') && guardDictEn['guard.pathHint'].includes('custom paths') && guardDictEn['guard.pathHint'].includes('read-only'))
 for (const phrase of ['可选的 Magpie Codex 配额守卫', '默认启用', '5%', '不读取凭据', '不修改 Magpie', '不会自动升级回 GPT', '只读']) assert.equal(guardDictZh['guard.intro'].includes(phrase), true, 'zh intro missing ' + phrase)
 for (const phrase of ['optional Magpie Codex quota guard', 'enabled by default', '5%', 'does not read credentials', 'modify Magpie', 'automatically upgrade back to GPT', 'read-only']) assert.equal(guardDictEn['guard.intro'].includes(phrase), true, 'en intro missing ' + phrase)
-for (const phrase of ['仅对此插件管理的 relay 预设', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', '备选位', '优先按备选链接替', '未配置备选', 'deepseek-account / deepseek-flash / high']) assert.equal(guardDictZh['guard.scope'].includes(phrase), true, 'zh scope missing ' + phrase)
-for (const phrase of ['relay presets managed by this plugin', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', 'backup models', 'prefers that backup chain', 'without backups', 'deepseek-account / deepseek-flash / high']) assert.equal(guardDictEn['guard.scope'].includes(phrase), true, 'en scope missing ' + phrase)
+for (const phrase of ['仅对此插件管理的 relay 预设', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', '所绑定模型别名内的候选顺序', '未配置额外候选', 'deepseek-account / deepseek-flash / high']) assert.equal(guardDictZh['guard.scope'].includes(phrase), true, 'zh scope missing ' + phrase)
+for (const phrase of ['relay presets managed by this plugin', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', 'candidate order inside the bound model alias', 'without extra candidates', 'deepseek-account / deepseek-flash / high']) assert.equal(guardDictEn['guard.scope'].includes(phrase), true, 'en scope missing ' + phrase)
 assert.equal(guardDictZh['guard.scope'].includes('回退目标固定为'), false, 'old fixed fallback copy must be gone')
 assert.equal(guardDictEn['guard.scope'].includes('fallback target is fixed'), false, 'old fixed fallback copy must be gone')
-assert.equal(guardDictZh['guard.fallbackTitle'], '默认兜底（未配置备选时）')
-assert.equal(guardDictEn['guard.fallbackTitle'], 'Default fallback (when no backups are configured)')
-for (const phrase of ['held', 'QUOTA', 'ACCOUNT_QUOTA', '不按阈值回退', '文件缺失或无效', '备选接替仅在配额守卫启用时生效', '关闭守卫不会自动切换', '不会自动切回原模型']) assert.equal(guardDictZh['guard.edges'].includes(phrase), true, 'zh edges missing ' + phrase)
-for (const phrase of ['all Codex accounts are held', 'QUOTA', 'ACCOUNT_QUOTA', 'does not trigger threshold fallback', 'missing or invalid', 'Backups apply only while the quota guard is enabled', 'turning the guard off stops automatic switching', 'never automatically switches back to the original model']) assert.equal(guardDictEn['guard.edges'].includes(phrase), true, 'en edges missing ' + phrase)
+assert.equal(guardDictZh['guard.fallbackTitle'], '默认兜底（别名未配置额外候选时）')
+assert.equal(guardDictEn['guard.fallbackTitle'], 'Default fallback (when the alias has no extra candidates)')
+for (const phrase of ['held', 'QUOTA', 'ACCOUNT_QUOTA', '不按阈值回退', '文件缺失或无效', '按别名候选顺序接替仅在配额守卫启用时生效', '关闭守卫不会自动切换', '不会自动切回原模型']) assert.equal(guardDictZh['guard.edges'].includes(phrase), true, 'zh edges missing ' + phrase)
+for (const phrase of ['all Codex accounts are held', 'QUOTA', 'ACCOUNT_QUOTA', 'does not trigger threshold fallback', 'missing or invalid', 'Following alias candidate order applies only while the quota guard is enabled', 'turning the guard off neither switches automatically nor restores the original model']) assert.equal(guardDictEn['guard.edges'].includes(phrase), true, 'en edges missing ' + phrase)
 for (const phrase of ['立即生效', '保存并应用', '模型草稿']) assert.equal(guardDictZh['guard.immediate'].includes(phrase), true, 'zh immediate missing ' + phrase)
 for (const phrase of ['takes effect immediately', 'Save & apply', 'model draft']) assert.equal(guardDictEn['guard.immediate'].includes(phrase), true, 'en immediate missing ' + phrase)
 for (const phrase of ['手动切回 GPT', '新建会话', '仍会接受守卫检查']) assert.equal(guardDictZh['guard.afterFallback'].includes(phrase), true, 'zh after-fallback missing ' + phrase)
@@ -1249,38 +1202,84 @@ assert.equal(/sk-[A-Za-z0-9_-]{8,}/.test(guardCopyAll), false, 'guard UI copy mu
 await guardLocaleHarness.dispose()
 pass('bilingual guard copy covers optional defaults, read-only scope, codex/held rules, warning states, validation and draft separation without leaking accounts or secrets')
 
-// 7. Bilingual backup copy: slot labels, None option, guard-driven takeover, default fallback and validation text
-for (const keyName of ['flow.backupLabel', 'flow.backupNone', 'flow.backupAria', 'flow.backupPickFirst', 'flow.backupsLabel', 'flow.backupsHelpTitle', 'flow.backupsHelpGuard', 'flow.backupsHelpFallback', 'flow.backupsHelpLimits', 'import.error.invalidBackup']) {
-  assert.ok(guardDictZh[keyName], 'missing zh backup key ' + keyName)
-  assert.ok(guardDictEn[keyName], 'missing en backup key ' + keyName)
+// 7. Bilingual candidate model copy: alias editor, readonly Flow summary, guard scope and migration errors
+const candidateKeys = [
+  'flow.candidateCount', 'flow.candidateSummary', 'flow.candidatesInAlias',
+  'candidate.label', 'candidate.primaryBadge', 'candidate.backupBadge', 'candidate.countBadge', 'candidate.help', 'candidate.add', 'candidate.addLimit', 'candidate.addHint',
+  'candidate.remove', 'candidate.keepOne', 'candidate.moveUp', 'candidate.moveDown', 'candidate.testName',
+  'candidate.providerAria', 'candidate.modelAria', 'candidate.effortAria', 'candidate.catalogAria',
+  'candidate.tier', 'candidate.tierAria', 'candidate.tier1', 'candidate.tier2', 'candidate.tier3',
+  'candidate.price', 'candidate.priceAria', 'candidate.pricePlaceholder', 'candidate.priceHint',
+  'candidate.peakAware', 'candidate.peakAwareAria', 'candidate.peakAwareOn', 'candidate.peakAwareOff', 'candidate.peakAwareHint',
+  'candidate.priceOverview', 'candidate.unpriced', 'candidate.pricedSummary', 'candidate.pricedSummaryPeak',
+  'candidate.error.tier', 'candidate.error.price', 'candidate.error.effort', 'candidate.error.provider', 'candidate.error.model', 'candidate.error.peakAware',
+  'candidate.error.empty', 'candidate.error.limit', 'candidate.error.duplicate', 'candidate.error.general',
+  'candidate.invalidBeforeSubmit', 'candidate.fixBeforeSubmit',
+  'import.error.invalidCandidate', 'import.error.modeBackupsRemoved', 'import.error.costCandidatesMoved',
+]
+for (const keyName of candidateKeys) {
+  assert.ok(guardDictZh[keyName], 'missing zh candidate key ' + keyName)
+  assert.ok(guardDictEn[keyName], 'missing en candidate key ' + keyName)
 }
-assert.equal(guardDictZh['flow.backupLabel'], '备选 {index}')
-assert.equal(guardDictEn['flow.backupLabel'], 'Backup {index}')
-assert.equal(guardDictZh['flow.backupNone'], '不使用')
-assert.equal(guardDictEn['flow.backupNone'], 'None')
-assert.ok(guardDictZh['flow.backupAria'].includes('{title}') && guardDictZh['flow.backupAria'].includes('{index}'))
-assert.ok(guardDictEn['flow.backupAria'].includes('{title}') && guardDictEn['flow.backupAria'].includes('{index}'))
-assert.ok(guardDictZh['flow.backupPickFirst'].includes('备选 1') && guardDictEn['flow.backupPickFirst'].includes('Backup 1'))
-for (const phrase of ['配额守卫启用', '保留阈值', 'QUOTA', 'ACCOUNT_QUOTA', '按备选 1、备选 2 的顺序', '直接 API 无法在请求前读取余额', '下一轮或后续步骤']) assert.equal(guardDictZh['flow.backupsHelpGuard'].includes(phrase), true, 'zh backup guard help missing ' + phrase)
-for (const phrase of ['quota guard is enabled', 'reserve threshold', 'QUOTA', 'ACCOUNT_QUOTA', 'Backup 1, then Backup 2', 'cannot read balances before a request', 'next turn or later steps']) assert.equal(guardDictEn['flow.backupsHelpGuard'].includes(phrase), true, 'en backup guard help missing ' + phrase)
-for (const phrase of ['不再自动追加默认 DeepSeek 兜底', '未配置备选时维持原来的默认兜底']) assert.equal(guardDictZh['flow.backupsHelpFallback'].includes(phrase), true, 'zh backup fallback help missing ' + phrase)
-for (const phrase of ['default DeepSeek fallback', 'without backups', 'previous default fallback remains']) assert.equal(guardDictEn['flow.backupsHelpFallback'].includes(phrase), true, 'en backup fallback help missing ' + phrase)
-for (const phrase of ['最多两个备选', '不能与主模型相同或互相重复', '只能为已配置的角色槽设置', '备选的路由（provider/model/reasoningEffort）不能与该槽主模型或更早的备选相同', '即使别名不同也不行', '主执行与助手的主路由相同时', '备选链必须一致', '关闭配额守卫后不会自动切换', '不会自动切回原模型']) assert.equal(guardDictZh['flow.backupsHelpLimits'].includes(phrase), true, 'zh backup limits help missing ' + phrase)
-for (const phrase of ['up to two backups', 'differ from the primary and from each other', 'configured role slot', 'route (provider/model/reasoningEffort) must differ from its slot primary and from earlier backups', 'even when the alias differs', 'executor and helper share the same primary route', 'backup lists must match', 'Turning the quota guard off stops automatic switching', 'never restored automatically']) assert.equal(guardDictEn['flow.backupsHelpLimits'].includes(phrase), true, 'en backup limits help missing ' + phrase)
-for (const phrase of ['{path}', '最多 2 个', '互不重复', '备选路由不能与该槽主模型或更早的备选相同', '即使别名不同', '主执行与助手主路由相同时']) assert.equal(guardDictZh['import.error.invalidBackup'].includes(phrase), true, 'zh invalidBackup message missing ' + phrase)
-for (const phrase of ['{path}', 'at most two', 'distinct', 'backup route must differ from its slot primary and earlier backups', 'even with a different alias', 'backup lists must match']) assert.equal(guardDictEn['import.error.invalidBackup'].includes(phrase), true, 'en invalidBackup message missing ' + phrase)
-assert.equal(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test([guardDictZh['flow.backupsHelpGuard'], guardDictEn['flow.backupsHelpGuard'], guardDictZh['import.error.invalidBackup'], guardDictEn['import.error.invalidBackup']].join('\n')), false)
-pass('bilingual backup copy covers slot labels, None option, guard-dependent takeover, default fallback and validation text')
+for (const oldKey of ['flow.backupLabel', 'flow.backupNone', 'flow.backupAria', 'flow.backupPickFirst', 'flow.backupsLabel', 'flow.backupsHelpTitle', 'flow.backupsHelpGuard', 'flow.backupsHelpFallback', 'flow.backupsHelpLimits', 'import.error.invalidBackup', 'cost.candidatesTitle', 'cost.candidatesEmpty', 'cost.candidateLabel', 'cost.addCandidate', 'cost.moveUp', 'cost.moveDown', 'cost.peakAware', 'cost.peakAwareOn', 'cost.peakAwareHint']) {
+  assert.equal(guardDictZh[oldKey], undefined, 'removed zh key must be gone: ' + oldKey)
+  assert.equal(guardDictEn[oldKey], undefined, 'removed en key must be gone: ' + oldKey)
+}
+for (const keyName of ['candidate.label', 'candidate.providerAria', 'candidate.modelAria', 'candidate.effortAria', 'candidate.tierAria', 'candidate.priceAria', 'candidate.peakAwareAria', 'candidate.testName', 'candidate.error.limit']) {
+  assert.ok(guardDictZh[keyName].includes('{index}') || guardDictZh[keyName].includes('{max}'), 'zh ' + keyName + ' placeholder')
+  assert.ok(guardDictEn[keyName].includes('{index}') || guardDictEn[keyName].includes('{max}'), 'en ' + keyName + ' placeholder')
+}
+for (const phrase of ['1–3', '主模型', '备选', '同一别名', '有效单价留空', '成本调度']) assert.equal(guardDictZh['candidate.help'].includes(phrase), true, 'zh candidate help missing ' + phrase)
+for (const phrase of ['1–3', 'primary', 'backups', 'one alias', 'empty price', 'cost routing']) assert.equal(guardDictEn['candidate.help'].includes(phrase), true, 'en candidate help missing ' + phrase)
+for (const phrase of ['继承主候选', '默认档位 3', '未定价']) assert.equal(guardDictZh['candidate.addHint'].includes(phrase), true, 'zh add hint missing ' + phrase)
+for (const phrase of ['primary candidate', 'default tier is 3', 'unpriced']) assert.equal(guardDictEn['candidate.addHint'].includes(phrase), true, 'en add hint missing ' + phrase)
+for (const phrase of ['留空', '不参与成本调度']) assert.equal(guardDictZh['candidate.pricePlaceholder'].includes(phrase), true, 'zh price placeholder missing ' + phrase)
+for (const phrase of ['Empty', 'excluded from cost routing']) assert.equal(guardDictEn['candidate.pricePlaceholder'].includes(phrase), true, 'en price placeholder missing ' + phrase)
+for (const phrase of ['未定价', '不参与成本调度']) assert.equal(guardDictZh['candidate.unpriced'].includes(phrase), true, 'zh unpriced summary missing ' + phrase)
+for (const phrase of ['Unpriced', 'excluded from cost routing']) assert.equal(guardDictEn['candidate.unpriced'].includes(phrase), true, 'en unpriced summary missing ' + phrase)
+for (const phrase of ['有限非负', '回退', '不参与成本调度']) assert.equal(guardDictZh['candidate.priceHint'].includes(phrase), true, 'zh price hint missing ' + phrase)
+for (const phrase of ['finite non-negative', 'fallback', 'excluded from cost routing']) assert.equal(guardDictEn['candidate.priceHint'].includes(phrase), true, 'en price hint missing ' + phrase)
+for (const phrase of ['价', '{price}']) assert.equal(guardDictZh['candidate.pricedSummary'].includes(phrase), true, 'zh priced summary missing ' + phrase)
+for (const phrase of ['Effective price', '{price}']) assert.equal(guardDictEn['candidate.pricedSummary'].includes(phrase), true, 'en priced summary missing ' + phrase)
+for (const phrase of ['候选模型在“模型与账号 → 模型别名”中配置', '模式角色只绑定一个别名', '不跨别名选择备选']) assert.equal(guardDictZh['flow.candidatesInAlias'].includes(phrase), true, 'zh flow hint missing ' + phrase)
+for (const phrase of ['Models & accounts → Model aliases', 'a mode role binds one alias', 'never picks backups across aliases']) assert.equal(guardDictEn['flow.candidatesInAlias'].includes(phrase), true, 'en flow hint missing ' + phrase)
+for (const phrase of ['{count}']) assert.equal(guardDictZh['flow.candidateCount'].includes(phrase), true)
+for (const phrase of ['{index}', '{model}', '{provider}', '{effort}']) assert.equal(guardDictZh['flow.candidateSummary'].includes(phrase), true)
+for (const phrase of ['{index}', '{model}', '{provider}', '{effort}']) assert.equal(guardDictEn['flow.candidateSummary'].includes(phrase), true)
+assert.ok(guardDictZh['candidate.error.duplicate'].includes('同一模型别名'))
+assert.ok(guardDictEn['candidate.error.duplicate'].includes('one alias'))
+assert.ok(guardDictZh['candidate.error.price'].includes('不参与成本调度'))
+assert.ok(guardDictEn['candidate.error.price'].includes('exclude from cost routing'))
+assert.ok(guardDictZh['candidate.keepOne'].includes('至少保留一个'))
+assert.ok(guardDictEn['candidate.keepOne'].includes('at least one'))
+assert.ok(guardDictZh['candidate.addLimit'].includes('最多 3'))
+assert.ok(guardDictEn['candidate.addLimit'].includes('at most 3'))
+for (const phrase of ['模型与账号 → 模型别名', '候选模型配置存在错误', '校验、保存或应用']) assert.equal(guardDictZh['candidate.invalidBeforeSubmit'].includes(phrase), true, 'zh candidate gate missing ' + phrase)
+for (const phrase of ['Models & accounts → Model aliases', 'Candidate models have invalid settings', 'validating, saving, or applying']) assert.equal(guardDictEn['candidate.invalidBeforeSubmit'].includes(phrase), true, 'en candidate gate missing ' + phrase)
+for (const phrase of ['{path}', '1–3', '档位', '单价', '峰时计价', '同一别名']) assert.equal(guardDictZh['import.error.invalidCandidate'].includes(phrase), true, 'zh invalidCandidate missing ' + phrase)
+for (const phrase of ['{path}', '1–3', 'tier', 'price', 'peak-aware', 'one alias']) assert.equal(guardDictEn['import.error.invalidCandidate'].includes(phrase), true, 'en invalidCandidate missing ' + phrase)
+for (const phrase of ['已移除', '*Backups', 'candidates', '模型别名']) assert.equal(guardDictZh['import.error.modeBackupsRemoved'].includes(phrase), true, 'zh modeBackupsRemoved missing ' + phrase)
+for (const phrase of ['removed', '*Backups', 'model alias']) assert.equal(guardDictEn['import.error.modeBackupsRemoved'].includes(phrase), true, 'en modeBackupsRemoved missing ' + phrase)
+for (const phrase of ['已移除', 'candidates', '模型别名']) assert.equal(guardDictZh['import.error.costCandidatesMoved'].includes(phrase), true, 'zh costCandidatesMoved missing ' + phrase)
+for (const phrase of ['removed', 'candidates', 'model alias']) assert.equal(guardDictEn['import.error.costCandidatesMoved'].includes(phrase), true, 'en costCandidatesMoved missing ' + phrase)
+const candidateCopyAll = [...candidateKeys, 'guard.scope', 'guard.edges', 'guard.fallbackTitle'].map(keyName => guardDictZh[keyName] + '\n' + guardDictEn[keyName]).join('\n')
+assert.equal(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(candidateCopyAll), false, 'candidate copy must not include an email address')
+assert.equal(/sk-[A-Za-z0-9_-]{8,}/.test(candidateCopyAll), false, 'candidate copy must not include a token-like secret')
+pass('bilingual candidate copy explains in-alias primary/backups, unpriced exclusion, duplicate/uniqueness errors and removed legacy fields')
 
-// 8. Bilingual cost routing copy: labels, validation errors, preview states and disclaimers
-for (const keyName of ['nav.cost', 'cost.heading', 'cost.badgeEnabled', 'cost.badgeDisabled', 'cost.emptyTitle', 'cost.emptyBody', 'cost.enable', 'cost.intro', 'cost.roleScope', 'cost.costExplanation', 'cost.runtimeNote', 'cost.settingsTitle', 'cost.enabled', 'cost.enabledOn', 'cost.enabledOff', 'cost.enabledHint', 'cost.timezone', 'cost.timezoneAria', 'cost.timezoneHint', 'cost.roleTiers.executor', 'cost.roleTiers.helper', 'cost.roleTierHint', 'cost.tier1', 'cost.tier2', 'cost.tier3', 'cost.peakTitle', 'cost.peakMissing', 'cost.addPeak', 'cost.weekdays', 'cost.weekdaysHint', 'cost.windows', 'cost.windowsHint', 'cost.windowStart', 'cost.windowEnd', 'cost.windowAriaStart', 'cost.windowAriaEnd', 'cost.addWindow', 'cost.removeWindow', 'cost.remove', 'cost.multiplier', 'cost.multiplierHint', 'cost.skipDates', 'cost.skipDatesPlaceholder', 'cost.skipDatesHint', 'cost.candidatesTitle', 'cost.candidateCount', 'cost.candidatesHint', 'cost.candidatesEmpty', 'cost.candidateLabel', 'cost.candidateAlias', 'cost.candidateAliasAria', 'cost.candidateTier', 'cost.candidateTierAria', 'cost.candidatePrice', 'cost.candidatePriceAria', 'cost.peakAware', 'cost.peakAwareOn', 'cost.peakAwareOff', 'cost.peakAwareHint', 'cost.chooseAlias', 'cost.invalidAliasOption', 'cost.aliasMissingHint', 'cost.addCandidate', 'cost.addLimit', 'cost.addNoAlias', 'cost.moveUp', 'cost.moveDown', 'cost.previewTitle', 'cost.previewNow', 'cost.previewPeakActive', 'cost.previewPeakInactive', 'cost.previewDisabled', 'cost.previewRoleExecutor', 'cost.previewRoleHelper', 'cost.previewRoleTier', 'cost.previewChoice', 'cost.previewEffective', 'cost.previewDetail', 'cost.previewNoCandidate', 'cost.previewUnavailable', 'cost.previewDisclaimer', 'cost.invalidBeforeSubmit', 'cost.fixBeforeSubmit', 'import.error.invalidCostScheduler']) {
+// 8. Bilingual cost routing copy: scheduling-only fields, bound aliases and migrated candidates
+for (const keyName of ['nav.cost', 'cost.heading', 'cost.badgeEnabled', 'cost.badgeDisabled', 'cost.emptyTitle', 'cost.emptyBody', 'cost.enable', 'cost.intro', 'cost.roleScope', 'cost.costExplanation', 'cost.runtimeNote', 'cost.settingsTitle', 'cost.enabled', 'cost.enabledOn', 'cost.enabledOff', 'cost.enabledHint', 'cost.timezone', 'cost.timezoneAria', 'cost.timezoneHint', 'cost.roleTiers.executor', 'cost.roleTiers.helper', 'cost.roleTierHint', 'cost.tier1', 'cost.tier2', 'cost.tier3', 'cost.peakTitle', 'cost.peakMissing', 'cost.addPeak', 'cost.weekdays', 'cost.weekdaysHint', 'cost.windows', 'cost.windowsHint', 'cost.windowStart', 'cost.windowEnd', 'cost.windowAriaStart', 'cost.windowAriaEnd', 'cost.addWindow', 'cost.removeWindow', 'cost.remove', 'cost.multiplier', 'cost.multiplierHint', 'cost.skipDates', 'cost.skipDatesPlaceholder', 'cost.skipDatesHint', 'cost.candidatesMoved', 'cost.previewTitle', 'cost.previewNow', 'cost.previewNote', 'cost.previewPeakActive', 'cost.previewPeakInactive', 'cost.previewDisabled', 'cost.previewRoleExecutor', 'cost.previewRoleHelper', 'cost.previewRoleTier', 'cost.previewChoice', 'cost.previewEffective', 'cost.previewDetail', 'cost.previewCandidate', 'cost.previewNoCandidate', 'cost.previewNoBound', 'cost.previewBoundAliases', 'cost.previewUnavailable', 'cost.previewDisclaimer', 'cost.invalidBeforeSubmit', 'cost.fixBeforeSubmit', 'import.error.invalidCostScheduler']) {
   assert.ok(guardDictZh[keyName], 'missing zh cost key ' + keyName)
   assert.ok(guardDictEn[keyName], 'missing en cost key ' + keyName)
+}
+for (const oldKey of ['cost.candidatesTitle', 'cost.candidatesEmpty', 'cost.candidateLabel', 'cost.candidateAlias', 'cost.candidatePrice', 'cost.peakAware', 'cost.addCandidate', 'cost.addLimit', 'cost.addNoAlias', 'cost.aliasMissingHint', 'cost.invalidAliasOption', 'cost.chooseAlias', 'cost.candidateCount']) {
+  assert.equal(guardDictZh[oldKey], undefined, 'zh global cost candidate key must be gone: ' + oldKey)
+  assert.equal(guardDictEn[oldKey], undefined, 'en global cost candidate key must be gone: ' + oldKey)
 }
 for (let day = 1; day <= 7; day += 1) {
   assert.ok(guardDictZh['cost.weekday.' + day] && guardDictEn['cost.weekday.' + day], 'missing cost weekday ' + day)
 }
-for (const code of ['object', 'unknownField', 'boolean', 'required', 'array', 'limit', 'alias', 'duplicateAlias', 'tier', 'number', 'price', 'timezone', 'weekday', 'time', 'windowOrder', 'multiplier', 'date']) {
+for (const code of ['object', 'unknownField', 'boolean', 'required', 'array', 'weekday', 'timezone', 'tier', 'number', 'time', 'windowOrder', 'multiplier', 'date']) {
   assert.ok(guardDictZh['cost.error.' + code], 'missing zh cost error ' + code)
   assert.ok(guardDictEn['cost.error.' + code], 'missing en cost error ' + code)
 }
@@ -1292,25 +1291,30 @@ assert.equal(guardDictZh['nav.cost'], '成本调度')
 assert.equal(guardDictEn['nav.cost'], 'Cost routing')
 assert.ok(guardDictZh['cost.tier1'].includes('轻量') && guardDictZh['cost.tier2'].includes('标准') && guardDictZh['cost.tier3'].includes('高能力'))
 assert.ok(guardDictEn['cost.tier1'].includes('Light') && guardDictEn['cost.tier2'].includes('Standard') && guardDictEn['cost.tier3'].includes('High capability'))
-for (const phrase of ['有效成本单位 / 每百万 token', '不读取真实账单']) assert.equal(guardDictZh['cost.intro'].includes(phrase), true, 'zh cost intro missing ' + phrase)
-for (const phrase of ['effective cost units per million tokens', 'does not read actual billing']) assert.equal(guardDictEn['cost.intro'].includes(phrase), true, 'en cost intro missing ' + phrase)
-for (const phrase of ['execute', 'executor', 'helper', 'lead/review', 'critic']) assert.equal(guardDictZh['cost.roleScope'].includes(phrase), true, 'zh cost scope missing ' + phrase)
-for (const phrase of ['executor tier', 'helper tier', 'lead/review', 'critic']) assert.equal(guardDictEn['cost.roleScope'].includes(phrase), true, 'en cost scope missing ' + phrase)
-for (const phrase of ['最低档位', '峰时窗口', '跳过日期', '峰时倍率', '有效成本最低', '同价按候选顺序']) assert.equal(guardDictZh['cost.costExplanation'].includes(phrase), true, 'zh cost explanation missing ' + phrase)
-for (const phrase of ['minimum tier', 'peak window', 'skip date', 'peak multiplier', 'lowest effective cost', 'candidate order breaking ties']) assert.equal(guardDictEn['cost.costExplanation'].includes(phrase), true, 'en cost explanation missing ' + phrase)
+for (const phrase of ['有效成本单位 / 每百万 token', '不读取真实账单', '模型别名']) assert.equal(guardDictZh['cost.intro'].includes(phrase), true, 'zh cost intro missing ' + phrase)
+for (const phrase of ['effective cost units per million tokens', 'does not read actual billing', 'model alias']) assert.equal(guardDictEn['cost.intro'].includes(phrase), true, 'en cost intro missing ' + phrase)
+for (const phrase of ['execute', 'executor', 'helper', 'lead/review', 'critic', '不会跨别名挑选']) assert.equal(guardDictZh['cost.roleScope'].includes(phrase), true, 'zh cost scope missing ' + phrase)
+for (const phrase of ['executor tier', 'helper tier', 'lead/review', 'critic', 'never chosen across aliases']) assert.equal(guardDictEn['cost.roleScope'].includes(phrase), true, 'en cost scope missing ' + phrase)
+for (const phrase of ['主模型', '备选', '有效单价', '最低档位', '峰时窗口', '跳过日期', '峰时倍率', '最低有效成本']) assert.equal(guardDictZh['cost.costExplanation'].includes(phrase), true, 'zh cost explanation missing ' + phrase)
+for (const phrase of ['primary', 'backups', 'configured price', 'role minimum', 'peak window', 'skip date', 'peak multiplier', 'lowest effective cost']) assert.equal(guardDictEn['cost.costExplanation'].includes(phrase), true, 'en cost explanation missing ' + phrase)
 for (const phrase of ['新 agent 创建', '手工选择模型或配额守卫回退后不会抢回', '模型草稿', '校验并保存或应用', '关闭时保留配置但不调度']) assert.equal(guardDictZh['cost.runtimeNote'].includes(phrase), true, 'zh cost runtime note missing ' + phrase)
 for (const phrase of ['new agent is created', 'quota guard fallbacks are not taken back', 'model draft', 'require validation and save or apply', 'turning it off keeps the configuration']) assert.equal(guardDictEn['cost.runtimeNote'].includes(phrase), true, 'en cost runtime note missing ' + phrase)
-for (const phrase of ['Asia/Shanghai', '09:00–12:00', '14:00–18:00', '倍率 2']) assert.equal(guardDictZh['cost.emptyBody'].includes(phrase), true, 'zh cost empty body missing ' + phrase)
-for (const phrase of ['Asia/Shanghai', '09:00–12:00', '14:00–18:00', 'multiplier 2']) assert.equal(guardDictEn['cost.emptyBody'].includes(phrase), true, 'en cost empty body missing ' + phrase)
+for (const phrase of ['Asia/Shanghai', '09:00–12:00', '14:00–18:00', '倍率 2', '模型别名']) assert.equal(guardDictZh['cost.emptyBody'].includes(phrase), true, 'zh cost empty body missing ' + phrase)
+for (const phrase of ['Asia/Shanghai', '09:00–12:00', '14:00–18:00', 'multiplier 2', 'Model aliases']) assert.equal(guardDictEn['cost.emptyBody'].includes(phrase), true, 'en cost empty body missing ' + phrase)
+for (const phrase of ['模型与账号 → 模型别名', '候选模型', '档位', '有效单价', '峰时计价', '本页只配置分时规则']) assert.equal(guardDictZh['cost.candidatesMoved'].includes(phrase), true, 'zh cost moved hint missing ' + phrase)
+for (const phrase of ['Models & accounts → Model aliases', 'Candidate models', 'tiers', 'effective prices', 'This page only configures scheduling']) assert.equal(guardDictEn['cost.candidatesMoved'].includes(phrase), true, 'en cost moved hint missing ' + phrase)
+for (const phrase of ['绑定', '最低有效价', '候选顺序']) assert.equal(guardDictZh['cost.previewNote'].includes(phrase), true, 'zh preview note missing ' + phrase)
+for (const phrase of ['bound', 'lowest effective cost', 'candidate order']) assert.equal(guardDictEn['cost.previewNote'].includes(phrase), true, 'en preview note missing ' + phrase)
 for (const phrase of ['不会自动计时', '不是真实货币', '不代表真实账单']) assert.equal(guardDictZh['cost.previewDisclaimer'].includes(phrase), true, 'zh cost preview disclaimer missing ' + phrase)
 for (const phrase of ['does not tick automatically', 'not real currency', 'actual billing']) assert.equal(guardDictEn['cost.previewDisclaimer'].includes(phrase), true, 'en cost preview disclaimer missing ' + phrase)
-for (const [name, holder] of [['{date}', 'cost.previewNow'], ['{weekday}', 'cost.previewNow'], ['{time}', 'cost.previewNow'], ['{timezone}', 'cost.previewNow'], ['{multiplier}', 'cost.previewPeakActive'], ['{alias}', 'cost.previewChoice'], ['{cost}', 'cost.previewEffective'], ['{tier}', 'cost.previewDetail'], ['{basePrice}', 'cost.previewDetail'], ['{multiplier}', 'cost.previewDetail'], ['{count}', 'cost.candidateCount'], ['{alias}', 'cost.invalidAliasOption'], ['{index}', 'cost.candidateLabel'], ['{tier}', 'cost.previewRoleTier']]) {
+for (const [name, holder] of [['{date}', 'cost.previewNow'], ['{weekday}', 'cost.previewNow'], ['{time}', 'cost.previewNow'], ['{timezone}', 'cost.previewNow'], ['{multiplier}', 'cost.previewPeakActive'], ['{alias}', 'cost.previewChoice'], ['{cost}', 'cost.previewEffective'], ['{tier}', 'cost.previewDetail'], ['{basePrice}', 'cost.previewDetail'], ['{multiplier}', 'cost.previewDetail'], ['{index}', 'cost.previewCandidate'], ['{aliases}', 'cost.previewBoundAliases'], ['{tier}', 'cost.previewRoleTier']]) {
   assert.ok(guardDictZh[holder].includes(name), 'zh ' + holder + ' missing ' + name)
   assert.ok(guardDictEn[holder].includes(name), 'en ' + holder + ' missing ' + name)
 }
 assert.ok(guardDictZh['cost.invalidBeforeSubmit'].includes('成本调度'))
 assert.ok(guardDictEn['cost.invalidBeforeSubmit'].includes('Cost routing'))
-assert.ok(guardDictZh['import.error.invalidCostScheduler'].includes('{path}') && guardDictZh['import.error.invalidCostScheduler'].includes('成本调度'))
-assert.ok(guardDictEn['import.error.invalidCostScheduler'].includes('{path}') && guardDictEn['import.error.invalidCostScheduler'].includes('cost routing'))
-pass('bilingual cost routing copy covers defaults, labeled fields, validation errors, peak reasons, preview roles and billing disclaimers')
+assert.ok(guardDictZh['import.error.invalidCostScheduler'].includes('{path}') && guardDictZh['import.error.invalidCostScheduler'].includes('模型别名'))
+assert.ok(guardDictEn['import.error.invalidCostScheduler'].includes('{path}') && guardDictEn['import.error.invalidCostScheduler'].includes('model aliases'))
+assert.equal(guardDictZh['cost.candidatesMoved'].includes('候选模型、档位、有效单价和峰时计价'), true)
+pass('bilingual cost copy keeps only scheduling fields, points candidates to model aliases and explains role-bound previews without billing claims')
 console.log('PASS  ' + checks + ' test groups passed (offline, Node built-ins only)')

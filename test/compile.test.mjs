@@ -807,179 +807,249 @@ test('compile is pure, clones model routes, and cannot leak mutations into confi
   assert.equal(Object.hasOwn(noEffort.models.analyst, 'reasoningEffort'), false);
 });
 
-test('optional per-slot backups compile in order and empty/default forms add no route fields', () => {
-  const plain = compile(fresh())[0].insert[0].config.routes['relay-quality'];
-  assert.equal(Object.hasOwn(plain, 'primaryBackups'), false);
-  assert.equal(Object.hasOwn(plain, 'targetBackups'), false);
+test('models.<alias>.candidates compile in order and keep legacy shorthand shape without extra metadata', () => {
+  const plain = compile(fresh())[0].insert[0].config.routes;
+  for (const presetId of ['relay-quality', 'relay-fast', 'relay-review', 'relay-worker', 'relay-critic']) {
+    const route = plain[presetId];
+    assert.equal(Object.hasOwn(route, 'primaryCandidates'), false, presetId + ' shorthand primary has no metadata field');
+    assert.equal(Object.hasOwn(route, 'targetCandidates'), false, presetId + ' shorthand target has no metadata field');
+    assert.equal(Object.hasOwn(route, 'primaryBackups'), false);
+    assert.equal(Object.hasOwn(route, 'targetBackups'), false);
+  }
 
   const config = fresh();
-  config.modes.quality.primaryBackups = ['worker', 'helper'];
-  config.modes.quality.executorBackups = ['analyst'];
-  config.modes.quality.helperBackups = ['analyst'];
-  config.modes.quality.reviewerBackups = ['worker', 'helper'];
+  config.models.worker = {
+    candidates: [
+      { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.2 },
+      { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low' },
+      { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 1, price: 0, peakAware: true },
+    ],
+  };
+  config.models.helper = {
+    candidates: [{ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' }],
+  };
   const routes = compile(config)[0].insert[0].config.routes;
+  const fast = routes['relay-fast'];
+  assert.deepEqual(fast.primary, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' });
+  assert.equal(Object.hasOwn(fast.primary, 'tier'), false, 'route primary remains a pure model selection');
+  assert.deepEqual(fast.primaryCandidates, [
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.2, peakAware: false },
+    { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low', tier: 3, peakAware: false },
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 1, price: 0, peakAware: true },
+  ]);
+  assert.equal(Object.hasOwn(fast.primaryCandidates[1], 'price'), false, 'omitted price is not normalized to zero or included');
+  assert.equal(fast.primaryCandidates[1].tier, 3, 'tier defaults to 3');
+  assert.equal(fast.primaryCandidates[1].peakAware, false, 'peakAware defaults to false');
+  assert.equal(fast.primaryCandidates[2].price, 0, 'explicit price zero is preserved');
+
   const quality = routes['relay-quality'];
-  assert.deepEqual(quality.primaryBackups, [config.models.worker, config.models.helper]);
-  assert.deepEqual(quality.targetBackups, {
-    relay_execute: [config.models.analyst],
-    relay_quick: [config.models.analyst],
-    relay_review: [config.models.worker, config.models.helper],
-  });
-  assert.deepEqual(quality.targets.relay_execute, config.models.worker);
-  assert.notEqual(quality.primaryBackups[0], config.models.worker, 'backup routes are cloned');
-  assert.notEqual(quality.primaryBackups[0], routes['relay-fast'].primary);
-  assert.equal(quality.primaryBackups[0].provider, 'deepseek-account');
-  assert.equal(quality.primaryBackups[0].model, 'deepseek-flash');
+  assert.deepEqual(quality.targets.relay_execute, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' });
+  assert.deepEqual(quality.targetCandidates.relay_execute, fast.primaryCandidates);
+  assert.deepEqual(quality.targets.relay_quick, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' });
+  assert.deepEqual(quality.targetCandidates.relay_quick, [
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 3, peakAware: false },
+  ], 'candidates form with one item still produces an explicit candidate metadata list');
+  assert.equal(Object.hasOwn(quality.targetCandidates, 'relay_review'), false, 'shorthand targets keep no metadata field');
 
   const single = fresh();
-  single.modes.fast.primaryBackups = ['analyst'];
-  single.modes.fast.executorBackups = [];
-  single.modes.fast.helperBackups = [];
-  const singleRoute = compile(single)[0].insert[0].config.routes['relay-fast'];
-  assert.deepEqual(singleRoute.primaryBackups, [single.models.analyst]);
-  assert.equal(Object.hasOwn(singleRoute, 'targetBackups'), false, 'empty backup arrays are omitted');
-  assert.deepEqual(singleRoute.targets, {
-    relay_review: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
-  });
+  single.models.helper = { candidates: [{ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', price: 0.4 }] };
+  single.modes.fast.primary = 'helper';
+  const singleFast = compile(single)[0].insert[0].config.routes['relay-fast'];
+  assert.deepEqual(singleFast.primaryCandidates, [
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 3, price: 0.4, peakAware: false },
+  ]);
 
-  quality.primaryBackups[0].model = 'mutated';
-  assert.equal(compile(config)[0].insert[0].config.routes['relay-quality'].primaryBackups[0].model, 'deepseek-flash');
-  assert.equal(config.models.worker.model, 'deepseek-flash');
+  assert.notEqual(fast.primaryCandidates[0], config.models.worker.candidates[0], 'candidate metadata objects are clones');
+  fast.primaryCandidates[0].model = 'mutated';
+  assert.equal(config.models.worker.candidates[0].model, 'deepseek-flash');
+  assert.equal(compile(config)[0].insert[0].config.routes['relay-fast'].primaryCandidates[0].model, 'deepseek-flash');
 
-  const sameChains = fresh();
-  sameChains.modes.quality.helper = 'worker';
-  sameChains.modes.quality.executorBackups = ['analyst'];
-  sameChains.modes.quality.helperBackups = ['analyst'];
-  assert.doesNotThrow(() => compile(sameChains), 'identical executor/helper primary and backup chains stay distinguishable');
+  const built = buildConfig(config);
+  assert.deepEqual(built.routes['relay-fast'].primaryCandidates, compile(config)[0].insert[0].config.routes['relay-fast'].primaryCandidates);
+  assert.ok(built.content.includes('primaryCandidates'));
+  const noCost = compile(config)[0].insert[0].config;
+  assert.equal(Object.hasOwn(noCost, 'costScheduler'), false);
+
+  // Identical normalized routes are allowed across different aliases, not within one alias.
+  const shared = fresh();
+  shared.models.helper = { candidates: [{ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', price: 0.1 }] };
+  assert.doesNotThrow(() => compile(shared));
 });
 
-test('backup validation uses INVALID_BACKUP and existing stable codes at safe paths', () => {
-  expectMutationError((c) => { c.modes.quality.primaryBackups = 'worker'; }, 'INVALID_TYPE', '$.modes.quality.primaryBackups');
-  expectMutationError((c) => { c.modes.quality.primaryBackups = null; }, 'INVALID_TYPE', '$.modes.quality.primaryBackups');
-  expectMutationError((c) => { c.modes.quality.primaryBackups = {}; }, 'INVALID_TYPE', '$.modes.quality.primaryBackups');
-  expectMutationError((c) => { c.modes.quality.primaryBackups = [123]; }, 'INVALID_TYPE', '$.modes.quality.primaryBackups[0]');
-  expectMutationError((c) => { c.modes.quality.primaryBackups = ['']; }, 'INVALID_STRING', '$.modes.quality.primaryBackups[0]');
-  expectMutationError((c) => { c.modes.quality.primaryBackups = ['worker', 'helper', 'analyst']; }, 'LIMIT_EXCEEDED', '$.modes.quality.primaryBackups');
-  expectMutationError((c) => { c.modes.quality.executorBackups = ['analyst', 'analyst', 'worker']; }, 'LIMIT_EXCEEDED', '$.modes.quality.executorBackups');
-  expectMutationError((c) => { c.modes.quality.primaryBackups = ['missingAlias']; }, 'DANGLING_REFERENCE', '$.modes.quality.primaryBackups[0]');
-  expectMutationError((c) => { c.modes.quality.primaryBackups = ['analyst']; }, 'INVALID_BACKUP', '$.modes.quality.primaryBackups[0]');
-  expectMutationError((c) => { c.modes.quality.primaryBackups = ['worker', 'worker']; }, 'INVALID_BACKUP', '$.modes.quality.primaryBackups[1]');
-  // Different aliases resolving to the same normalized route are also rejected within one slot.
-  expectMutationError((c) => {
-    c.models.analystCopy = { ...c.models.analyst };
-    c.modes.quality.primaryBackups = ['analystCopy'];
-  }, 'INVALID_BACKUP', '$.modes.quality.primaryBackups[0]');
-  expectMutationError((c) => {
-    c.models.workerCopy = { ...c.models.worker };
-    c.modes.quality.executorBackups = ['workerCopy'];
-  }, 'INVALID_BACKUP', '$.modes.quality.executorBackups[0]');
-  expectMutationError((c) => {
-    c.models.workerCopy = { ...c.models.worker };
-    c.modes.quality.primaryBackups = ['worker', 'workerCopy'];
-  }, 'INVALID_BACKUP', '$.modes.quality.primaryBackups[1]');
-  // A backup route equal to another slot's main route remains allowed (cross-slot reuse).
-  const crossSlotRoute = fresh();
-  crossSlotRoute.modes.quality.executorBackups = ['analyst'];
-  assert.doesNotThrow(() => compile(crossSlotRoute));
-  expectMutationError((c) => { c.modes.quality.reviewerBackups = ['analyst']; }, 'INVALID_BACKUP', '$.modes.quality.reviewerBackups[0]');
-  expectMutationError((c) => { c.modes.fast.executorBackups = ['analyst']; }, 'INVALID_BACKUP', '$.modes.fast.executorBackups');
-  expectMutationError((c) => { c.modes.fast.helperBackups = ['analyst']; }, 'INVALID_BACKUP', '$.modes.fast.helperBackups');
-  for (const field of ['executorBackups', 'helperBackups', 'reviewerBackups']) {
-    expectMutationError((c) => { c.modes.review[field] = ['worker']; }, 'INVALID_BACKUP', '$.modes.review.' + field);
-    expectMutationError((c) => { c.modes.review[field] = []; }, 'INVALID_BACKUP', '$.modes.review.' + field);
+test('model candidate validation rejects malformed candidates, duplicate routes and removed fields with safe paths', () => {
+  const withCandidates = (mutate) => {
+    const config = fresh();
+    config.models.worker = {
+      candidates: [
+        { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.2 },
+        { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low' },
+      ],
+    };
+    if (mutate) mutate(config);
+    return config;
+  };
+  const expectCandidate = (mutate, code, pathPart) => {
+    assertRelayError(() => compile(withCandidates(mutate)), code, '$.models.worker.candidates' + pathPart);
+  };
+
+  for (const bad of [null, 'x', 3, {}]) {
+    expectCandidate(c => { c.models.worker.candidates = bad; }, 'INVALID_TYPE', '');
   }
-  // Existing review main-field error remains REVIEW_CANNOT_DELEGATE.
-  expectMutationError((c) => { c.modes.review.executor = 'worker'; }, 'REVIEW_CANNOT_DELEGATE', '$.modes.review.executor');
+  expectCandidate(c => { c.models.worker.candidates = []; }, 'INVALID_CANDIDATE', '');
+  expectCandidate(c => {
+    c.models.worker.candidates.push(
+      { provider: 'p-a', model: 'm-a' },
+      { provider: 'p-b', model: 'm-b' },
+      { provider: 'p-c', model: 'm-c' },
+    );
+  }, 'LIMIT_EXCEEDED', '');
+  const three = withCandidates(c => {
+    c.models.worker.candidates = [
+      { provider: 'p-a', model: 'm-a' },
+      { provider: 'p-b', model: 'm-b', tier: 1, price: 0 },
+      { provider: 'p-c', model: 'm-c', tier: 2, price: 1.25, peakAware: true },
+    ];
+  });
+  const threeMeta = compile(three)[0].insert[0].config.routes['relay-fast'].primaryCandidates;
+  assert.deepEqual(threeMeta.map(item => [item.tier, item.price, item.peakAware]), [
+    [3, undefined, false], [1, 0, false], [2, 1.25, true],
+  ]);
+  assert.equal(Object.hasOwn(threeMeta[0], 'price'), false);
 
-  // executor/helper cannot share the same main route while carrying different backup chains.
-  expectMutationError((c) => {
-    c.modes.quality.helper = 'worker';
-    c.modes.quality.executorBackups = ['analyst'];
-    c.modes.quality.helperBackups = ['helper'];
-  }, 'INVALID_BACKUP', '$.modes.quality.executorBackups');
-  expectMutationError((c) => {
-    c.models.workerCopy = { ...c.models.worker };
-    c.modes.quality.helper = 'workerCopy';
-    c.modes.quality.executorBackups = ['analyst'];
-    c.modes.quality.helperBackups = ['helper'];
-  }, 'INVALID_BACKUP', '$.modes.quality.executorBackups');
-  expectMutationError((c) => {
-    c.modes.quality.helper = 'worker';
-    c.modes.quality.helperBackups = ['analyst'];
-  }, 'INVALID_BACKUP', '$.modes.quality.helperBackups');
-  expectMutationError((c) => {
-    c.modes.quality.helper = 'worker';
-    c.modes.quality.executorBackups = ['analyst', 'helper'];
-    c.modes.quality.helperBackups = ['helper', 'analyst'];
-  }, 'INVALID_BACKUP', '$.modes.quality.executorBackups');
+  assertRelayError(() => compile(withCandidates(c => { c.models.worker.provider = 'x'; })), 'UNKNOWN_KEY', '$.models.worker.provider');
+  assertRelayError(() => compile(withCandidates(c => { c.models.worker.model = 'x'; })), 'UNKNOWN_KEY', '$.models.worker.model');
+  expectCandidate(c => { c.models.worker.candidates[0] = null; }, 'INVALID_TYPE', '[0]');
+  expectCandidate(c => { c.models.worker.candidates[0].extra = true; }, 'UNKNOWN_KEY', '[0].extra');
+  for (const missing of ['provider', 'model']) {
+    expectCandidate(c => { delete c.models.worker.candidates[0][missing]; }, 'MISSING_KEY', '[0].' + missing);
+  }
+  expectCandidate(c => { c.models.worker.candidates[0].provider = 'bad provider'; }, 'INVALID_STRING', '[0].provider');
+  expectCandidate(c => { c.models.worker.candidates[0].model = 'bad model'; }, 'INVALID_STRING', '[0].model');
+  expectCandidate(c => { c.models.worker.candidates[0].reasoningEffort = 'turbo'; }, 'INVALID_ENUM', '[0].reasoningEffort');
+  for (const badTier of [0, 4, 1.5]) expectCandidate(c => { c.models.worker.candidates[0].tier = badTier; }, 'INVALID_CANDIDATE', '[0].tier');
+  expectCandidate(c => { c.models.worker.candidates[0].tier = '3'; }, 'INVALID_TYPE', '[0].tier');
+  for (const badPrice of [-0.1, Number.POSITIVE_INFINITY, Number.NaN]) expectCandidate(c => { c.models.worker.candidates[0].price = badPrice; }, 'INVALID_CANDIDATE', '[0].price');
+  expectCandidate(c => { c.models.worker.candidates[0].price = '1'; }, 'INVALID_TYPE', '[0].price');
+  expectCandidate(c => { c.models.worker.candidates[0].peakAware = 'true'; }, 'INVALID_TYPE', '[0].peakAware');
 
+  expectCandidate(c => {
+    c.models.worker.candidates[1] = { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 1 };
+  }, 'INVALID_CANDIDATE', '[1]');
+  const normalizedDuplicate = withCandidates();
+  normalizedDuplicate.models.worker.candidates[1] = { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' };
+  assertRelayError(() => compile(normalizedDuplicate), 'INVALID_CANDIDATE', '$.models.worker.candidates[1]');
+  assert.doesNotThrow(() => compile(withCandidates(c => { c.models.worker.candidates[1].reasoningEffort = 'medium'; })));
 
-  const secretAlias = 'SECRET_ALIAS_VALUE_DO_NOT_ECHO';
-  const dangling = fresh();
-  dangling.modes.quality.primaryBackups = [secretAlias];
-  let danglingError;
-  try { compile(dangling); } catch (error) { danglingError = error; }
-  assert.ok(danglingError);
-  assert.equal(danglingError.code, 'DANGLING_REFERENCE');
-  assert.equal(danglingError.path, '$.modes.quality.primaryBackups[0]');
-  const describedDangling = describeConfigError(danglingError);
-  assert.ok(describedDangling.includes('DANGLING_REFERENCE'));
-  assert.ok(describedDangling.includes('$.modes.<mode>.primaryBackups[0]'));
-  assert.equal(describedDangling.includes(secretAlias), false);
+  for (const field of ['primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups']) {
+    for (const value of [[], ['worker'], 'worker']) {
+      assertRelayError(() => compile(withCandidates(c => { c.modes.quality[field] = value; })), 'UNKNOWN_KEY', '$.modes.quality.' + field);
+    }
+  }
+  assertRelayError(() => compile(withCandidates(c => { c.modes.review.reviewerBackups = ['analyst']; })), 'UNKNOWN_KEY', '$.modes.review.reviewerBackups');
+  assertRelayError(() => compile(withCandidates(c => { c.modes.fast.executorBackups = ['analyst']; })), 'UNKNOWN_KEY', '$.modes.fast.executorBackups');
 
-  const self = fresh();
-  self.modes.quality.primaryBackups = ['analyst'];
-  let selfError;
-  try { compile(self); } catch (error) { selfError = error; }
-  assert.ok(selfError);
-  const describedSelf = describeConfigError(selfError);
-  assert.ok(describedSelf.includes('INVALID_BACKUP'));
-  assert.ok(describedSelf.includes('$.modes.<mode>.primaryBackups[0]'));
-  assert.equal(describedSelf.includes('analyst'), false);
+  const secret = 'sk-CANDIDATES_SECRET_1234567890';
+  const credentialErrorConfig = withCandidates(c => { c.models.worker.candidates[0].model = secret; });
+  let credentialError;
+  try { compile(credentialErrorConfig); } catch (error) { credentialError = error; }
+  assert.ok(credentialError);
+  assert.equal(credentialError.code, 'CREDENTIALS_NOT_ALLOWED');
+  const describedCredential = describeConfigError(credentialError);
+  assert.ok(describedCredential.includes('CREDENTIALS_NOT_ALLOWED'));
+  assert.ok(describedCredential.includes('$.models.<alias>.candidates[0].model'));
+  assert.equal(describedCredential.includes(secret), false);
+
+  let tierError;
+  try { compile(withCandidates(c => { c.models.worker.candidates[0].tier = 0; })); } catch (error) { tierError = error; }
+  const describedTier = describeConfigError(tierError);
+  assert.ok(describedTier.includes('INVALID_CANDIDATE'));
+  assert.ok(describedTier.includes('$.models.<alias>.candidates[0].tier'));
+  assert.equal(describedTier.includes('candidate tier'), false, 'compiler message details are not included');
+
+  let extraError;
+  try { compile(withCandidates(c => { c.models.worker.candidates[0].SECRET_FIELD = 'SECRET_CANDIDATE_VALUE'; })); } catch (error) { extraError = error; }
+  const describedExtra = describeConfigError(extraError);
+  assert.ok(describedExtra.includes('UNKNOWN_KEY'));
+  assert.ok(describedExtra.includes('$.models.<alias>.candidates[0].<field>'));
+  assert.equal(describedExtra.includes('SECRET_FIELD'), false);
+  assert.equal(describedExtra.includes('SECRET_CANDIDATE_VALUE'), false);
 });
 
-test('normalizeRoutes accepts only controlled target keys and at most two backup routes', () => {
+test('normalizeRoutes accepts only controlled candidate metadata and at most three candidates', () => {
   const raw = {
     'relay-x': {
       role: 'lead',
       primary: { provider: 'p', model: 'main' },
-      primaryBackups: [
-        { provider: 'p', model: 'b1', extra: 'ignored' },
-        { provider: 'p', model: 'b2' },
-        { provider: 'p', model: 'b3' },
-        { bad: true },
+      primaryCandidates: [
+        { provider: 'p', model: 'main', tier: 2, price: 0.1, peakAware: true, extra: 'ignored' },
+        { provider: 'p', model: 'c1', tier: 9, price: -1, peakAware: 'yes' },
+        { provider: 'p', model: 'c2', tier: 1, price: 0, peakAware: false },
+        { provider: 'p', model: 'c3' },
       ],
+      primaryBackups: [{ provider: 'p', model: 'ignored-old-backup' }],
       targets: {
         relay_execute: { provider: 'p', model: 'exec' },
+        relay_quick: { provider: 'p', model: 'quick' },
         relay_review: { provider: 'p', model: 'review' },
         arbitrary: { provider: 'p', model: 'nope' },
       },
-      targetBackups: {
-        relay_execute: [{ provider: 'p', model: 'eb1' }, { provider: 'p', model: 'eb2' }, { provider: 'p', model: 'eb3' }],
-        relay_review: [{ provider: 'p', model: 'rb1' }, { bad: true }],
-        relay_quick: [{ provider: 'p', model: 'unconfigured-target' }],
+      targetCandidates: {
+        relay_execute: [
+          { provider: 'p', model: 'e1', tier: 3, price: 0.3, extra: 'ignored' },
+          { provider: 'p', model: 'e2', tier: 2, price: 0.2, peakAware: true },
+          { provider: 'p', model: 'e3', tier: 1, price: 0.1 },
+          { provider: 'p', model: 'e4' },
+        ],
+        relay_quick: [{ provider: 'p', model: 'q1', tier: 1, price: 0.05, peakAware: true }],
+        relay_review: [{ bad: true }],
         arbitrary: [{ provider: 'p', model: 'evil' }],
+      },
+      targetBackups: {
+        relay_execute: [{ provider: 'p', model: 'ignored-target-backup' }],
       },
     },
     'relay-old': { role: 'execute', primary: { provider: 'p', model: 'old' }, targets: {} },
+    'relay-candidate-primary': {
+      role: 'execute',
+      primaryCandidates: [{ provider: 'p', model: 'from-candidates' }],
+      targets: {},
+    },
   };
   const routes = normalizeRoutes(raw);
-  assert.equal(routes.size, 2);
+  assert.equal(routes.size, 3);
   const route = routes.get('relay-x');
   assert.deepEqual(route.primary, { provider: 'p', model: 'main' });
-  assert.deepEqual(route.primaryBackups, [{ provider: 'p', model: 'b1' }, { provider: 'p', model: 'b2' }]);
-  assert.deepEqual([...route.targets.keys()], ['relay_execute', 'relay_review']);
-  assert.deepEqual([...route.targetBackups.keys()].sort(), ['relay_execute', 'relay_review']);
-  assert.deepEqual(route.targetBackups.get('relay_execute'), [{ provider: 'p', model: 'eb1' }, { provider: 'p', model: 'eb2' }]);
-  assert.deepEqual(route.targetBackups.get('relay_review'), [{ provider: 'p', model: 'rb1' }]);
-  assert.equal(route.targetBackups.has('relay_quick'), false, 'backups for an unconfigured target are dropped');
-  assert.equal(route.targetBackups.has('arbitrary'), false, 'arbitrary target backup keys are dropped');
+  assert.deepEqual(route.primaryCandidates, [
+    { route: { provider: 'p', model: 'main' }, tier: 2, price: 0.1, peakAware: true },
+    { route: { provider: 'p', model: 'c1' }, tier: 3, peakAware: false },
+    { route: { provider: 'p', model: 'c2' }, tier: 1, price: 0, peakAware: false },
+  ]);
+  assert.equal(route.primaryCandidates.length, 3, 'metadata beyond three candidates is dropped');
+  assert.equal(Object.hasOwn(route, 'primaryBackups'), false);
+  assert.equal(Object.hasOwn(route, 'targetBackups'), false);
+  assert.equal(Object.hasOwn(route, 'targetsBackups'), false);
+  assert.deepEqual([...route.targets.keys()], ['relay_execute', 'relay_quick', 'relay_review']);
+  assert.deepEqual([...route.targetCandidates.keys()].sort(), ['relay_execute', 'relay_quick']);
+  assert.deepEqual(route.targetCandidates.get('relay_execute'), [
+    { route: { provider: 'p', model: 'e1' }, tier: 3, price: 0.3, peakAware: false },
+    { route: { provider: 'p', model: 'e2' }, tier: 2, price: 0.2, peakAware: true },
+    { route: { provider: 'p', model: 'e3' }, tier: 1, price: 0.1, peakAware: false },
+  ]);
+  assert.deepEqual(route.targetCandidates.get('relay_quick'), [
+    { route: { provider: 'p', model: 'q1' }, tier: 1, price: 0.05, peakAware: true },
+  ]);
+  assert.equal(route.targetCandidates.has('relay_review'), false, 'candidate list with only invalid items is dropped');
+  assert.equal(route.targetCandidates.has('arbitrary'), false, 'arbitrary target candidate keys are dropped');
+
   const old = routes.get('relay-old');
-  assert.deepEqual(old.primaryBackups, []);
-  assert.equal(old.targetBackups.size, 0);
-  const invalid = normalizeRoutes({ 'relay-y': { role: 'lead', primary: { provider: 'p', model: 'm' }, targets: {}, primaryBackups: { not: 'array' }, targetBackups: [] } });
-  assert.deepEqual(invalid.get('relay-y').primaryBackups, []);
-  assert.equal(invalid.get('relay-y').targetBackups.size, 0);
+  assert.deepEqual(old.primaryCandidates, []);
+  assert.equal(old.targetCandidates.size, 0);
+  const fromCandidates = routes.get('relay-candidate-primary');
+  assert.deepEqual(fromCandidates.primary, { provider: 'p', model: 'from-candidates' });
+  assert.deepEqual(fromCandidates.primaryCandidates, [{ route: { provider: 'p', model: 'from-candidates' }, tier: 3, peakAware: false }]);
+  const invalid = normalizeRoutes({ 'relay-y': { role: 'lead', primary: { provider: 'p', model: 'm' }, targets: {}, primaryCandidates: { not: 'array' }, targetCandidates: [] } });
+  assert.deepEqual(invalid.get('relay-y').primaryCandidates, []);
+  assert.equal(invalid.get('relay-y').targetCandidates.size, 0);
 });
 
 test('all relay presets mount the isolated compaction/pruner group with cost thresholds and cost-discipline prompt', () => {
@@ -1041,7 +1111,7 @@ test('all relay presets mount the isolated compaction/pruner group with cost thr
   }
 });
 
-test('costScheduler compiles resolved candidates, defaults and persists through buildConfig', () => {
+test('costScheduler compiles defaults without global candidates and persists through buildConfig', () => {
   const plainHost = compile(fresh())[0].insert[0].config;
   assert.equal(Object.hasOwn(plainHost, 'costScheduler'), false, 'legacy configs keep the old host config shape');
   assert.equal(Object.hasOwn(buildConfig(fresh()), 'costScheduler'), false);
@@ -1055,76 +1125,61 @@ test('costScheduler compiles resolved candidates, defaults and persists through 
       multiplier: 2,
       skipDates: ['2026-10-01'],
     },
-    candidates: [
-      { alias: 'analyst', tier: 3, price: 0.9, peakAware: true },
-      { alias: 'worker', tier: 2, price: 0.2 },
-      { alias: 'helper', tier: 1, price: 0 },
-    ],
+    roleTiers: { helper: 2 },
   };
   const policy = compile(config)[0].insert[0].config.costScheduler;
-  assert.equal(policy.enabled, true);
-  assert.equal(policy.timezone, 'Asia/Shanghai');
-  assert.deepEqual(policy.roleTiers, { executor: 3, helper: 1 });
-  assert.deepEqual(policy.peak, {
-    weekdays: [1, 2, 3, 4, 5],
-    windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }],
-    multiplier: 2,
-    skipDates: ['2026-10-01'],
+  assert.deepEqual(policy, {
+    enabled: true,
+    timezone: 'Asia/Shanghai',
+    roleTiers: { executor: 3, helper: 2 },
+    peak: {
+      weekdays: [1, 2, 3, 4, 5],
+      windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }],
+      multiplier: 2,
+      skipDates: ['2026-10-01'],
+    },
   });
-  assert.deepEqual(policy.candidates, [
-    { alias: 'analyst', tier: 3, price: 0.9, peakAware: true, route: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' } },
-    { alias: 'worker', tier: 2, price: 0.2, peakAware: false, route: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' } },
-    { alias: 'helper', tier: 1, price: 0, peakAware: false, route: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' } },
-  ]);
-  assert.notEqual(policy.candidates[0].route, config.models.analyst, 'candidate routes are cloned');
-  assert.notEqual(policy.candidates[0].route, policy.candidates[1].route);
-  policy.candidates[0].route.model = 'mutated';
-  assert.equal(config.models.analyst.model, 'codex/gpt-6.3-astra');
-  assert.equal(compile(config)[0].insert[0].config.costScheduler.candidates[0].route.model, 'codex/gpt-6.3-astra');
-
+  assert.equal(Object.hasOwn(policy, 'candidates'), false, 'costScheduler carries no global candidate list');
   const built = buildConfig(config);
-  assert.deepEqual(built.costScheduler, compile(config)[0].insert[0].config.costScheduler);
+  assert.deepEqual(built.costScheduler, policy);
   assert.notEqual(built.hash, plainHash, 'the hash includes the resolved costScheduler');
-  assert.ok(built.content.includes('"costScheduler"'));
-  built.costScheduler.candidates[0].route.model = 'built-mutated';
+  assert.ok(built.content.includes('costScheduler'));
+  built.costScheduler.roleTiers.executor = 1;
+  built.costScheduler.peak.windows[0].start = '08:00';
   const rebuilt = buildConfig(config);
-  assert.equal(rebuilt.costScheduler.candidates[0].route.model, 'codex/gpt-6.3-astra');
+  assert.equal(rebuilt.costScheduler.roleTiers.executor, 3);
+  assert.equal(rebuilt.costScheduler.peak.windows[0].start, '09:00');
   assert.equal(rebuilt.hash, built.hash);
   assert.equal(rebuilt.costScheduler.enabled, true);
 
   const minimal = fresh();
-  minimal.costScheduler = { candidates: [] };
-  const minimalPolicy = compile(minimal)[0].insert[0].config.costScheduler;
-  assert.deepEqual(minimalPolicy, { enabled: true, timezone: 'Asia/Shanghai', candidates: [], roleTiers: { executor: 3, helper: 1 } });
-  assert.equal(Object.hasOwn(minimalPolicy, 'peak'), false);
+  minimal.costScheduler = {};
+  assert.deepEqual(compile(minimal)[0].insert[0].config.costScheduler, {
+    enabled: true, timezone: 'Asia/Shanghai', roleTiers: { executor: 3, helper: 1 },
+  });
 
   const custom = fresh();
   custom.costScheduler = {
     enabled: false,
     timezone: 'UTC',
     peak: { weekdays: [], windows: [], multiplier: 0.5 },
-    candidates: [],
     roleTiers: { executor: 2 },
   };
-  const customPolicy = compile(custom)[0].insert[0].config.costScheduler;
-  assert.deepEqual(customPolicy, {
+  assert.deepEqual(compile(custom)[0].insert[0].config.costScheduler, {
     enabled: false,
     timezone: 'UTC',
     peak: { weekdays: [], windows: [], multiplier: 0.5 },
-    candidates: [],
     roleTiers: { executor: 2, helper: 1 },
   });
 
-  const maxModels = fresh();
-  for (let index = 0; index < 29; index += 1) maxModels.models['extra' + index] = { provider: 'p', model: 'm' };
-  maxModels.costScheduler = {
-    candidates: Object.keys(maxModels.models).map((alias, index) => ({ alias, tier: (index % 3) + 1, price: index / 10 })),
-  };
-  assert.equal(Object.keys(maxModels.models).length, 32);
-  assert.equal(compile(maxModels)[0].insert[0].config.costScheduler.candidates.length, 32);
+  // A costScheduler change alone changes the published hash even when routes stay the same.
+  const changed = fresh();
+  changed.costScheduler = { enabled: false };
+  assert.notEqual(buildConfig(changed).hash, plainHash);
+  assert.equal(Object.hasOwn(buildConfig(changed), 'costScheduler'), true);
 });
 
-test('costScheduler validation rejects wrong types, bounds, unknown fields and invalid schedules safely', () => {
+test('costScheduler validation rejects removed candidates, wrong types, bounds, unknown fields and invalid schedules safely', () => {
   const valid = () => {
     const config = fresh();
     config.costScheduler = {
@@ -1136,7 +1191,6 @@ test('costScheduler validation rejects wrong types, bounds, unknown fields and i
         multiplier: 2,
         skipDates: ['2026-10-01'],
       },
-      candidates: [{ alias: 'worker', tier: 3, price: 1, peakAware: true }, { alias: 'helper', tier: 1, price: 0.5 }],
       roleTiers: { executor: 3, helper: 1 },
     };
     return config;
@@ -1155,9 +1209,8 @@ test('costScheduler validation rejects wrong types, bounds, unknown fields and i
   arrayPolicy.costScheduler = [];
   assertRelayError(() => compile(arrayPolicy), 'INVALID_OBJECT', '$.costScheduler');
   expectCost(c => { c.costScheduler.extra = true; }, 'UNKNOWN_KEY', '$.costScheduler.extra');
-  expectCost(c => { delete c.costScheduler.candidates; }, 'MISSING_KEY', '$.costScheduler.candidates');
-  expectCost(c => { c.costScheduler.candidates = {}; }, 'INVALID_TYPE', '$.costScheduler.candidates');
-  expectCost(c => { c.costScheduler.candidates = Array.from({ length: 33 }, () => ({ alias: 'worker', tier: 1, price: 0 })); }, 'LIMIT_EXCEEDED', '$.costScheduler.candidates');
+  expectCost(c => { c.costScheduler.candidates = []; }, 'UNKNOWN_KEY', '$.costScheduler.candidates');
+  expectCost(c => { c.costScheduler.candidates = [{ alias: 'worker', tier: 3, price: 0.2 }]; }, 'UNKNOWN_KEY', '$.costScheduler.candidates');
   expectCost(c => { c.costScheduler.enabled = 'yes'; }, 'INVALID_TYPE', '$.costScheduler.enabled');
   expectCost(c => { c.costScheduler.timezone = 'Not/AZone'; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.timezone');
   expectCost(c => { c.costScheduler.timezone = 8; }, 'INVALID_TYPE', '$.costScheduler.timezone');
@@ -1165,19 +1218,6 @@ test('costScheduler validation rejects wrong types, bounds, unknown fields and i
   expectCost(c => { c.costScheduler.roleTiers.extra = 1; }, 'UNKNOWN_KEY', '$.costScheduler.roleTiers.extra');
   for (const badTier of [0, 4, 1.5]) expectCost(c => { c.costScheduler.roleTiers.executor = badTier; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.roleTiers.executor');
   expectCost(c => { c.costScheduler.roleTiers.helper = '1'; }, 'INVALID_TYPE', '$.costScheduler.roleTiers.helper');
-  expectCost(c => { c.costScheduler.candidates[0] = null; }, 'INVALID_TYPE', '$.costScheduler.candidates[0]');
-  expectCost(c => { c.costScheduler.candidates[0].extra = 1; }, 'UNKNOWN_KEY', '$.costScheduler.candidates[0].extra');
-  for (const missing of ['alias', 'tier', 'price']) {
-    expectCost(c => { delete c.costScheduler.candidates[0][missing]; }, 'MISSING_KEY', '$.costScheduler.candidates[0].' + missing);
-  }
-  expectCost(c => { c.costScheduler.candidates[0].alias = 'missingModel'; }, 'DANGLING_REFERENCE', '$.costScheduler.candidates[0].alias');
-  expectCost(c => { c.costScheduler.candidates[0].alias = 5; }, 'INVALID_TYPE', '$.costScheduler.candidates[0].alias');
-  expectCost(c => { c.costScheduler.candidates[1].alias = 'worker'; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.candidates[1].alias');
-  for (const badTier of [0, 4, 1.5]) expectCost(c => { c.costScheduler.candidates[0].tier = badTier; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.candidates[0].tier');
-  expectCost(c => { c.costScheduler.candidates[0].tier = '3'; }, 'INVALID_TYPE', '$.costScheduler.candidates[0].tier');
-  for (const badPrice of [-0.1, Number.POSITIVE_INFINITY, Number.NaN]) expectCost(c => { c.costScheduler.candidates[0].price = badPrice; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.candidates[0].price');
-  expectCost(c => { c.costScheduler.candidates[0].price = '1'; }, 'INVALID_TYPE', '$.costScheduler.candidates[0].price');
-  expectCost(c => { c.costScheduler.candidates[0].peakAware = 'true'; }, 'INVALID_TYPE', '$.costScheduler.candidates[0].peakAware');
   expectCost(c => { c.costScheduler.peak = null; }, 'INVALID_TYPE', '$.costScheduler.peak');
   expectCost(c => { c.costScheduler.peak.extra = true; }, 'UNKNOWN_KEY', '$.costScheduler.peak.extra');
   for (const missing of ['weekdays', 'windows', 'multiplier']) {
@@ -1196,24 +1236,13 @@ test('costScheduler validation rejects wrong types, bounds, unknown fields and i
   }
   expectCost(c => { c.costScheduler.peak.windows[0] = { start: '12:00', end: '12:00' }; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.windows[0].end');
   expectCost(c => { c.costScheduler.peak.windows[0] = { start: '14:00', end: '12:00' }; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.windows[0].end');
-  for (const badMultiplier of [0, -1, Number.POSITIVE_INFINITY]) expectCost(c => { c.costScheduler.peak.multiplier = badMultiplier; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.multiplier');
+  for (const badMultiplier of [0, -1, Number.POSITIVE_INFINITY, Number.NaN]) expectCost(c => { c.costScheduler.peak.multiplier = badMultiplier; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.multiplier');
   expectCost(c => { c.costScheduler.peak.multiplier = '2'; }, 'INVALID_TYPE', '$.costScheduler.peak.multiplier');
   expectCost(c => { c.costScheduler.peak.skipDates = '2026-10-01'; }, 'INVALID_TYPE', '$.costScheduler.peak.skipDates');
   for (const badDate of ['2026-02-30', '2026-13-01', '2026-10-32', 'not-a-date', '2026-1-01']) {
     expectCost(c => { c.costScheduler.peak.skipDates = [badDate]; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.skipDates');
   }
   expectCost(c => { c.costScheduler.peak.skipDates = [123]; }, 'INVALID_TYPE', '$.costScheduler.peak.skipDates');
-
-  const secretAlias = 'SECRET_MODEL_ALIAS_FOR_COST';
-  const secretConfig = valid();
-  secretConfig.costScheduler.candidates[0].alias = secretAlias;
-  let aliasError;
-  try { compile(secretConfig); } catch (error) { aliasError = error; }
-  assert.ok(aliasError);
-  const aliasText = describeConfigError(aliasError);
-  assert.ok(aliasText.includes('DANGLING_REFERENCE'));
-  assert.ok(aliasText.includes('$.costScheduler.candidates[0].alias'));
-  assert.equal(aliasText.includes(secretAlias), false);
 
   const secretTimezone = valid();
   secretTimezone.costScheduler.timezone = 'SECRET_TZ_VALUE';
@@ -1233,6 +1262,17 @@ test('costScheduler validation rejects wrong types, bounds, unknown fields and i
   assert.ok(extraText.includes('$.costScheduler.<field>'));
   assert.equal(extraText.includes('SECRET_EXTRA_VALUE'), false);
   assert.equal(extraText.includes('extra'), false);
+
+  const removedCandidates = valid();
+  removedCandidates.costScheduler.candidates = [{ alias: 'SECRET_ALIAS_VALUE', tier: 3, price: 1 }];
+  let removedError;
+  try { compile(removedCandidates); } catch (error) { removedError = error; }
+  assert.equal(removedError.code, 'UNKNOWN_KEY');
+  assert.equal(removedError.path, '$.costScheduler.candidates');
+  const removedText = describeConfigError(removedError);
+  assert.ok(removedText.includes('$.costScheduler.<field>'));
+  assert.equal(removedText.includes('SECRET_ALIAS_VALUE'), false);
+  assert.equal(removedText.includes('candidates'), false);
 });
 
 test('defaults() returns fresh v1 defaults that match the public example and carry no secrets or local paths', () => {

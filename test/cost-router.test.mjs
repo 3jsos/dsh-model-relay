@@ -26,17 +26,20 @@ function policy(overrides = {}) {
       multiplier: 2,
       skipDates: ['2026-10-01'],
     },
-    candidates: [
-      { alias: 'cheapLow', tier: 1, price: 0.2, peakAware: false, route: { provider: 'p-reg', model: 'low' } },
-      { alias: 'peakAware', tier: 3, price: 0.3, peakAware: true, route: { provider: 'p-reg', model: 'peak' } },
-      { alias: 'tieA', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p-reg', model: 'a' } },
-      { alias: 'tieB', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p-reg', model: 'b' } },
-      { alias: 'unregistered', tier: 3, price: 0.01, peakAware: false, route: { provider: 'p-unreg', model: 'x' } },
-      { alias: 'expensiveTier2', tier: 2, price: 0.1, peakAware: false, route: { provider: 'p-reg', model: 'exp' } },
-    ],
     roleTiers: { executor: 3, helper: 1 },
     ...overrides,
   }
+}
+
+function standardCandidates() {
+  return [
+    { alias: 'cheapLow', tier: 1, price: 0.2, peakAware: false, route: { provider: 'p-reg', model: 'low' } },
+    { alias: 'peakAware', tier: 3, price: 0.3, peakAware: true, route: { provider: 'p-reg', model: 'peak' } },
+    { alias: 'tieA', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p-reg', model: 'a' } },
+    { alias: 'tieB', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p-reg', model: 'b' } },
+    { alias: 'unregistered', tier: 3, price: 0.01, peakAware: false, route: { provider: 'p-unreg', model: 'x' } },
+    { alias: 'expensiveTier2', tier: 2, price: 0.1, peakAware: false, route: { provider: 'p-reg', model: 'exp' } },
+  ]
 }
 
 test('cost router exports and peak boundaries are left-closed/right-open with timezone, weekday and skipDates', () => {
@@ -69,65 +72,77 @@ test('cost router exports and peak boundaries are left-closed/right-open with ti
   assert.throws(() => isPeakAt(policy({ timezone: 'Not/AZone' }), instant), RangeError)
 })
 
-test('chooseCandidate filters tier and registration, applies peakAware multiplier, and keeps candidate order on ties', () => {
+test('chooseCandidate filters role candidates by tier, registration and price, applies peakAware, and keeps candidate order on ties', () => {
   const providers = new Set(['p-reg'])
   const peak = Date.UTC(2026, 8, 30, 10, 0)
   const offpeak = Date.UTC(2026, 8, 30, 13, 0)
-  const peakChoice = chooseCandidate(policy(), 'executor', providers, peak)
+  const candidates = standardCandidates()
+  const peakChoice = chooseCandidate(policy(), 'executor', candidates, providers, peak)
   assert.equal(peakChoice.alias, 'tieA')
   assert.equal(peakChoice.effective, 0.4)
   assert.deepEqual(peakChoice.route, { provider: 'p-reg', model: 'a' })
-  const offpeakChoice = chooseCandidate(policy(), 'executor', providers, offpeak)
+  const offpeakChoice = chooseCandidate(policy(), 'executor', candidates, providers, offpeak)
   assert.equal(offpeakChoice.alias, 'peakAware')
   assert.equal(offpeakChoice.effective, 0.3)
   assert.equal(peakChoice.price, 0.4, 'original configured price is preserved')
   assert.equal(peakChoice.peakAware, false)
 
-  const helperChoice = chooseCandidate(policy(), 'helper', providers, peak)
+  const helperChoice = chooseCandidate(policy(), 'helper', candidates, providers, peak)
   assert.equal(helperChoice.alias, 'expensiveTier2', 'helper default tier is 1, so tier 2 is eligible')
   assert.equal(helperChoice.effective, 0.1)
 
   const executorTier2 = policy({ roleTiers: { executor: 2, helper: 1 } })
-  assert.equal(chooseCandidate(executorTier2, 'executor', providers, peak).alias, 'expensiveTier2')
+  assert.equal(chooseCandidate(executorTier2, 'executor', candidates, providers, peak).alias, 'expensiveTier2')
   const helperTier3 = policy({ roleTiers: { executor: 3, helper: 3 } })
-  assert.equal(chooseCandidate(helperTier3, 'helper', providers, peak).alias, 'tieA')
-  const tieReversed = policy()
-  tieReversed.candidates = [tieReversed.candidates[3], tieReversed.candidates[2]]
-  assert.equal(chooseCandidate(tieReversed, 'executor', providers, peak).alias, 'tieB', 'equal prices keep candidate order')
+  assert.equal(chooseCandidate(helperTier3, 'helper', candidates, providers, peak).alias, 'tieA')
+  assert.equal(chooseCandidate(policy(), 'executor', [candidates[3], candidates[2]], providers, peak).alias, 'tieB', 'equal prices keep candidate order')
 
-  assert.equal(chooseCandidate(policy({ enabled: false }), 'executor', providers, peak), null)
-  assert.equal(chooseCandidate(policy(), 'lead', providers, peak), null)
-  assert.equal(chooseCandidate(policy(), 'executor', new Set(), peak), null, 'unregistered providers are skipped')
-  assert.equal(chooseCandidate(policy({ timezone: 'Not/AZone' }), 'executor', providers, peak), null, 'invalid timezone fails safe')
-  assert.equal(chooseCandidate(policy({ candidates: [] }), 'executor', providers, peak), null)
-  const onlyUnregistered = policy({ candidates: [{ alias: 'u', tier: 3, price: 0, route: { provider: 'absent', model: 'm' } }] })
-  assert.equal(chooseCandidate(onlyUnregistered, 'executor', providers, peak), null)
+  assert.equal(chooseCandidate(policy({ enabled: false }), 'executor', candidates, providers, peak), null)
+  assert.equal(chooseCandidate(policy(), 'lead', candidates, providers, peak), null)
+  assert.equal(chooseCandidate(policy(), 'executor', candidates, new Set(), peak), null, 'unregistered providers are skipped')
+  assert.equal(chooseCandidate(policy({ timezone: 'Not/AZone' }), 'executor', candidates, providers, peak), null, 'invalid timezone fails safe')
+  assert.equal(chooseCandidate(policy(), 'executor', [], providers, peak), null, 'no candidates means no selection')
+  const onlyUnregistered = [{ alias: 'u', tier: 3, price: 0, route: { provider: 'absent', model: 'm' } }]
+  assert.equal(chooseCandidate(policy(), 'executor', onlyUnregistered, providers, peak), null)
   const multiplierOne = policy({ peak: { weekdays: [3], windows: [{ start: '09:00', end: '12:00' }], multiplier: 1 } })
-  assert.equal(chooseCandidate(multiplierOne, 'executor', providers, peak).alias, 'peakAware')
+  assert.equal(chooseCandidate(multiplierOne, 'executor', candidates, providers, peak).alias, 'peakAware')
+
+  // price omitted or invalid is not treated as zero: those candidates remain fallback-only.
+  const missingPrice = [
+    { alias: 'noPrice', tier: 3, route: { provider: 'p-reg', model: 'free-guess' } },
+    { alias: 'priced', tier: 3, price: 0.9, route: { provider: 'p-reg', model: 'priced' } },
+  ]
+  assert.equal(chooseCandidate(policy(), 'executor', missingPrice, providers, peak).alias, 'priced')
+  const allMissing = [{ alias: 'noPrice', tier: 3, route: { provider: 'p-reg', model: 'free-guess' } }]
+  assert.equal(chooseCandidate(policy(), 'executor', allMissing, providers, peak), null)
+  assert.equal(chooseCandidate(policy(), 'executor', [{ ...missingPrice[1], price: -1 }], providers, peak), null)
+  assert.equal(chooseCandidate(policy(), 'executor', [{ ...missingPrice[1], price: Number.NaN }], providers, peak), null)
+  assert.equal(chooseCandidate(policy(), 'executor', [{ ...missingPrice[1], tier: 2 }], providers, peak), null)
 })
 
 test('non-peakAware candidates stay constant and helper threshold includes all higher tiers', () => {
   const providers = new Set(['p-a', 'p-b'])
+  const candidates = [
+    { alias: 'steady', tier: 3, price: 0.25, peakAware: false, route: { provider: 'p-a', model: 'steady' } },
+    { alias: 'peaky', tier: 3, price: 0.1, peakAware: true, route: { provider: 'p-b', model: 'peaky' } },
+  ]
   const base = policy({
     peak: { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '18:00' }], multiplier: 3 },
-    candidates: [
-      { alias: 'steady', tier: 3, price: 0.25, peakAware: false, route: { provider: 'p-a', model: 'steady' } },
-      { alias: 'peaky', tier: 3, price: 0.1, peakAware: true, route: { provider: 'p-b', model: 'peaky' } },
-    ],
     roleTiers: { executor: 3, helper: 1 },
   })
   const mondayEarly = Date.UTC(2024, 0, 1, 8, 0) // Monday 08:00 UTC, outside 09:00-18:00
-  assert.equal(chooseCandidate(base, 'executor', providers, mondayEarly).alias, 'peaky')
-  assert.equal(chooseCandidate(base, 'executor', providers, MONDAY_PEAK).alias, 'steady', '0.1*3=0.3 > 0.25')
-  assert.equal(chooseCandidate(base, 'helper', providers, MONDAY_PEAK).alias, 'steady')
+  assert.equal(chooseCandidate(base, 'executor', candidates, providers, mondayEarly).alias, 'peaky')
+  assert.equal(chooseCandidate(base, 'executor', candidates, providers, MONDAY_PEAK).alias, 'steady', '0.1*3=0.3 > 0.25')
+  assert.equal(chooseCandidate(base, 'helper', candidates, providers, MONDAY_PEAK).alias, 'steady')
 })
 
-function makeFakeAgent({ id, managedPreset = 'relay-quality', role = null, selection } = {}) {
+function makeFakeAgent({ id, managedPreset = 'relay-quality', role = null, selection, candidateList } = {}) {
   const state = { selection: selection ? { ...selection } : undefined, selected: [] }
   const agent = {
     id,
     managedPreset,
     role,
+    candidateList,
     memory: [],
     forgotten: 0,
     session: { header: { agentPreset: managedPreset } },
@@ -139,10 +154,12 @@ function makeFakeAgent({ id, managedPreset = 'relay-quality', role = null, selec
   return { agent, state }
 }
 
-function makeHarness(t, { initialPolicy, providers = ['p-a', 'p-b', 'p-c'] } = {}) {
+function makeHarness(t, { initialPolicy, providers = ['p-a', 'p-b', 'p-c'], candidates = [], helperCandidates = candidates } = {}) {
   const state = { hooks: new Map() }
   const policyRef = { current: initialPolicy }
   const providerSet = new Set(providers)
+  let executorCandidates = candidates
+  let helperRoleCandidates = helperCandidates
   let listProviders = () => [...providerSet].map(id => ({ id }))
   const ctx = {
     get(key) { return key === 'llm' ? ctx.llm : this[key] },
@@ -165,6 +182,13 @@ function makeHarness(t, { initialPolicy, providers = ['p-a', 'p-b', 'p-c'] } = {
     managedPresetFor: agent => agent && typeof agent.managedPreset === 'string' ? agent.managedPreset : null,
     costPolicy: () => policyRef.current ? JSON.parse(JSON.stringify(policyRef.current)) : null,
     schedulingRoleFor: agent => agent ? agent.role : null,
+    costCandidatesFor: agent => {
+      if (!agent || !agent.role) return null
+      const list = agent.candidateList !== undefined
+        ? agent.candidateList
+        : agent.role === 'executor' ? executorCandidates : agent.role === 'helper' ? helperRoleCandidates : null
+      return list ? JSON.parse(JSON.stringify(list)) : null
+    },
     rememberScheduledSlot: (agent, preset, slot) => { agent.memory.push({ preset, slot }); return true },
     forgetScheduledSlot: agent => { agent.forgotten += 1 },
   }
@@ -173,6 +197,8 @@ function makeHarness(t, { initialPolicy, providers = ['p-a', 'p-b', 'p-c'] } = {
   t.after(async () => { try { await router.dispose() } catch {} })
   return {
     ctx, state, policyRef, runtime, clock, router,
+    setCandidates(value) { executorCandidates = value; helperRoleCandidates = value },
+    setRoleCandidates(value) { executorCandidates = value.executor ?? []; helperRoleCandidates = value.helper ?? [] },
     setProviders(value) { providerSet.clear(); for (const id of value) providerSet.add(id) },
     setListProviders(fn) { listProviders = fn },
   }
@@ -198,26 +224,29 @@ async function firePreStep(state, payload) {
   return await next()
 }
 
-test('first creation selects the cheapest eligible candidate and supports executor/helper/tie behavior', async t => {
-  const initial = policy({
-    peak: undefined,
-    candidates: [
-      { alias: 'expensive', tier: 3, price: 0.9, route: { provider: 'p-a', model: 'expensive' } },
-      { alias: 'tieFirst', tier: 3, price: 0.3, route: { provider: 'p-b', model: 'tie-first' } },
-      { alias: 'tieSecond', tier: 3, price: 0.3, route: { provider: 'p-c', model: 'tie-second' } },
-      { alias: 'lowTier', tier: 2, price: 0.01, route: { provider: 'p-a', model: 'low-tier' } },
-    ],
-  })
-  const h = makeHarness(t, { initialPolicy: initial })
+test('first creation selects the cheapest priced candidate only within the role alias list; executor and helper lists do not mix', async t => {
+  const initial = policy({ peak: undefined })
+  const executorCandidates = [
+    { alias: 'execExpensive', tier: 3, price: 0.9, route: { provider: 'p-a', model: 'expensive' } },
+    { alias: 'execTieFirst', tier: 3, price: 0.3, route: { provider: 'p-b', model: 'tie-first' } },
+    { alias: 'execTieSecond', tier: 3, price: 0.3, route: { provider: 'p-c', model: 'tie-second' } },
+    { alias: 'execLowTier', tier: 2, price: 0.01, route: { provider: 'p-a', model: 'low-tier' } },
+  ]
+  const helperCandidates = [
+    { alias: 'helperCheapest', tier: 1, price: 0.001, route: { provider: 'p-c', model: 'helper-cheapest' } },
+    { alias: 'helperOther', tier: 2, price: 0.02, route: { provider: 'p-b', model: 'helper-other' } },
+  ]
+  const h = makeHarness(t, { initialPolicy: initial, candidates: executorCandidates, helperCandidates })
   const primary = { provider: 'p-a', model: 'primary' }
   const executor = makeFakeAgent({ id: 'exec', role: 'executor', selection: primary })
   await fireEvent(h.state, 'agent/created', { agent: executor.agent })
   assert.deepEqual(executor.state.selection, { provider: 'p-b', model: 'tie-first' })
-  assert.deepEqual(executor.state.selected, [{ provider: 'p-b', model: 'tie-first' }])
+  assert.deepEqual(executor.state.selected, [{ provider: 'p-b', model: 'tie-first' }], 'executor uses its own alias candidates only')
 
   const helper = makeFakeAgent({ id: 'help', role: 'helper', selection: primary })
   await fireEvent(h.state, 'agent/created', { agent: helper.agent })
-  assert.deepEqual(helper.state.selection, { provider: 'p-a', model: 'low-tier' }, 'helper default tier 1 accepts tier 2 and picks the cheaper price')
+  assert.deepEqual(helper.state.selection, { provider: 'p-c', model: 'helper-cheapest' }, 'helper uses its own alias candidates, not executor candidates')
+  assert.equal(helper.state.selected.length, 1)
 
   const lead = makeFakeAgent({ id: 'lead', role: null, selection: primary })
   await fireEvent(h.state, 'agent/created', { agent: lead.agent })
@@ -226,33 +255,37 @@ test('first creation selects the cheapest eligible candidate and supports execut
   const external = makeFakeAgent({ id: 'external', managedPreset: null, role: 'executor', selection: primary })
   await fireEvent(h.state, 'agent/created', { agent: external.agent })
   assert.equal(external.state.selected.length, 0, 'non-managed sessions are never touched')
+
+  const missingRuntimeCandidates = makeFakeAgent({ id: 'no-runtime-list', role: 'executor', selection: primary, candidateList: null })
+  await fireEvent(h.state, 'agent/created', { agent: missingRuntimeCandidates.agent })
+  assert.equal(missingRuntimeCandidates.state.selected.length, 0, 'no role candidate metadata means no scheduling')
 })
 
-test('unregistered candidates are skipped and disabled/empty/no-provider policies leave selections unchanged', async t => {
-  const initial = policy({
-    peak: undefined,
-    candidates: [
-      { alias: 'missingProvider', tier: 3, price: 0.001, route: { provider: 'p-missing', model: 'cheap' } },
-      { alias: 'registered', tier: 3, price: 0.5, route: { provider: 'p-b', model: 'registered' } },
-    ],
-  })
-  const h = makeHarness(t, { initialPolicy: initial, providers: ['p-b'] })
+test('unregistered candidates, missing prices, disabled/empty policies and provider failures leave selections unchanged', async t => {
+  const initial = policy({ peak: undefined })
+  const candidates = [
+    { alias: 'missingProvider', tier: 3, price: 0.001, route: { provider: 'p-missing', model: 'cheap' } },
+    { alias: 'noPrice', tier: 3, route: { provider: 'p-b', model: 'no-price' } },
+    { alias: 'registered', tier: 3, price: 0.5, route: { provider: 'p-b', model: 'registered' } },
+  ]
+  const h = makeHarness(t, { initialPolicy: initial, candidates, providers: ['p-b'] })
   const primary = { provider: 'p-a', model: 'primary' }
   const agent = makeFakeAgent({ id: 'skip-unregistered', role: 'executor', selection: primary })
   await fireEvent(h.state, 'agent/created', { agent: agent.agent })
-  assert.deepEqual(agent.state.selection, { provider: 'p-b', model: 'registered' })
+  assert.deepEqual(agent.state.selection, { provider: 'p-b', model: 'registered' }, 'unregistered provider and missing price are skipped')
 
   h.policyRef.current = { ...initial, enabled: false }
   const disabled = makeFakeAgent({ id: 'disabled', role: 'executor', selection: primary })
   await fireEvent(h.state, 'agent/created', { agent: disabled.agent })
   assert.equal(disabled.state.selected.length, 0)
 
-  h.policyRef.current = { ...initial, candidates: [] }
+  h.policyRef.current = initial
+  h.setCandidates([])
   const empty = makeFakeAgent({ id: 'empty', role: 'executor', selection: primary })
   await fireEvent(h.state, 'agent/created', { agent: empty.agent })
-  assert.equal(empty.state.selected.length, 0)
+  assert.equal(empty.state.selected.length, 0, 'no candidate metadata means no selection')
 
-  h.policyRef.current = initial
+  h.setCandidates(candidates)
   h.setProviders([])
   const unregistered = makeFakeAgent({ id: 'all-unregistered', role: 'executor', selection: primary })
   await fireEvent(h.state, 'agent/created', { agent: unregistered.agent })
@@ -265,29 +298,37 @@ test('unregistered candidates are skipped and disabled/empty/no-provider policie
   await fireEvent(h.state, 'agent/created', { agent: unavailable.agent })
   assert.equal(unavailable.state.selected.length, 0, 'provider lookup failures fail safe')
 
-  h.setProviders(['p-a', 'p-b'])
+  h.setListProviders(() => [...['p-a', 'p-b']].map(id => ({ id })))
   h.policyRef.current = { ...initial, timezone: 'Not/AZone' }
   const badTimezone = makeFakeAgent({ id: 'bad-timezone', role: 'executor', selection: primary })
   await fireEvent(h.state, 'agent/created', { agent: badTimezone.agent })
   assert.equal(badTimezone.state.selected.length, 0, 'invalid runtime timezone never schedules')
+
+  h.policyRef.current = initial
+  const allPriceless = makeFakeAgent({ id: 'all-priceless', role: 'executor', selection: primary, candidateList: [
+    { alias: 'a', tier: 3, route: { provider: 'p-a', model: 'a' } },
+    { alias: 'b', tier: 3, route: { provider: 'p-b', model: 'b' } },
+  ] })
+  await fireEvent(h.state, 'agent/created', { agent: allPriceless.agent })
+  assert.deepEqual(allPriceless.state.selection, primary, 'all prices missing leaves the configured primary untouched')
+  assert.equal(allPriceless.state.selected.length, 0)
 })
 
-test('peak/off-peak reselection happens only while current equals lastManaged, switching both ways', async t => {
+test('peak/off-peak reselection happens only while current equals lastManaged, switching both ways and only once per change', async t => {
   const initial = policy({
     peak: { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '12:00' }], multiplier: 2 },
-    candidates: [
-      { alias: 'peakAwareCheap', tier: 3, price: 0.3, peakAware: true, route: { provider: 'p-a', model: 'peak-aware' } },
-      { alias: 'steady', tier: 3, price: 0.5, peakAware: false, route: { provider: 'p-b', model: 'steady' } },
-    ],
   })
-  const h = makeHarness(t, { initialPolicy: initial })
+  const candidates = [
+    { alias: 'peakAwareCheap', tier: 3, price: 0.3, peakAware: true, route: { provider: 'p-a', model: 'peak-aware' } },
+    { alias: 'steady', tier: 3, price: 0.5, peakAware: false, route: { provider: 'p-b', model: 'steady' } },
+  ]
+  const h = makeHarness(t, { initialPolicy: initial, candidates })
   h.clock.now = MONDAY_OFFPEAK
   const { agent, state } = makeFakeAgent({ id: 'toggle', role: 'executor', selection: { provider: 'p-c', model: 'primary' } })
   await fireEvent(h.state, 'agent/created', { agent })
   assert.deepEqual(state.selection, { provider: 'p-a', model: 'peak-aware' })
   assert.equal(state.selected.length, 1)
 
-  // Stable off-peak period: consecutive pre-steps must not keep re-selecting the same winner.
   for (let index = 0; index < 4; index += 1) await firePreStep(h.state, { agent })
   assert.deepEqual(state.selection, { provider: 'p-a', model: 'peak-aware' })
   assert.equal(state.selected.length, 1, 'stable off-peak pre-steps do not repeat model.select')
@@ -296,75 +337,106 @@ test('peak/off-peak reselection happens only while current equals lastManaged, s
   await fireEvent(h.state, 'agent/status', { agent, status: 'idle' })
   assert.equal(state.selected.length, 1, 'idle status does not trigger scheduling')
   await fireEvent(h.state, 'agent/status', { agent, status: 'running' })
-  assert.deepEqual(state.selection, { provider: 'p-b', model: 'steady' }, 'peak makes peakAware candidate more expensive')
+  assert.deepEqual(state.selection, { provider: 'p-b', model: 'steady' }, 'peak makes the peakAware candidate more expensive')
   assert.equal(state.selected.length, 2)
 
-  // Peak -> off-peak -> peak transitions after a switch must stay quiet until the price winner changes.
   for (let index = 0; index < 3; index += 1) await firePreStep(h.state, { agent })
   await fireEvent(h.state, 'agent/status', { agent, status: 'running' })
-  assert.deepEqual(state.selection, { provider: 'p-b', model: 'steady' })
   assert.equal(state.selected.length, 2, 'stable peak triggers do not repeat model.select')
 
   h.clock.now = MONDAY_OFFPEAK
   await firePreStep(h.state, { agent })
-  assert.deepEqual(state.selection, { provider: 'p-a', model: 'peak-aware' }, 'off-peak switches back to the cheaper peakAware candidate')
+  assert.deepEqual(state.selection, { provider: 'p-a', model: 'peak-aware' })
   assert.equal(state.selected.length, 3)
   for (let index = 0; index < 3; index += 1) await firePreStep(h.state, { agent })
   await fireEvent(h.state, 'agent/status', { agent, status: 'running' })
-  assert.equal(state.selected.length, 3, 'the off-peak switch happens exactly once until peak returns')
+  assert.equal(state.selected.length, 3, 'off-peak switch happens exactly once')
 
   h.clock.now = MONDAY_PEAK
   await firePreStep(h.state, { agent })
   assert.deepEqual(state.selection, { provider: 'p-b', model: 'steady' })
-  assert.equal(state.selected.length, 4, 'the second peak transition selects once')
+  assert.equal(state.selected.length, 4, 'second peak transition selects once')
   await firePreStep(h.state, { agent })
-  assert.equal(state.selected.length, 4, 'repeated peak pre-step does not select again')
+  assert.equal(state.selected.length, 4)
+})
+
+test('manual/quota-style selections are not taken back; policy changes and candidate-list updates apply on the next trigger', async t => {
+  const initial = policy({ peak: undefined, roleTiers: { executor: 3, helper: 1 } })
+  const candidates = [
+    { alias: 'tier2Cheap', tier: 2, price: 0.1, route: { provider: 'p-b', model: 'tier2' } },
+    { alias: 'tier3', tier: 3, price: 0.2, route: { provider: 'p-a', model: 'tier3' } },
+  ]
+  const h = makeHarness(t, { initialPolicy: initial, candidates })
+  const { agent, state } = makeFakeAgent({ id: 'manual', role: 'executor', selection: { provider: 'p-c', model: 'primary' } })
+  await fireEvent(h.state, 'agent/created', { agent })
+  assert.deepEqual(state.selection, { provider: 'p-a', model: 'tier3' }, 'executor tier 3 excludes the cheaper tier 2 candidate')
+  const countAfterSchedule = state.selected.length
+
+  state.selection = { provider: 'p-b', model: 'manual-quota-fallback' }
+  await fireEvent(h.state, 'agent/status', { agent, status: 'running' })
+  await firePreStep(h.state, { agent })
+  assert.deepEqual(state.selection, { provider: 'p-b', model: 'manual-quota-fallback' })
+  assert.equal(state.selected.length, countAfterSchedule, 'router never calls select when current differs from lastManaged')
+
+  const h2 = makeHarness(t, { initialPolicy: initial, candidates })
+  const managed = makeFakeAgent({ id: 'policy-change', role: 'executor', selection: { provider: 'p-c', model: 'primary' } })
+  await fireEvent(h2.state, 'agent/created', { agent: managed.agent })
+  assert.deepEqual(managed.state.selection, { provider: 'p-a', model: 'tier3' })
+  h2.policyRef.current = { ...initial, roleTiers: { executor: 2, helper: 1 } }
+  await fireEvent(h2.state, 'agent/status', { agent: managed.agent, status: 'running' })
+  assert.deepEqual(managed.state.selection, { provider: 'p-b', model: 'tier2' }, 'roleTiers policy change reselects on next trigger')
+  h2.policyRef.current = { ...h2.policyRef.current, enabled: false }
+  await fireEvent(h2.state, 'agent/status', { agent: managed.agent, status: 'running' })
+  assert.deepEqual(managed.state.selection, { provider: 'p-b', model: 'tier2' }, 'disabled policy does not change the current model')
+  h2.policyRef.current = { ...h2.policyRef.current, enabled: true }
+  h2.setCandidates([])
+  await fireEvent(h2.state, 'agent/status', { agent: managed.agent, status: 'running' })
+  assert.deepEqual(managed.state.selection, { provider: 'p-b', model: 'tier2' }, 'no role candidates does not change the current model')
+  h2.setCandidates(candidates)
+  h2.policyRef.current = { ...h2.policyRef.current, roleTiers: { executor: 3, helper: 1 } }
+  await fireEvent(h2.state, 'agent/status', { agent: managed.agent, status: 'running' })
+  assert.deepEqual(managed.state.selection, { provider: 'p-a', model: 'tier3' }, 'lastManaged keeps governing when candidates/policy recover')
 })
 
 test('a winner equal to the current selection is not re-selected, yet still records lastManaged and worker slot memory', async t => {
-  const initial = policy({
-    peak: undefined,
-    candidates: [
-      { alias: 'tieFirst', tier: 3, price: 0.3, route: { provider: 'p-b', model: 'tie-first' } },
-      { alias: 'tieSecond', tier: 3, price: 0.3, route: { provider: 'p-c', model: 'tie-second' } },
-    ],
-  })
-  const h = makeHarness(t, { initialPolicy: initial })
-  const alreadyCheapest = { provider: 'p-b', model: 'tie-first' }
+  const initial = policy({ peak: undefined })
+  const candidates = [
+    { alias: 'tieFirstLowerTier', tier: 2, price: 0.3, route: { provider: 'p-b', model: 'tie-first' } },
+    { alias: 'tieSecondHigherTier', tier: 3, price: 0.3, route: { provider: 'p-c', model: 'tie-second' } },
+  ]
+  const h = makeHarness(t, { initialPolicy: initial, candidates })
+  const alreadyCheapest = { provider: 'p-c', model: 'tie-second' }
   const { agent, state } = makeFakeAgent({ id: 'same-winner', role: 'executor', selection: alreadyCheapest })
   await fireEvent(h.state, 'agent/created', { agent })
   assert.deepEqual(state.selection, alreadyCheapest)
-  assert.equal(state.selected.length, 0, 'created does not call select when the chosen tie winner equals the current selection')
+  assert.equal(state.selected.length, 0, 'created does not call select when the chosen candidate equals current')
   for (let index = 0; index < 4; index += 1) await firePreStep(h.state, { agent })
-  assert.equal(state.selected.length, 0, 'stable pre-steps do not select the same tie winner again')
+  assert.equal(state.selected.length, 0, 'stable pre-steps do not repeat the same selection')
 
-  // lastManaged was still recorded on creation: a policy change can now select on the next pre-step exactly once.
-  h.policyRef.current = {
-    ...initial,
-    candidates: [
-      { alias: 'tieSecond', tier: 3, price: 0.2, route: { provider: 'p-c', model: 'tie-second' } },
-      { alias: 'tieFirst', tier: 3, price: 0.3, route: { provider: 'p-b', model: 'tie-first' } },
-    ],
-  }
+  // lastManaged was still recorded on creation: lowering the executor threshold makes the earlier equal-price candidate eligible.
+  h.policyRef.current = { ...initial, roleTiers: { executor: 2, helper: 1 } }
   await firePreStep(h.state, { agent })
-  assert.deepEqual(state.selection, { provider: 'p-c', model: 'tie-second' })
+  assert.deepEqual(state.selection, { provider: 'p-b', model: 'tie-first' })
   assert.equal(state.selected.length, 1)
   await firePreStep(h.state, { agent })
-  assert.equal(state.selected.length, 1, 'new winner is also selected only once while it stays cheapest')
+  assert.equal(state.selected.length, 1, 'new winner is selected only once while it stays cheapest')
 
-  // A relay worker whose scheduled winner already equals current still gets its remembered slot.
-  const worker = makeFakeAgent({ id: 'same-winner-worker', managedPreset: 'relay-worker', role: 'helper', selection: state.selection })
+  const worker = makeFakeAgent({
+    id: 'same-winner-worker',
+    managedPreset: 'relay-worker',
+    role: 'helper',
+    selection: { provider: 'p-b', model: 'tie-first' },
+    candidateList: [{ alias: 'helperWinner', tier: 1, price: 0.1, route: { provider: 'p-b', model: 'tie-first' } }],
+  })
   await fireEvent(h.state, 'agent/created', { agent: worker.agent })
   assert.deepEqual(worker.agent.memory, [{ preset: 'relay-worker', slot: 'helper' }])
   assert.equal(worker.state.selected.length, 0)
 })
 
 test('select failure leaves lastManaged and worker slot memory untouched', async t => {
-  const initial = policy({
-    peak: undefined,
-    candidates: [{ alias: 'win', tier: 3, price: 0.1, route: { provider: 'p-a', model: 'win' } }],
-  })
-  const h = makeHarness(t, { initialPolicy: initial })
+  const initial = policy({ peak: undefined })
+  const candidates = [{ alias: 'win', tier: 3, price: 0.1, route: { provider: 'p-a', model: 'win' } }]
+  const h = makeHarness(t, { initialPolicy: initial, candidates })
   const { agent, state } = makeFakeAgent({ id: 'select-fails', managedPreset: 'relay-worker', role: 'helper', selection: { provider: 'p-b', model: 'primary' } })
   const originalSelect = agent.model.select
   agent.model.select = () => { throw new Error('select failed') }
@@ -374,61 +446,14 @@ test('select failure leaves lastManaged and worker slot memory untouched', async
   agent.model.select = originalSelect
   await fireEvent(h.state, 'agent/status', { agent, status: 'running' })
   await firePreStep(h.state, { agent })
-  assert.equal(state.selected.length, 0, 'no lastManaged record was written by the failed select, so status/pre-step stay out')
+  assert.equal(state.selected.length, 0, 'no lastManaged record was written by the failed select')
   assert.deepEqual(agent.memory, [])
 })
 
-test('manual selections and quota-style fallbacks are not taken back', async t => {
-  const initial = policy({
-    peak: undefined,
-    candidates: [
-      { alias: 'scheduled', tier: 3, price: 0.1, route: { provider: 'p-a', model: 'scheduled' } },
-      { alias: 'other', tier: 3, price: 0.2, route: { provider: 'p-b', model: 'other' } },
-    ],
-  })
-  const h = makeHarness(t, { initialPolicy: initial })
-  const { agent, state } = makeFakeAgent({ id: 'manual', role: 'executor', selection: { provider: 'p-c', model: 'primary' } })
-  await fireEvent(h.state, 'agent/created', { agent })
-  assert.deepEqual(state.selection, { provider: 'p-a', model: 'scheduled' })
-  const countAfterSchedule = state.selected.length
-
-  state.selection = { provider: 'p-b', model: 'manual-quota-fallback' }
-  await fireEvent(h.state, 'agent/status', { agent, status: 'running' })
-  await firePreStep(h.state, { agent })
-  assert.deepEqual(state.selection, { provider: 'p-b', model: 'manual-quota-fallback' })
-  assert.equal(state.selected.length, countAfterSchedule, 'router never calls select when current differs from lastManaged')
-
-  // Policy changes only apply to sessions still governed by the router's lastManaged selection.
-  const h2 = makeHarness(t, { initialPolicy: initial })
-  const managed = makeFakeAgent({ id: 'policy-change', role: 'executor', selection: { provider: 'p-c', model: 'primary' } })
-  await fireEvent(h2.state, 'agent/created', { agent: managed.agent })
-  assert.deepEqual(managed.state.selection, { provider: 'p-a', model: 'scheduled' })
-  h2.policyRef.current = {
-    ...initial,
-    candidates: [{ alias: 'newCheapest', tier: 3, price: 0.01, route: { provider: 'p-b', model: 'new-cheapest' } }, ...initial.candidates],
-  }
-  await fireEvent(h2.state, 'agent/status', { agent: managed.agent, status: 'running' })
-  assert.deepEqual(managed.state.selection, { provider: 'p-b', model: 'new-cheapest' }, 'policy change reselects on next trigger')
-  h2.policyRef.current = { ...h2.policyRef.current, enabled: false }
-  await fireEvent(h2.state, 'agent/status', { agent: managed.agent, status: 'running' })
-  assert.deepEqual(managed.state.selection, { provider: 'p-b', model: 'new-cheapest' }, 'disabled policy does not change the current model')
-  h2.policyRef.current = { ...h2.policyRef.current, enabled: true, candidates: [] }
-  await fireEvent(h2.state, 'agent/status', { agent: managed.agent, status: 'running' })
-  assert.deepEqual(managed.state.selection, { provider: 'p-b', model: 'new-cheapest' }, 'no candidate does not change the current model')
-  h2.policyRef.current = {
-    ...h2.policyRef.current,
-    candidates: [{ alias: 'recovered', tier: 3, price: 0.05, route: { provider: 'p-a', model: 'recovered' } }],
-  }
-  await fireEvent(h2.state, 'agent/status', { agent: managed.agent, status: 'running' })
-  assert.deepEqual(managed.state.selection, { provider: 'p-a', model: 'recovered' }, 'lastManaged keeps governing when candidates return')
-})
-
 test('worker scheduling role memory is recorded and cleared on agent disposal and router dispose', async t => {
-  const initial = policy({
-    peak: undefined,
-    candidates: [{ alias: 'win', tier: 3, price: 0.1, route: { provider: 'p-a', model: 'win' } }],
-  })
-  const h = makeHarness(t, { initialPolicy: initial })
+  const initial = policy({ peak: undefined })
+  const candidates = [{ alias: 'win', tier: 3, price: 0.1, route: { provider: 'p-a', model: 'win' } }]
+  const h = makeHarness(t, { initialPolicy: initial, candidates })
   const { agent, state } = makeFakeAgent({
     id: 'worker-role',
     managedPreset: 'relay-worker',
@@ -452,10 +477,8 @@ test('worker scheduling role memory is recorded and cleared on agent disposal an
   await h.router.dispose()
   assert.equal(h.state.hooks.size, 0, 'dispose removes all router listeners')
   assert.equal(second.agent.forgotten, 1, 'dispose clears remembered slots for tracked agents')
-  let nextCalls = 0
   savedHandler({ agent: second.agent, status: 'running' })
   assert.equal(second.state.selected.length, 1)
-  assert.equal(nextCalls, 0)
 })
 
 function makeRuntimeCtx({ providers = ['magpie-responses', 'deepseek-account'] } = {}) {
@@ -530,87 +553,142 @@ function createRealAgent(ctx, { id, preset, selection, parentSession, origin }) 
   return { agent, state }
 }
 
-test('real runtime maps relay-worker executor/helper slots and remembered scheduling keeps quota fallback chains correct', async t => {
+test('real runtime uses per-alias candidate chains and role metadata for main, worker, critic and remembered slots', async t => {
+  const workerCandidates = [
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.5 },
+    { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low', tier: 3, price: 0.1 },
+  ]
+  const analystCandidates = [
+    { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'high', tier: 3, price: 0.5 },
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.01, peakAware: true },
+  ]
+  const helperCandidates = [
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 1, price: 0.4 },
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 1, price: 0.02 },
+  ]
   const config = {
     version: 1,
     models: {
-      analyst: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
-      worker: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
-      helper: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+      worker: { candidates: workerCandidates },
+      analyst: { candidates: analystCandidates },
+      helper: { candidates: helperCandidates },
     },
     modes: {
-      pilot: {
-        name: 'Pilot',
-        role: 'execute',
-        primary: 'worker',
-        executor: 'analyst',
-        executorBackups: ['worker'],
-        helper: 'helper',
-        helperBackups: ['analyst'],
-      },
+      pilot: { name: 'Pilot', role: 'execute', primary: 'worker', executor: 'analyst', helper: 'helper', reviewer: 'analyst' },
+      leadit: { name: 'Lead', role: 'lead', primary: 'analyst', executor: 'worker', helper: 'helper', reviewer: 'analyst' },
     },
-    costScheduler: {
-      timezone: 'UTC',
-      candidates: [
-        { alias: 'analyst', tier: 3, price: 0.5 },
-        { alias: 'helper', tier: 3, price: 0.01 },
-        { alias: 'worker', tier: 1, price: 0.001 },
-      ],
-    },
+    costScheduler: { timezone: 'UTC' },
   }
   const { ctx, state } = makeRuntimeCtx()
   const rt = createRelayRuntime(ctx)
   const built = buildConfig(config)
   await rt.publish(built, true)
   t.after(async () => { try { await rt.dispose() } catch {} })
+
   const livePolicy = rt.costPolicy()
-  assert.equal(livePolicy.candidates.length, 3)
-  assert.deepEqual(livePolicy.candidates[0].route, config.models.analyst)
-  livePolicy.candidates.length = 0
-  assert.equal(rt.costPolicy().candidates.length, 3, 'costPolicy returns clones and live state is retained')
+  assert.deepEqual(livePolicy, { enabled: true, timezone: 'UTC', roleTiers: { executor: 3, helper: 1 } })
+  assert.equal(Object.hasOwn(livePolicy, 'candidates'), false, 'cost policy has no global candidate list')
+  livePolicy.roleTiers.executor = 1
+  assert.equal(rt.costPolicy().roleTiers.executor, 3, 'costPolicy returns clones and live state is retained')
+
   const router = createCostRouter(ctx, { runtime: rt, now: () => MONDAY_OFFPEAK })
   t.after(async () => { try { await router.dispose() } catch {} })
 
-  const parent = createRealAgent(ctx, { id: 'pilot-parent', preset: 'relay-pilot', selection: config.models.worker })
+  const parent = createRealAgent(ctx, { id: 'pilot-parent', preset: 'relay-pilot' })
   await fireEvent(state, 'agent/created', { agent: parent.agent })
-  assert.deepEqual(parent.state.selection, config.models.helper, 'execute main agent is scheduled as executor (tier>=3 picks helper alias)')
+  assert.deepEqual(parent.state.selection, { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low' },
+    'execute main agent chooses the cheapest priced candidate within its primary alias (worker)')
+  const parentMeta = rt.costCandidatesFor(parent.agent, parent.state.selection)
+  assert.deepEqual(parentMeta, workerCandidates.map(candidate => ({
+    route: { provider: candidate.provider, model: candidate.model, reasoningEffort: candidate.reasoningEffort },
+    tier: candidate.tier,
+    price: candidate.price,
+    peakAware: false,
+  })))
+  const parentChain = rt.fallbackChainFor(parent.agent, parent.state.selection)
+  assert.equal(parentChain.slot, 'primary')
+  assert.deepEqual(parentChain.chain, workerCandidates.map(candidate => ({ provider: candidate.provider, model: candidate.model, reasoningEffort: candidate.reasoningEffort })))
 
-  const workerExec = createRealAgent(ctx, { id: 'worker-exec', preset: 'relay-worker', selection: config.models.analyst, parentSession: 'pilot-parent', origin: 'subagent' })
+  const workerExec = createRealAgent(ctx, {
+    id: 'worker-exec', preset: 'relay-worker',
+    selection: { provider: analystCandidates[0].provider, model: analystCandidates[0].model, reasoningEffort: analystCandidates[0].reasoningEffort },
+    parentSession: 'pilot-parent', origin: 'subagent',
+  })
   await fireEvent(state, 'agent/created', { agent: workerExec.agent })
-  assert.deepEqual(workerExec.state.selection, config.models.helper, 'relay_execute worker is scheduled as executor')
-  assert.equal(rt.schedulingRoleFor(workerExec.agent, workerExec.state.selection), 'executor', 'remembered slot survives a scheduled candidate outside the original chain')
+  assert.deepEqual(workerExec.state.selection, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+    'relay_execute worker is scheduled from the executor target alias candidates only')
+  assert.equal(rt.schedulingRoleFor(workerExec.agent, workerExec.state.selection), 'executor')
+  const execMeta = rt.costCandidatesFor(workerExec.agent, workerExec.state.selection)
+  assert.deepEqual(execMeta.map(item => [item.route.provider, item.route.model, item.route.reasoningEffort, item.tier, item.price, item.peakAware]), [
+    ['magpie-responses', 'codex/gpt-6.2-sol', 'high', 3, 0.5, false],
+    ['deepseek-account', 'deepseek-flash', 'high', 3, 0.01, true],
+  ])
   const execChain = rt.fallbackChainFor(workerExec.agent, workerExec.state.selection)
   assert.equal(execChain.slot, 'executor')
-  assert.deepEqual(execChain.chain, [config.models.analyst, config.models.worker])
+  assert.deepEqual(execChain.chain, analystCandidates.map(candidate => ({ provider: candidate.provider, model: candidate.model, reasoningEffort: candidate.reasoningEffort })))
 
-  const workerHelper = createRealAgent(ctx, { id: 'worker-helper', preset: 'relay-worker', selection: config.models.helper, parentSession: 'pilot-parent', origin: 'subagent' })
+  const workerHelper = createRealAgent(ctx, {
+    id: 'worker-helper', preset: 'relay-worker',
+    selection: { provider: helperCandidates[0].provider, model: helperCandidates[0].model, reasoningEffort: helperCandidates[0].reasoningEffort },
+    parentSession: 'pilot-parent', origin: 'subagent',
+  })
   await fireEvent(state, 'agent/created', { agent: workerHelper.agent })
-  assert.deepEqual(workerHelper.state.selection, config.models.worker, 'relay_quick worker is scheduled as helper (tier>=1 picks the cheapest worker alias)')
-  assert.equal(rt.schedulingRoleFor(workerHelper.agent, workerHelper.state.selection), 'helper')
+  assert.deepEqual(workerHelper.state.selection, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+    'relay_quick worker is scheduled from the helper target alias candidates only')
+  assert.equal(rt.schedulingRoleFor(workerHelper.agent, workerHelper.state.selection), 'helper', 'remembered slot disambiguates a route shared by two aliases')
+  const helperMeta = rt.costCandidatesFor(workerHelper.agent, workerHelper.state.selection)
+  assert.deepEqual(helperMeta.map(item => [item.route.reasoningEffort, item.tier, item.price, item.peakAware]), [
+    ['low', 1, 0.4, false], ['high', 1, 0.02, false],
+  ])
   const helperChain = rt.fallbackChainFor(workerHelper.agent, workerHelper.state.selection)
-  assert.equal(helperChain.slot, 'helper', 'remembered helper slot wins even though the scheduled route equals the executor backup route')
-  assert.deepEqual(helperChain.chain, [config.models.helper, config.models.analyst])
+  assert.equal(helperChain.slot, 'helper')
+  assert.deepEqual(helperChain.chain, [
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+  ])
 
-  const critic = createRealAgent(ctx, { id: 'critic-child', preset: 'relay-critic', selection: config.models.analyst, parentSession: 'pilot-parent', origin: 'subagent' })
+  const lead = createRealAgent(ctx, {
+    id: 'lead-session', preset: 'relay-leadit',
+    selection: { provider: analystCandidates[0].provider, model: analystCandidates[0].model, reasoningEffort: analystCandidates[0].reasoningEffort },
+  })
+  await fireEvent(state, 'agent/created', { agent: lead.agent })
+  assert.deepEqual(lead.state.selection, { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'high' }, 'lead main agent is never scheduled')
+  assert.equal(rt.schedulingRoleFor(lead.agent, lead.state.selection), null)
+  assert.equal(rt.costCandidatesFor(lead.agent, lead.state.selection), null)
+  assert.deepEqual(rt.fallbackChainFor(lead.agent, lead.state.selection), {
+    slot: 'primary', preset: 'relay-leadit',
+    chain: analystCandidates.map(candidate => ({ provider: candidate.provider, model: candidate.model, reasoningEffort: candidate.reasoningEffort })),
+  }, 'a shared analyst alias supplies the same ordered chain to another mode')
+
+  const critic = createRealAgent(ctx, {
+    id: 'critic-child', preset: 'relay-critic',
+    selection: { provider: analystCandidates[0].provider, model: analystCandidates[0].model, reasoningEffort: analystCandidates[0].reasoningEffort },
+    parentSession: 'pilot-parent', origin: 'subagent',
+  })
   await fireEvent(state, 'agent/created', { agent: critic.agent })
-  assert.deepEqual(critic.state.selection, config.models.analyst, 'relay-critic is never scheduled')
+  assert.equal(critic.state.selection.provider, 'magpie-responses', 'relay-critic is never scheduled')
   assert.equal(rt.schedulingRoleFor(critic.agent, critic.state.selection), null)
+  assert.equal(rt.costCandidatesFor(critic.agent, critic.state.selection), null)
+  const criticChain = rt.fallbackChainFor(critic.agent, critic.state.selection)
+  assert.equal(criticChain.slot, 'reviewer')
+  assert.deepEqual(criticChain.chain, analystCandidates.map(candidate => ({ provider: candidate.provider, model: candidate.model, reasoningEffort: candidate.reasoningEffort })))
 
-  // Clearing the runtime memory falls back to selection-based mapping (current helper route matches relay_quick).
+  // Clearing runtime memory makes the shared deepseek/high route ambiguous without remembered slot support.
   rt.forgetScheduledSlot(workerHelper.agent)
-  const remapped = rt.fallbackChainFor(workerHelper.agent, config.models.worker)
-  assert.equal(remapped.slot, 'executor', 'without memory the scheduled worker route would be misclassified through the executor backup chain')
+  assert.equal(rt.schedulingRoleFor(workerHelper.agent, workerHelper.state.selection), null)
+  assert.equal(rt.fallbackChainFor(workerHelper.agent, workerHelper.state.selection), null)
 })
 
-test('real runtime listener order lets quota guard fall back after scheduling and prevents the cost router from taking it back', async t => {
+test('real runtime listener order lets quota guard fall back along alias candidates after scheduling without the router taking it back', async t => {
   const config = createDefaults()
-  config.costScheduler = {
-    timezone: 'UTC',
+  config.models.worker = {
     candidates: [
-      { alias: 'analyst', tier: 3, price: 0.1 },
-      { alias: 'worker', tier: 3, price: 0.9 },
+      { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.9 },
+      { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'high', tier: 3, price: 0.1 },
+      { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 3, price: 0.5 },
     ],
   }
+  config.costScheduler = { timezone: 'UTC' }
   const { ctx, state } = makeRuntimeCtx()
   const rt = createRelayRuntime(ctx)
   const built = buildConfig(config)
@@ -650,10 +728,12 @@ test('real runtime listener order lets quota guard fall back after scheduling an
 
   const parent = createRealAgent(ctx, { id: 'ordered-parent', preset: 'relay-fast' })
   await fireEvent(state, 'agent/created', { agent: parent.agent })
-  assert.deepEqual(parent.state.selection, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
-    'guard.js binds worker, cost router selects cheapest analyst, then quota guard falls back from exhausted Magpie codex')
+  assert.deepEqual(parent.state.selection, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+    'guard.js binds worker first candidate, cost router selects the cheaper Magpie candidate within the alias, then quota guard falls back to the next available alias candidate')
   const selectedAfterCreated = parent.state.selected.map(item => JSON.stringify(item))
-  assert.ok(selectedAfterCreated.includes(JSON.stringify(config.models.analyst)), 'scheduler selection happened before quota fallback')
+  assert.ok(selectedAfterCreated.includes(JSON.stringify({ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })), 'guard.js bound the first candidate')
+  assert.ok(selectedAfterCreated.includes(JSON.stringify({ provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'high' })), 'scheduler selected the Magpie alias candidate')
+  assert.ok(selectedAfterCreated.includes(JSON.stringify({ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' })), 'quota guard rotated to the candidate after the exhausted one within the same alias')
 
   quotaState.text = JSON.stringify({
     'codex/account@example.invalid': {
@@ -664,8 +744,8 @@ test('real runtime listener order lets quota guard fall back after scheduling an
     },
   })
   await fireEvent(state, 'agent/status', { agent: parent.agent, status: 'running' })
-  assert.deepEqual(parent.state.selection, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
-    'after quota fallback the router does not steal the session back even when quota pressure clears')
-  const selectionsAfterStatus = parent.state.selected.filter(item => item.provider === 'magpie-responses' && item.model === 'codex/gpt-6.3-astra')
-  assert.equal(selectionsAfterStatus.length, 1, 'router did not re-select the scheduled Magpie route after quota fallback')
+  assert.deepEqual(parent.state.selection, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+    'after quota fallback the router does not take the session back even when quota pressure clears')
+  const magpieSelections = parent.state.selected.filter(item => item.provider === 'magpie-responses' && item.model === 'codex/gpt-6.2-sol')
+  assert.equal(magpieSelections.length, 1, 'router did not re-select the scheduled Magpie route after quota fallback')
 })

@@ -598,22 +598,23 @@ async function run(opts) {
         timezone: 'UTC',
         roleTiers: { executor: 3, helper: 1 },
         peak: { weekdays: [3], windows: [{ start: '09:00', end: '12:00' }], multiplier: 2 },
-        candidates: [
-          { alias: 'peakAware', tier: 3, price: 0.3, peakAware: true, route: { provider: 'probe', model: 'peak' } },
-          { alias: 'steadyFirst', tier: 3, price: 0.4, peakAware: false, route: { provider: 'probe', model: 'steady-1' } },
-          { alias: 'steadySecond', tier: 3, price: 0.4, peakAware: false, route: { provider: 'probe', model: 'steady-2' } },
-        ],
       };
+      const probeCandidates = [
+        { alias: 'peakAware', tier: 3, price: 0.3, peakAware: true, route: { provider: 'probe', model: 'peak' } },
+        { alias: 'steadyFirst', tier: 3, price: 0.4, peakAware: false, route: { provider: 'probe', model: 'steady-1' } },
+        { alias: 'steadySecond', tier: 3, price: 0.4, peakAware: false, route: { provider: 'probe', model: 'steady-2' } },
+      ];
       const providers = new Set(['probe']);
       const peakAt = Date.UTC(2026, 8, 30, 10, 0);
       const offPeakAt = Date.UTC(2026, 8, 30, 13, 0);
       if (!costRouterMod.isPeakAt(probePolicy, peakAt)) missing.push('peak window start');
       if (costRouterMod.isPeakAt(probePolicy, Date.UTC(2026, 8, 30, 12, 0))) missing.push('peak window end');
-      if (costRouterMod.chooseCandidate(probePolicy, 'executor', providers, peakAt)?.alias !== 'steadyFirst') missing.push('peak effective price/tie-break');
-      if (costRouterMod.chooseCandidate(probePolicy, 'executor', providers, offPeakAt)?.alias !== 'peakAware') missing.push('off-peak base price');
-      if (costRouterMod.chooseCandidate(probePolicy, 'executor', new Set(['missing']), peakAt) !== null) missing.push('unregistered provider filter');
+      if (costRouterMod.chooseCandidate(probePolicy, 'executor', probeCandidates, providers, peakAt)?.alias !== 'steadyFirst') missing.push('peak effective price/tie-break within alias candidates');
+      if (costRouterMod.chooseCandidate(probePolicy, 'executor', probeCandidates, providers, offPeakAt)?.alias !== 'peakAware') missing.push('off-peak base price');
+      if (costRouterMod.chooseCandidate(probePolicy, 'executor', probeCandidates, new Set(['missing']), peakAt) !== null) missing.push('unregistered provider filter');
+      if (costRouterMod.chooseCandidate(probePolicy, 'executor', [{ alias: 'unpriced', tier: 3, route: { provider: 'probe', model: 'unpriced' } }], providers, peakAt) !== null) missing.push('missing price excluded from cost selection');
     }
-    record('repo.cost-router-import', missing.length === 0, missing.length ? 'lib/cost-router.js missing/invalid: ' + missing.join(', ') : 'imported lib/cost-router.js (createCostRouter, peak/effective-price/tie/unregistered selection probes passed)');
+    record('repo.cost-router-import', missing.length === 0, missing.length ? 'lib/cost-router.js missing/invalid: ' + missing.join(', ') : 'imported lib/cost-router.js (createCostRouter, per-alias peak/effective-price/tie/unregistered/unpriced selection probes passed)');
   } catch (error) { record('repo.cost-router-import', false, error.message); }
 
   if (typeof compile === 'function' && defaults !== null) {

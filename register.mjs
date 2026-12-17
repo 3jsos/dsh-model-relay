@@ -4,21 +4,19 @@ export const RELAY_IMPORT_LIMIT = 512 * 1024
 export const RELAY_EXPORT_NAME = 'dsh-model-relay.json'
 const TOP_KEYS = new Set(['version', 'models', 'modes', 'instruction', 'costScheduler'])
 const ROUTE_KEYS = new Set(['provider', 'model', 'reasoningEffort'])
-const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups', 'instruction'])
+const CANDIDATE_KEYS = new Set(['provider', 'model', 'reasoningEffort', 'tier', 'price', 'peakAware'])
+const MAX_MODEL_CANDIDATES = 3
+const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'instruction'])
+const LEGACY_MODE_BACKUP_FIELDS = ['primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups']
 const ROLES = new Set(['lead', 'execute', 'review'])
 const EFFORTS = new Set(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const RESERVED_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
 const RESERVED_MODE_IDS = new Set(['worker', 'critic', '__proto__', 'prototype', 'constructor'])
-const MODE_BACKUP_LIMIT = 2
-const MODE_BACKUP_FIELDS = Object.freeze({ primary: 'primaryBackups', executor: 'executorBackups', helper: 'helperBackups', reviewer: 'reviewerBackups' })
-const MODE_BACKUP_SLOTS = ['primary', 'executor', 'helper', 'reviewer']
 const COST_DEFAULT_TIMEZONE = 'Asia/Shanghai'
 const COST_DEFAULT_ROLE_TIERS = Object.freeze({ executor: 3, helper: 1 })
-const COST_MAX_CANDIDATES = 32
-const COST_SCHEDULER_KEYS = new Set(['enabled', 'timezone', 'peak', 'candidates', 'roleTiers'])
+const COST_SCHEDULER_KEYS = new Set(['enabled', 'timezone', 'peak', 'roleTiers'])
 const COST_PEAK_KEYS = new Set(['weekdays', 'windows', 'multiplier', 'skipDates'])
 const COST_WINDOW_KEYS = new Set(['start', 'end'])
-const COST_CANDIDATE_KEYS = new Set(['alias', 'tier', 'price', 'peakAware'])
 const COST_ROLE_KEYS = new Set(['executor', 'helper'])
 const ALIAS_RE = /^[A-Za-z][A-Za-z0-9_-]*$/
 const MODE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -113,142 +111,148 @@ function requireKey(object, key, path) {
   return object[key]
 }
 
-/** Map a role slot to the optional backup array field stored on its mode. */
-export function backupFieldOf(slot) {
-  return Object.prototype.hasOwnProperty.call(MODE_BACKUP_FIELDS, slot) ? MODE_BACKUP_FIELDS[slot] : null
-}
-
-/** Slots that currently have a configured primary model and may carry backups. */
-export function backupSlotsForMode(mode) {
-  if (!mode || typeof mode !== 'object') return []
-  const slots = ['primary']
-  if (mode.role === 'review') return slots
-  for (const slot of ['executor', 'helper', 'reviewer']) {
-    if (typeof mode[slot] === 'string' && mode[slot].length > 0) slots.push(slot)
+/** Normalize and validate one candidate model (tier default 3, price optional, peakAware default false). */
+function normalizeModelCandidate(rawCandidate, path, options = {}) {
+  const allowNumericText = options && options.allowNumericText === true
+  if (!record(rawCandidate)) throw new RelayFormatError('invalidType', { path })
+  assertOnly(rawCandidate, CANDIDATE_KEYS, path)
+  const provider = text(requireKey(rawCandidate, 'provider', path), pathOf(path, 'provider'), 64, PROVIDER_RE)
+  const model = text(requireKey(rawCandidate, 'model', path), pathOf(path, 'model'), 128, MODEL_RE)
+  const candidate = { provider, model }
+  if (own(rawCandidate, 'reasoningEffort')) {
+    const effort = requireKey(rawCandidate, 'reasoningEffort', path)
+    if (typeof effort !== 'string' || !EFFORTS.has(effort)) throw new RelayFormatError('invalidValue', { path: pathOf(path, 'reasoningEffort') })
+    candidate.reasoningEffort = effort
   }
-  return slots
+  let tier = 3
+  if (own(rawCandidate, 'tier')) {
+    const value = rawCandidate.tier
+    if (typeof value !== 'number') throw new RelayFormatError('invalidType', { path: pathOf(path, 'tier') })
+    if (!Number.isInteger(value) || value < 1 || value > 3) throw new RelayFormatError('invalidCandidate', { path: pathOf(path, 'tier') })
+    tier = value
+  }
+  candidate.tier = tier
+  let price
+  let hasPrice = false
+  if (own(rawCandidate, 'price')) {
+    const rawPrice = rawCandidate.price
+    if (typeof rawPrice === 'number') { price = rawPrice; hasPrice = true }
+    else if (allowNumericText && typeof rawPrice === 'string') {
+      const trimmed = rawPrice.trim()
+      if (trimmed !== '') { price = Number(trimmed); hasPrice = true }
+    } else throw new RelayFormatError('invalidType', { path: pathOf(path, 'price') })
+    if (hasPrice && (!Number.isFinite(price) || price < 0)) throw new RelayFormatError('invalidCandidate', { path: pathOf(path, 'price') })
+  }
+  if (hasPrice) candidate.price = price
+  let peakAware = false
+  if (own(rawCandidate, 'peakAware')) {
+    if (typeof rawCandidate.peakAware !== 'boolean') throw new RelayFormatError('invalidType', { path: pathOf(path, 'peakAware') })
+    peakAware = rawCandidate.peakAware
+  }
+  candidate.peakAware = peakAware
+  return candidate
 }
 
-/** True when two model aliases resolve to the exact same provider/model/effort route. */
-export function routesEquivalent(models, leftAlias, rightAlias) {
-  if (!models || typeof models !== 'object' || !leftAlias || !rightAlias) return false
-  const left = models[leftAlias]
-  const right = models[rightAlias]
-  if (!left || typeof left !== 'object' || !right || typeof right !== 'object') return false
-  return left.provider === right.provider && left.model === right.model && (left.reasoningEffort || '') === (right.reasoningEffort || '')
-}
-
-function sameBackupList(left, right) {
-  const a = Array.isArray(left) ? left : []
-  const b = Array.isArray(right) ? right : []
-  return a.length === b.length && a.every((item, index) => item === b[index])
+/** Normalize one model alias: legacy shorthand route, or an exclusive candidates array (1..3, no duplicate normalized route). */
+function normalizeModelEntry(rawRoute, path, options = {}) {
+  if (!record(rawRoute)) throw new RelayFormatError('invalidShape')
+  if (own(rawRoute, 'candidates')) {
+    for (const key of Object.keys(rawRoute)) {
+      if (key === 'candidates') continue
+      if (CREDENTIAL_NAME_RE.test(key)) throw new RelayFormatError('credentials', { path: pathOf(path, key) })
+      throw new RelayFormatError('unknownKey', { path: pathOf(path, key), field: key })
+    }
+    const rawCandidates = rawRoute.candidates
+    const candidatesPath = pathOf(path, 'candidates')
+    if (!Array.isArray(rawCandidates)) throw new RelayFormatError('invalidType', { path: candidatesPath })
+    if (rawCandidates.length === 0) throw new RelayFormatError('invalidCandidate', { path: candidatesPath })
+    if (rawCandidates.length > MAX_MODEL_CANDIDATES) throw new RelayFormatError('limitExceeded', { path: candidatesPath, max: MAX_MODEL_CANDIDATES })
+    const candidates = []
+    const seen = new Set()
+    rawCandidates.forEach((rawCandidate, index) => {
+      const base = candidatesPath + '[' + index + ']'
+      const candidate = normalizeModelCandidate(rawCandidate, base, options)
+      const routeKey = [candidate.provider, candidate.model, candidate.reasoningEffort || ''].join('\u0000')
+      if (seen.has(routeKey)) throw new RelayFormatError('invalidCandidate', { path: base })
+      seen.add(routeKey)
+      candidates.push(candidate)
+    })
+    return { candidates }
+  }
+  assertOnly(rawRoute, ROUTE_KEYS, path)
+  const provider = text(requireKey(rawRoute, 'provider', path), pathOf(path, 'provider'), 64, PROVIDER_RE)
+  const model = text(requireKey(rawRoute, 'model', path), pathOf(path, 'model'), 128, MODEL_RE)
+  const route = { provider, model }
+  if (own(rawRoute, 'reasoningEffort')) {
+    const effort = requireKey(rawRoute, 'reasoningEffort', path)
+    if (typeof effort !== 'string' || !EFFORTS.has(effort)) throw new RelayFormatError('invalidValue', { path: pathOf(path, 'reasoningEffort') })
+    route.reasoningEffort = effort
+  }
+  return route
 }
 
 /**
- * Keep only valid backup aliases after a primary, target, or backup changes.
- * Mutates the supplied (cloned) mode. When executor and helper resolve to the same
- * route the backend requires identical backup lists, so both are kept in sync.
+ * Validate and normalize a draft models map for the editor. Prices may still be numeric text;
+ * empty text means unpriced. Errors carry alias-relative paths for inline candidate feedback.
  */
-export function reconcileModeBackups(mode, models = null, preferredSlot = null) {
-  if (!mode || typeof mode !== 'object') return mode
-  const allowed = backupSlotsForMode(mode)
-  for (const slot of MODE_BACKUP_SLOTS) {
-    const field = MODE_BACKUP_FIELDS[slot]
-    if (!allowed.includes(slot) || !Array.isArray(mode[field])) { delete mode[field]; continue }
-    const primaryAlias = mode[slot]
-    const kept = []
-    for (const item of mode[field]) {
-      if (typeof item !== 'string' || !item || item === primaryAlias || kept.includes(item)) continue
-      if (models) {
-        if (routesEquivalent(models, item, primaryAlias)) continue
-        if (kept.some(earlier => routesEquivalent(models, item, earlier))) continue
-      }
-      if (kept.length < MODE_BACKUP_LIMIT) kept.push(item)
-    }
-    if (kept.length > 0) mode[field] = kept
-    else delete mode[field]
-  }
-  if (allowed.includes('executor') && allowed.includes('helper') && routesEquivalent(models, mode.executor, mode.helper)) {
-    const helperHas = Array.isArray(mode.helperBackups) && mode.helperBackups.length > 0
-    const executorHas = Array.isArray(mode.executorBackups) && mode.executorBackups.length > 0
-    const source = preferredSlot === 'helper' ? 'helper'
-      : preferredSlot === 'executor' ? 'executor'
-      : helperHas && !executorHas ? 'helper' : 'executor'
-    const sourceField = MODE_BACKUP_FIELDS[source]
-    const rawList = Array.isArray(mode[sourceField]) ? mode[sourceField] : []
-    const shared = []
-    for (const item of rawList) {
-      if (typeof item !== 'string' || !item || item === mode.executor || item === mode.helper || shared.includes(item)) continue
-      if (models) {
-        if (routesEquivalent(models, item, mode.executor) || routesEquivalent(models, item, mode.helper)) continue
-        if (shared.some(earlier => routesEquivalent(models, item, earlier))) continue
-      }
-      if (shared.length < MODE_BACKUP_LIMIT) shared.push(item)
-    }
-    if (shared.length > 0) {
-      mode.executorBackups = shared.slice()
-      mode.helperBackups = shared.slice()
-    } else {
-      delete mode.executorBackups
-      delete mode.helperBackups
+export function validateDraftModels(rawModels, options = {}) {
+  const allowNumericText = options && options.allowNumericText === true
+  if (!record(rawModels)) return { ok: false, models: null, errors: [{ alias: null, path: '', code: 'invalidShape', params: {} }] }
+  const errors = []
+  const models = {}
+  for (const alias of Object.keys(rawModels)) {
+    const basePath = pathOf('$.models', alias)
+    try {
+      if (CREDENTIAL_NAME_RE.test(alias)) throw new RelayFormatError('credentials', { path: basePath })
+      if (RESERVED_NAMES.has(alias) || alias.length > 32 || !ALIAS_RE.test(alias)) throw new RelayFormatError('invalidAlias', { path: basePath })
+      const normalized = normalizeModelEntry(rawModels[alias], basePath, { allowNumericText })
+      Object.defineProperty(models, alias, { value: normalized, enumerable: true, writable: true, configurable: true })
+    } catch (error) {
+      if (!(error instanceof RelayFormatError)) throw error
+      const full = error.params && typeof error.params.path === 'string' ? error.params.path : ''
+      let rel = ''
+      if (full.startsWith(basePath + '.')) rel = full.slice(basePath.length + 1)
+      else if (full.startsWith(basePath + '[')) rel = full.slice(basePath.length)
+      errors.push({ alias, path: rel, code: error.code, params: { ...(error.params || {}), path: rel } })
     }
   }
-  return mode
+  if (errors.length > 0) return { ok: false, models: null, errors }
+  return { ok: true, models, errors: [] }
 }
 
-/** Select or clear one backup position; invalid picks are ignored and equivalent routes stay in sync. */
-export function assignModeBackup(mode, slot, index, alias, aliases = null, models = null) {
-  if (!mode || typeof mode !== 'object') return mode
-  const field = backupFieldOf(slot)
-  const syncSlot = slot === 'executor' || slot === 'helper' ? slot : null
-  if (!field || (index !== 0 && index !== 1) || !backupSlotsForMode(mode).includes(slot)) return reconcileModeBackups(mode, models)
-  const raw = Array.isArray(mode[field]) ? mode[field] : []
-  const current = [typeof raw[0] === 'string' ? raw[0] : '', typeof raw[1] === 'string' ? raw[1] : '']
-  const value = typeof alias === 'string' ? alias : ''
-  if (value && Array.isArray(aliases) && !aliases.includes(value)) return reconcileModeBackups(mode, models)
-  const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
-  const siblingCollision = !!value && !!siblingSlot && routesEquivalent(models, mode.executor, mode.helper) && value === mode[siblingSlot]
-  const otherAliases = current.filter((item, at) => at !== index && item)
-  const routeCollision = !!value && !!models && (routesEquivalent(models, value, mode[slot]) || otherAliases.some(other => routesEquivalent(models, value, other)))
-  if (value && (value === mode[slot] || siblingCollision || routeCollision || current.some((item, at) => at !== index && item === value))) {
-    return reconcileModeBackups(mode, models, syncSlot)
-  }
-  current[index] = value
-  const next = []
-  for (const item of current) {
-    if (item && !next.includes(item) && next.length < MODE_BACKUP_LIMIT) next.push(item)
-  }
-  if (next.length > 0) mode[field] = next
-  else delete mode[field]
-  return reconcileModeBackups(mode, models, syncSlot)
+/** Ordered candidate view of an alias; a legacy shorthand route appears as one candidate. */
+export function modelCandidatesOf(model) {
+  if (!record(model)) return []
+  if (Array.isArray(model.candidates)) return model.candidates.map(candidate => record(candidate) ? candidate : {})
+  if (!own(model, 'provider') && !own(model, 'model')) return []
+  const candidate = {}
+  if (own(model, 'provider')) candidate.provider = model.provider
+  if (own(model, 'model')) candidate.model = model.model
+  if (model.reasoningEffort) candidate.reasoningEffort = model.reasoningEffort
+  candidate.tier = 3
+  candidate.peakAware = false
+  return [candidate]
 }
 
-/** Aliases offered for a backup dropdown: existing, not the slot primary, not the sibling backup. */
-export function backupAliasOptions(mode, slot, index, aliases, models = null) {
-  if (!mode || !Array.isArray(aliases) || (index !== 0 && index !== 1)) return []
-  const field = backupFieldOf(slot)
-  if (!field || !backupSlotsForMode(mode).includes(slot)) return []
-  const list = Array.isArray(mode[field]) ? mode[field] : []
-  const primaryAlias = mode[slot]
-  const other = list.find((item, at) => at !== index && typeof item === 'string' && item) || null
-  const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
-  const siblingPrimary = siblingSlot && routesEquivalent(models, mode.executor, mode.helper) ? mode[siblingSlot] : null
-  const earlierAliases = list.filter((item, at) => at !== index && typeof item === 'string' && item)
-  const blockedRouteRefs = models ? [primaryAlias, siblingPrimary, ...earlierAliases].filter(Boolean) : []
-  return aliases.filter(alias => {
-    if (typeof alias !== 'string' || !alias || alias === primaryAlias || alias === other || alias === siblingPrimary) return false
-    if (blockedRouteRefs.some(ref => routesEquivalent(models, alias, ref))) return false
-    return true
-  })
+/** Flat provider/model/reasoningEffort route of the primary (first) candidate of an alias. */
+export function primaryModelRoute(model) {
+  if (!record(model)) return null
+  const first = Array.isArray(model.candidates) ? model.candidates[0] : model
+  if (!record(first)) return null
+  const route = {}
+  if (own(first, 'provider')) route.provider = first.provider
+  if (own(first, 'model')) route.model = first.model
+  if (first.reasoningEffort) route.reasoningEffort = first.reasoningEffort
+  return (own(route, 'provider') || own(route, 'model')) ? route : null
 }
 /** Default peak policy used when the scheduler editor is first enabled. */
 export function defaultCostPeak() {
   return { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }], multiplier: 2, skipDates: [] }
 }
 
-/** Default costScheduler object; candidate-less until the user adds candidates. */
+/** Default cost scheduling policy (form defaults; candidates live on each model alias). */
 export function defaultCostScheduler() {
-  return { enabled: true, timezone: COST_DEFAULT_TIMEZONE, peak: defaultCostPeak(), candidates: [], roleTiers: { ...COST_DEFAULT_ROLE_TIERS } }
+  return { enabled: true, timezone: COST_DEFAULT_TIMEZONE, peak: defaultCostPeak(), roleTiers: { ...COST_DEFAULT_ROLE_TIERS } }
 }
 
 function costIsRecord(value) {
@@ -312,44 +316,6 @@ export function validateCostScheduler(raw, models, options = {}) {
     if (typeof raw.timezone !== 'string' || !raw.timezone.trim()) add('timezone', 'timezone')
     else if (!costValidTimezone(raw.timezone)) add('timezone', 'timezone')
     else timezone = raw.timezone.trim()
-  }
-  let candidates = []
-  if (!own(raw, 'candidates')) add('candidates', 'required')
-  else if (!Array.isArray(raw.candidates)) add('candidates', 'array')
-  else if (raw.candidates.length > COST_MAX_CANDIDATES) add('candidates', 'limit')
-  else {
-    const seen = new Set()
-    raw.candidates.forEach((candidate, index) => {
-      const base = 'candidates[' + index + ']'
-      if (!costIsRecord(candidate)) { add(base, 'object'); return }
-      for (const key of Object.keys(candidate)) if (!COST_CANDIDATE_KEYS.has(key)) add(base + '.' + key, 'unknownField')
-      let alias = ''
-      if (!own(candidate, 'alias')) add(base + '.alias', 'required')
-      else if (typeof candidate.alias !== 'string' || !candidate.alias || !models || !own(models, candidate.alias)) add(base + '.alias', 'alias')
-      else {
-        alias = candidate.alias
-        if (seen.has(alias)) add(base + '.alias', 'duplicateAlias')
-        else seen.add(alias)
-      }
-      let tier = 1
-      if (!own(candidate, 'tier')) add(base + '.tier', 'required')
-      else if (!Number.isInteger(candidate.tier) || candidate.tier < 1 || candidate.tier > 3) add(base + '.tier', 'tier')
-      else tier = candidate.tier
-      let price = 0
-      if (!own(candidate, 'price')) add(base + '.price', 'required')
-      else {
-        const parsed = costParseNumber(candidate.price, allowNumericText)
-        if (parsed === null) add(base + '.price', 'number')
-        else if (parsed < 0) add(base + '.price', 'price')
-        else price = parsed
-      }
-      let peakAware = false
-      if (own(candidate, 'peakAware')) {
-        if (typeof candidate.peakAware !== 'boolean') add(base + '.peakAware', 'boolean')
-        else peakAware = candidate.peakAware
-      }
-      candidates.push({ alias, tier, price, peakAware })
-    })
   }
   const roleTiers = { ...COST_DEFAULT_ROLE_TIERS }
   if (own(raw, 'roleTiers')) {
@@ -422,11 +388,10 @@ export function validateCostScheduler(raw, models, options = {}) {
     }
   }
   if (errors.length > 0) return failed()
-  const settings = { enabled, timezone, candidates, roleTiers }
+  const settings = { enabled, timezone, roleTiers }
   if (peak) settings.peak = peak
   return { ok: true, settings, errors: [] }
 }
-
 /** Local weekday/date/time for an instant in an IANA timezone (no external libraries). */
 export function costLocalParts(now, timezone) {
   const zone = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : COST_DEFAULT_TIMEZONE
@@ -474,32 +439,60 @@ export function costRoleTier(settings, role) {
   return role === 'helper' ? COST_DEFAULT_ROLE_TIERS.helper : COST_DEFAULT_ROLE_TIERS.executor
 }
 
-/** Static preview: current peak state and the lowest effective-cost eligible candidate per role. */
-export function costPreview(settings, now) {
+/** Model aliases bound to a scheduled role (executor or helper), in mode-binding order. */
+export function costBoundAliases(models, modes, role) {
+  const aliases = []
+  const add = alias => { if (typeof alias === 'string' && alias && models && own(models, alias) && !aliases.includes(alias)) aliases.push(alias) }
+  if (!costIsRecord(models) || !costIsRecord(modes)) return aliases
+  for (const modeId of Object.keys(modes)) {
+    const mode = modes[modeId]
+    if (!costIsRecord(mode)) continue
+    if (role === 'executor') {
+      if (mode.role === 'execute') add(mode.primary)
+      if (mode.role === 'lead' || mode.role === 'execute') add(mode.executor)
+    } else if (role === 'helper') {
+      if (mode.role === 'lead' || mode.role === 'execute') add(mode.helper)
+    }
+  }
+  return aliases
+}
+
+/**
+ * Static preview from the draft costScheduler, models and modes at `now`.
+ * Candidates are read only from aliases bound to scheduled role slots:
+ * executor = execute primary + executor targets; helper = helper targets.
+ * Unpriced candidates never participate; effective cost is price times the peak multiplier when peak-aware.
+ */
+export function costPreview(settings, models, modes, now) {
   const raw = costIsRecord(settings) ? settings : {}
   const peak = costPeakState(raw, now)
   const enabled = raw.enabled !== false
   const roles = { executor: null, helper: null }
+  const bindings = { executor: costBoundAliases(models, modes, 'executor'), helper: costBoundAliases(models, modes, 'helper') }
   if (enabled) {
-    const candidates = Array.isArray(raw.candidates) ? raw.candidates : []
     for (const role of ['executor', 'helper']) {
       const minTier = costRoleTier(raw, role)
       let best = null
-      candidates.forEach((candidate, index) => {
-        if (!costIsRecord(candidate) || typeof candidate.alias !== 'string' || !candidate.alias) return
-        if (!Number.isInteger(candidate.tier) || candidate.tier < minTier) return
-        if (typeof candidate.price !== 'number' || !Number.isFinite(candidate.price) || candidate.price < 0) return
-        const peakAware = candidate.peakAware === true
-        const appliedMultiplier = peakAware && peak.inPeak && peak.multiplier > 0 ? peak.multiplier : 1
-        const effectiveCost = candidate.price * appliedMultiplier
-        if (!best || effectiveCost < best.effectiveCost) {
-          best = { alias: candidate.alias, tier: candidate.tier, basePrice: candidate.price, effectiveCost, peakAware, inPeak: peakAware && peak.inPeak, appliedMultiplier, candidateIndex: index }
-        }
-      })
+      for (const alias of bindings[role]) {
+        const model = models[alias]
+        const candidates = Array.isArray(model && model.candidates) ? model.candidates : []
+        candidates.forEach((candidate, index) => {
+          if (!costIsRecord(candidate)) return
+          const tier = candidate.tier === undefined ? 3 : candidate.tier
+          if (!Number.isInteger(tier) || tier < minTier) return
+          if (typeof candidate.price !== 'number' || !Number.isFinite(candidate.price) || candidate.price < 0) return
+          const peakAware = candidate.peakAware === true
+          const appliedMultiplier = peakAware && peak.inPeak && peak.multiplier > 0 ? peak.multiplier : 1
+          const effectiveCost = candidate.price * appliedMultiplier
+          if (!best || effectiveCost < best.effectiveCost) {
+            best = { alias, tier, basePrice: candidate.price, effectiveCost, peakAware, inPeak: peakAware && peak.inPeak, appliedMultiplier, candidateIndex: index }
+          }
+        })
+      }
       roles[role] = best
     }
   }
-  return { enabled, local: peak.local, peak: { valid: peak.valid, inPeak: peak.inPeak, reason: peak.reason, multiplier: peak.multiplier }, roles }
+  return { enabled, local: peak.local, peak: { valid: peak.valid, inPeak: peak.inPeak, reason: peak.reason, multiplier: peak.multiplier }, bindings, roles }
 }
 function normalizeDraft(raw) {
   if (!record(raw)) throw new RelayFormatError('invalidShape')
@@ -514,19 +507,9 @@ function normalizeDraft(raw) {
   for (const alias of aliases) {
     if (CREDENTIAL_NAME_RE.test(alias)) throw new RelayFormatError('credentials', { path: pathOf('$.models', alias) })
     if (RESERVED_NAMES.has(alias) || alias.length > 32 || !ALIAS_RE.test(alias)) throw new RelayFormatError('invalidAlias', { path: pathOf('$.models', alias) })
-    const rawRoute = rawModels[alias]
     const path = pathOf('$.models', alias)
-    if (!record(rawRoute)) throw new RelayFormatError('invalidShape')
-    assertOnly(rawRoute, ROUTE_KEYS, path)
-    const provider = text(requireKey(rawRoute, 'provider', path), pathOf(path, 'provider'), 64, PROVIDER_RE)
-    const model = text(requireKey(rawRoute, 'model', path), pathOf(path, 'model'), 128, MODEL_RE)
-    const route = { provider, model }
-    if (own(rawRoute, 'reasoningEffort')) {
-      const effort = requireKey(rawRoute, 'reasoningEffort', path)
-      if (typeof effort !== 'string' || !EFFORTS.has(effort)) throw new RelayFormatError('invalidValue', { path: pathOf(path, 'reasoningEffort') })
-      route.reasoningEffort = effort
-    }
-    Object.defineProperty(models, alias, { value: route, enumerable: true, writable: true, configurable: true })
+    const normalizedModel = normalizeModelEntry(rawModels[alias], path)
+    Object.defineProperty(models, alias, { value: normalizedModel, enumerable: true, writable: true, configurable: true })
   }
   const rawModes = requireKey(raw, 'modes', '$')
   if (!record(rawModes)) throw new RelayFormatError('invalidShape')
@@ -541,6 +524,9 @@ function normalizeDraft(raw) {
     const rawMode = rawModes[modeId]
     const path = pathOf('$.modes', modeId)
     if (!record(rawMode)) throw new RelayFormatError('invalidShape')
+    for (const legacyField of LEGACY_MODE_BACKUP_FIELDS) {
+      if (own(rawMode, legacyField)) throw new RelayFormatError('modeBackupsRemoved', { path: pathOf(path, legacyField) })
+    }
     assertOnly(rawMode, MODE_KEYS, path)
     const name = text(requireKey(rawMode, 'name', path), pathOf(path, 'name'), 64)
     const role = requireKey(rawMode, 'role', path)
@@ -561,40 +547,6 @@ function normalizeDraft(raw) {
       const value = ref(field, role === 'lead' && field === 'executor')
       if (value !== undefined) mode[field] = value
     }
-    const allowedBackupSlots = backupSlotsForMode(mode)
-    for (const slot of MODE_BACKUP_SLOTS) {
-      const backupField = MODE_BACKUP_FIELDS[slot]
-      if (!own(rawMode, backupField)) continue
-      const fieldPath = pathOf(path, backupField)
-      const value = rawMode[backupField]
-      if (!Array.isArray(value)) throw new RelayFormatError('invalidBackup', { path: fieldPath })
-      const unboundDisallowed = !allowedBackupSlots.includes(slot)
-      if ((role === 'review' && slot !== 'primary') || (unboundDisallowed && value.length > 0)) {
-        throw new RelayFormatError('invalidBackup', { path: fieldPath })
-      }
-      if (unboundDisallowed) continue
-      if (value.length > 2) throw new RelayFormatError('invalidBackup', { path: fieldPath })
-      const primaryAlias = slot === 'primary' ? mode.primary : mode[slot]
-      const seen = new Set()
-      const kept = []
-      for (let index = 0; index < value.length; index += 1) {
-        const item = value[index]
-        const itemPath = fieldPath + '[' + index + ']'
-        if (typeof item !== 'string' || !own(models, item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
-        if (item === primaryAlias || seen.has(item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
-        if (routesEquivalent(models, item, primaryAlias)) throw new RelayFormatError('invalidBackup', { path: itemPath })
-        for (const earlier of kept) {
-          if (routesEquivalent(models, item, earlier)) throw new RelayFormatError('invalidBackup', { path: itemPath })
-        }
-        seen.add(item)
-        kept.push(item)
-      }
-      if (kept.length > 0) mode[backupField] = kept
-    }
-    if (mode.executor && mode.helper && routesEquivalent(models, mode.executor, mode.helper) && !sameBackupList(mode.executorBackups, mode.helperBackups)) {
-      const conflictField = own(rawMode, 'executorBackups') ? 'executorBackups' : 'helperBackups'
-      throw new RelayFormatError('invalidBackup', { path: pathOf(path, conflictField) })
-    }
     if (own(rawMode, 'instruction')) {
       const instruction = text(requireKey(rawMode, 'instruction', path), pathOf(path, 'instruction'), 4000, undefined, true)
       instructionTotal += instruction.length
@@ -610,6 +562,7 @@ function normalizeDraft(raw) {
   }
   if (instructionTotal > 8000) throw new RelayFormatError('limitExceeded', { path: '$.instruction', max: 8000 })
   if (own(raw, 'costScheduler')) {
+    if (record(raw.costScheduler) && own(raw.costScheduler, 'candidates')) throw new RelayFormatError('costCandidatesMoved', { path: '$.costScheduler.candidates' })
     const checked = validateCostScheduler(raw.costScheduler, models)
     if (!checked.ok) {
       const first = checked.errors[0] || { path: '' }

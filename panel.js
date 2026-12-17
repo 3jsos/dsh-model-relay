@@ -47,6 +47,22 @@ window.__ModuleLoader__.load({
     const guardReasonText = (reason, t) => { const key = guardReasonKeys[reason]; return key ? t(key) : (typeof reason === 'string' ? reason : '') }
     const routeText = (r, t) => r ? [r.provider, r.model, r.reasoningEffort ? effortName(r.reasoningEffort, t) + ' · ' + r.reasoningEffort : t('flow.adapterDefault')].join(' / ') : t('route.empty')
     const sameRoute = (a, b) => !!a && !!b && a.provider === b.provider && a.model === b.model && (!a.reasoningEffort || a.reasoningEffort === b.reasoningEffort)
+    const mainRoute = model => primaryModelRoute(model)
+    const candidateRoute = candidate => {
+      const route = {}
+      if (candidate && typeof candidate === 'object') {
+        if (candidate.provider !== undefined) route.provider = candidate.provider
+        if (candidate.model !== undefined) route.model = candidate.model
+        if (candidate.reasoningEffort) route.reasoningEffort = candidate.reasoningEffort
+      }
+      return route
+    }
+    const formatPrice = value => {
+      const number = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
+      return Number.isFinite(number) ? String(Math.round(number * 10000) / 10000) : ''
+    }
+    const candidateCountOf = model => model && Array.isArray(model.candidates) ? model.candidates.length : (model && typeof model === 'object' ? 1 : 0)
+    const isCandidateForm = model => !!(model && Array.isArray(model.candidates))
     const warningText = item => typeof item === 'string' ? item : item && item.message ? String(item.message) : JSON.stringify(item)
     const UI = {
       zh: {
@@ -84,11 +100,6 @@ window.__ModuleLoader__.load({
         'slot.executor': '主执行', 'slot.helper': '轻量执行', 'slot.reviewer': '独立审阅',
         'primaryBadge': '主代理', 'flow.off': '不启用', 'flow.optional': '可选角色', 'flow.aliasLabel': '{title}的模型别名',
         'flow.reviewOnly': '只读审阅禁止派工、写入和运行命令。', 'flow.direct': '此模式由主代理直接完成任务。', 'flow.adapterDefault': '适配器默认',
-        'flow.backupLabel': '备选 {index}', 'flow.backupNone': '不使用', 'flow.backupAria': '{title} · 备选 {index}', 'flow.backupPickFirst': '先选择备选 1', 'flow.backupsLabel': '备选',
-        'flow.backupsHelpTitle': '备选模型如何接替',
-        'flow.backupsHelpGuard': '仅当配额守卫启用时，当前模型达到保留阈值或收到明确的 QUOTA / ACCOUNT_QUOTA 错误，才会按备选 1、备选 2 的顺序接替；直接 API 无法在请求前读取余额，只会在明确错误后标记下一轮或后续步骤。',
-        'flow.backupsHelpFallback': '角色配置备选后，守卫按备选链接替，不再自动追加默认 DeepSeek 兜底；未配置备选时维持原来的默认兜底。',
-        'flow.backupsHelpLimits': '每个角色最多两个备选，不能与主模型相同或互相重复，且只能为已配置的角色槽设置；备选的路由（provider/model/reasoningEffort）不能与该槽主模型或更早的备选相同，即使别名不同也不行；主执行与助手的主路由相同时，两者的备选链必须一致。关闭配额守卫后不会自动切换，也不会自动切回原模型。',
         'effort.off': '关闭', 'effort.none': '无', 'effort.minimal': '最低', 'effort.low': '低', 'effort.medium': '中', 'effort.high': '高', 'effort.xhigh': '超高', 'effort.max': '最高',
         'route.empty': '暂无记录',
         'mode.role.lead': '主代理只读，必须绑定主执行。只允许向已配置的角色派工。',
@@ -122,8 +133,65 @@ window.__ModuleLoader__.load({
         'confirm.exit.title': '离开并放弃未保存的修改？', 'confirm.exit.body': '保存草稿后才能保留这些修改。返回会话会丢弃当前草稿。', 'confirm.exit.button': '离开并放弃',
         'confirm.import.title': '导入会替换当前草稿，是否继续？', 'confirm.import.body': '所选旧版 JSON 只作为新的草稿预览，不会自动保存、测试或应用。', 'confirm.import.button': '选择文件',
         'error.connect': '无法连接模型协作中心。请检查当前 DSH 页面与插件状态。', 'error.unknown': '操作失败，请稍后重试。', 'error.loadTitle': '无法读取配置', 'error.loadBody': '请检查插件状态和当前页面权限，然后重试。', 'error.importRead': '无法读取所选文件。',
+        'flow.candidateCount': '{count} 个候选',
+        'flow.candidateSummary': '候选 {index}：{model} · {provider} · {effort}',
+        'flow.candidatesInAlias': '候选模型在“模型与账号 → 模型别名”中配置；模式角色只绑定一个别名，不跨别名选择备选。',
+        'candidate.label': '候选 {index}',
+        'candidate.primaryBadge': '主模型 · primary',
+        'candidate.backupBadge': '备选',
+        'candidate.countBadge': '{count} 个候选',
+        'candidate.help': '每个模型别名包含 1–3 个候选，第一项为主模型，其余为备选；同一别名内的候选不能重复相同的提供商、模型 ID 与推理强度。有效单价留空表示不参与成本调度；档位与峰时计价只影响成本调度。',
+        'candidate.add': '添加候选',
+        'candidate.addLimit': '每个模型别名最多 3 个候选。',
+        'candidate.addHint': '新候选默认继承主候选的提供商、模型 ID 与推理强度，需要改成不同路由；默认档位 3、未定价、不启用峰时倍率。',
+        'candidate.remove': '移除',
+        'candidate.keepOne': '每个别名至少保留一个候选。',
+        'candidate.moveUp': '上移',
+        'candidate.moveDown': '下移',
+        'candidate.testName': '{alias} · 候选 {index}',
+        'candidate.providerAria': '候选 {index} 的提供商',
+        'candidate.modelAria': '候选 {index} 的模型 ID',
+        'candidate.effortAria': '候选 {index} 的推理强度',
+        'candidate.catalogAria': '从目录为候选 {index} 选择模型',
+        'candidate.tier': '档位',
+        'candidate.tierAria': '候选 {index} 的档位',
+        'candidate.tier1': '1 · 轻量',
+        'candidate.tier2': '2 · 标准',
+        'candidate.tier3': '3 · 高能力',
+        'candidate.price': '有效单价（成本单位 / 每百万 token）',
+        'candidate.priceAria': '候选 {index} 的有效单价',
+        'candidate.pricePlaceholder': '留空 = 未定价，不参与成本调度',
+        'candidate.priceHint': '可选的有限非负数；留空或未定价的候选仍可作为显式备选或回退，但不参与成本调度。',
+        'candidate.peakAware': '峰时按倍率计价',
+        'candidate.peakAwareAria': '候选 {index} 是否按峰时倍率计价',
+        'candidate.peakAwareOn': '是',
+        'candidate.peakAwareOff': '否',
+        'candidate.peakAwareHint': '仅在启用的峰时窗口内，有效成本 = 单价 × 峰时倍率；未定价时无效果。',
+        'candidate.priceOverview': '当前定价概览：',
+        'candidate.unpriced': '未定价，不参与成本调度',
+        'candidate.pricedSummary': '有效单价 {price}（成本单位 / 每百万 token）',
+        'candidate.pricedSummaryPeak': '有效单价 {price} · 峰时按倍率计价',
+        'candidate.error.tier': '档位必须是 1、2 或 3。',
+        'candidate.error.price': '有效单价必须是非负的有限数，或留空表示不参与成本调度。',
+        'candidate.error.effort': '推理强度无效。',
+        'candidate.error.provider': '提供商无效或缺失。',
+        'candidate.error.model': '模型 ID 无效或缺失。',
+        'candidate.error.peakAware': '峰时计价开关必须是布尔值。',
+        'candidate.error.empty': '候选列表不能为空，至少保留一个候选。',
+        'candidate.error.limit': '每个模型别名最多 {max} 个候选。',
+        'candidate.error.duplicate': '同一模型别名内不能重复相同的提供商、模型 ID 与推理强度。',
+        'candidate.error.general': '候选模型配置无效。',
+        'candidate.invalidBeforeSubmit': '候选模型配置存在错误，请先在“模型与账号 → 模型别名”修正后再校验、保存或应用。',
+        'candidate.fixBeforeSubmit': '请先修正模型别名中的候选模型错误。',
+        'cost.candidatesMoved': '候选模型、档位、有效单价和峰时计价已移到每个模型别名：请到“模型与账号 → 模型别名”编辑；本页只配置分时规则与角色最低档位。',
+        'cost.previewNote': '预览汇总各模式绑定的可调度别名，取合格且已定价候选中的最低有效价；实际新 agent 只在其角色绑定的别名内按候选顺序选择。',
+        'cost.previewCandidate': '该别名第 {index} 候选',
+        'cost.previewNoBound': '没有模式把该角色绑定到模型别名，不调度。',
+        'cost.previewBoundAliases': '绑定别名：{aliases}',
+        'import.error.invalidCandidate': '候选模型配置无效：{path}。每个模型别名包含 1–3 个候选；档位须为 1/2/3（省略为 3）、单价须为非负有限数（省略表示不参与成本调度）、峰时计价为布尔值；同一别名内候选的提供商/模型/推理强度不能重复。',
+        'import.error.modeBackupsRemoved': '旧版模式备选字段已移除：{path}。请删除模式上的 *Backups 字段，把候选模型配置到对应模型别名的 candidates 中。',
+        'import.error.costCandidatesMoved': '旧版成本调度全局 candidates 已移除：{path}。请删除该字段，把档位、有效单价与峰时计价配置到各模型别名的 candidates 中。',
         'import.error.tooLarge': '文件超过 {max} KB 的导入上限。', 'import.error.invalidJson': '文件不是有效的 JSON。', 'import.error.invalidShape': '文件不是可识别的接力配置草稿。', 'import.error.invalidVersion': '仅支持 version 为 1 的旧版 relay.json。', 'import.error.invalidType': '配置项类型无效：{path}。', 'import.error.missingKey': '缺少必填配置项：{path}。', 'import.error.missingModels': '配置至少需要一个模型别名。', 'import.error.missingModes': '配置至少需要一个协作模式。', 'import.error.limitExceeded': '内容超过允许的长度或数量上限（最多 {max}）。', 'import.error.invalidAlias': '模型别名格式无效：{path}。', 'import.error.invalidModeId': '模式 ID 格式无效或使用了保留名称：{path}。', 'import.error.invalidValue': '配置值无效：{path}。', 'import.error.danglingReference': '存在指向未知模型别名的绑定：{path}。', 'import.error.missingExecutor': '主代理为 lead 的模式必须绑定主执行。', 'import.error.reviewDelegation': '只读审阅模式不能配置派工对象。', 'import.error.credentials': '文件中包含疑似凭据或凭据字段，已拒绝导入。请在 DSH 的模型设置中管理密钥和账号授权。', 'import.error.unknownKey': '包含不支持的字段：{field}。', 'import.error.unverified': '只有通过校验且未再修改的当前草稿可以导出，请重新校验。',
-        'import.error.invalidBackup': '备选模型配置无效：{path}。每槽最多 2 个已存在且互不重复的模型别名，不能与该槽主模型相同，且只能用于已配置的角色槽；备选路由不能与该槽主模型或更早的备选相同（即使别名不同），主执行与助手主路由相同时两者备选顺序必须一致。',
         'action.saveGuard': '保存守卫设置',
         'action.reloadGuard': '重新载入已保存设置',
         'action.discardGuard': '放弃守卫修改',
@@ -131,10 +199,10 @@ window.__ModuleLoader__.load({
         'guard.heading': 'Magpie Codex 配额守卫',
         'guard.optionalBadge': '可选功能',
         'guard.intro': '这是可选的 Magpie Codex 配额守卫，默认启用，5 小时与 7 天窗口的剩余阈值均为 5%。它只读取本机 Magpie 配额快照（只读），不读取凭据、不修改 Magpie，也不会自动升级回 GPT。',
-        'guard.scope': '仅对此插件管理的 relay 预设生效，且当前提供商必须属于 guardedProviders、模型 ID 以 codex/ 开头（例如 magpie-responses、magpie）。角色配置了备选位时，守卫优先按备选链接替；未配置备选的受保护 Magpie Codex 角色仍使用默认兜底 deepseek-account / deepseek-flash / high。',
+        'guard.scope': '仅对此插件管理的 relay 预设生效，且当前提供商必须属于 guardedProviders、模型 ID 以 codex/ 开头（例如 magpie-responses、magpie）。守卫按所绑定模型别名内的候选顺序（主模型 → 备选）接替；未配置额外候选的受保护 Magpie Codex 角色仍使用默认兜底 deepseek-account / deepseek-flash / high。',
         'guard.immediate': '保存守卫设置后立即生效，不需要“保存草稿”或“保存并应用”，也不会改动模型草稿。',
         'guard.afterFallback': '回退后需要你手动切回 GPT，或新建会话，才有机会再次使用 GPT；新会话自身的主模型仍会接受守卫检查。',
-        'guard.edges': '所有 Codex 账号均为 held 时会回退；配额数据为空或无法识别时不按阈值回退。文件缺失或无效时也不按阈值回退，但明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发回退。备选接替仅在配额守卫启用时生效；关闭守卫不会自动切换，也不会自动切回原模型。',
+        'guard.edges': '所有 Codex 账号均为 held 时会回退；配额数据为空或无法识别时不按阈值回退。文件缺失或无效时也不按阈值回退，但明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发回退。按别名候选顺序接替仅在配额守卫启用时生效；关闭守卫不会自动切换，也不会自动切回原模型。',
         'guard.reason.no-usable-codex-account': '没有可用或未被 held 的 Codex 账号',
         'guard.settingsTitle': '守卫设置',
         'guard.formBadge': '独立于模型配置草稿',
@@ -193,7 +261,7 @@ window.__ModuleLoader__.load({
         'guard.percentValue': '{value}%',
         'guard.heldNote': 'held 账号已由 Magpie 排除，不计入可用账号或最佳剩余。',
         'guard.currentPath': '当前生效路径',
-        'guard.fallbackTitle': '默认兜底（未配置备选时）',
+        'guard.fallbackTitle': '默认兜底（别名未配置额外候选时）',
         'guard.scopeTitle': '生效范围',
         'guard.guardedProviders': '守卫生效的提供商',
         'guard.noGuardedProviders': '后端未提供 guardedProviders。',
@@ -232,11 +300,11 @@ window.__ModuleLoader__.load({
         'cost.badgeEnabled': '已开启',
         'cost.badgeDisabled': '已关闭',
         'cost.emptyTitle': '尚未配置成本调度',
-        'cost.emptyBody': '当前不会调度。启用后会生成一份默认设置（时区 Asia/Shanghai、周一至周五 09:00–12:00 与 14:00–18:00、倍率 2、无候选），作为模型草稿的一部分；请随后校验并保存或应用。',
+        'cost.emptyBody': '当前不会调度。启用后会生成默认分时设置（时区 Asia/Shanghai、周一至周五 09:00–12:00 与 14:00–18:00、倍率 2、executor 档 3 / helper 档 1），作为模型草稿的一部分；候选模型、档位、有效单价与峰时计价请在“模型与账号 → 模型别名”配置，然后校验并保存/应用。',
         'cost.enable': '启用成本调度',
-        'cost.intro': '可选的成本调度：仅在已配置并开启时，根据有效成本为执行角色选择更合适的模型。它不读取真实账单；单价是你自定义的“有效成本单位 / 每百万 token”。',
-        'cost.roleScope': '仅调度执行角色：execute 模式主代理与 executor 目标使用 executor 档，helper 目标使用 helper 档；lead/review 主代理、reviewer 与 critic 不调度。helper 通常较轻量，executor 承担更重任务。',
-        'cost.costExplanation': '候选档位必须不低于该角色的最低档位。处于峰时窗口内（按所选时区、工作日且不在跳过日期中）时，勾选峰时计价的候选乘以峰时倍率，否则按基础单价；取有效成本最低者，同价按候选顺序。',
+        'cost.intro': '可选的成本调度：仅在已配置并开启时，按峰时与有效成本为执行角色从其模型别名内的候选中择优。它不读取真实账单；候选的有效单价是你自定义的“有效成本单位 / 每百万 token”，配置在每个模型别名里。',
+        'cost.roleScope': '只调度执行角色：execute 模式主代理与 executor 目标使用 executor 档，helper 目标使用 helper 档；lead/review 主代理、reviewer 与 critic 不调度。候选属于所绑定的模型别名，不会跨别名挑选；helper 通常较轻量，executor 承担更重任务。',
+        'cost.costExplanation': '每个模型别名内第一项为主模型，后续为备选；只有填写了有效单价且档位不低于角色最低档位的候选参与成本调度。处于峰时窗口内（按所选时区、工作日且不在跳过日期中）时，峰时计价候选的单价乘以峰时倍率；否则按基础单价；取最低有效成本，同价按别名绑定顺序及候选顺序。',
         'cost.runtimeNote': '只在新 agent 创建、或该 agent 仍由调度器管理且时段变化时切换；手工选择模型或配额守卫回退后不会抢回。修改属于模型草稿，需校验并保存或应用；关闭时保留配置但不调度。',
         'cost.settingsTitle': '调度设置',
         'cost.enabled': '启用成本调度',
@@ -278,29 +346,6 @@ window.__ModuleLoader__.load({
         'cost.skipDates': '跳过日期',
         'cost.skipDatesPlaceholder': 'YYYY-MM-DD, YYYY-MM-DD',
         'cost.skipDatesHint': '可选；用逗号分隔有效 YYYY-MM-DD 日期，这些日期不按峰时计费。',
-        'cost.candidatesTitle': '候选模型',
-        'cost.candidateCount': '{count} / 32',
-        'cost.candidatesHint': '顺序即同价时的优先顺序；开启但没有候选时不会调度。',
-        'cost.candidatesEmpty': '尚未添加候选。',
-        'cost.candidateLabel': '候选 {index}',
-        'cost.candidateAlias': '模型别名',
-        'cost.candidateAliasAria': '候选 {index} 的模型别名',
-        'cost.candidateTier': '档位',
-        'cost.candidateTierAria': '候选 {index} 的档位',
-        'cost.candidatePrice': '有效单价（成本单位 / 每百万 token）',
-        'cost.candidatePriceAria': '候选 {index} 的有效单价',
-        'cost.peakAware': '峰时按倍率计价',
-        'cost.peakAwareOn': '是',
-        'cost.peakAwareOff': '否',
-        'cost.peakAwareHint': '仅当启用峰时设置且当前处于峰时时，有效成本 = 单价 × 倍率。',
-        'cost.chooseAlias': '选择模型别名',
-        'cost.invalidAliasOption': '无效别名：{alias}',
-        'cost.aliasMissingHint': '该别名已不在模型草稿中。请选择其他别名或移除此候选。',
-        'cost.addCandidate': '添加候选',
-        'cost.addLimit': '最多 32 个候选。',
-        'cost.addNoAlias': '没有可添加的模型别名（每个别名只能使用一次）。',
-        'cost.moveUp': '上移',
-        'cost.moveDown': '下移',
         'cost.previewTitle': '实时预览',
         'cost.previewNow': '当前：{date}（{weekday}）{time}，时区 {timezone}',
         'cost.previewPeakActive': '当前处于峰时（倍率 ×{multiplier}）',
@@ -315,10 +360,10 @@ window.__ModuleLoader__.load({
         'cost.previewRoleExecutor': '执行角色（executor）',
         'cost.previewRoleHelper': '助手角色（helper）',
         'cost.previewRoleTier': '最低档位 {tier}',
-        'cost.previewChoice': '将选择 {alias}',
+        'cost.previewChoice': '最低有效价：{alias}',
         'cost.previewEffective': '有效成本 {cost}',
         'cost.previewDetail': '档位 {tier} · 基础单价 {basePrice} · 倍率 ×{multiplier}',
-        'cost.previewNoCandidate': '没有满足档位要求的候选，不调度。',
+        'cost.previewNoCandidate': '绑定别名中没有满足最低档位且已定价的候选，不调度。',
         'cost.previewUnavailable': '修正下方字段错误后显示预览。',
         'cost.previewDisclaimer': '预览仅基于当前表单与当前时刻，不会自动计时；有效成本单位不是真实货币，也不代表真实账单。',
         'cost.invalidBeforeSubmit': '成本调度设置存在错误，请先在“成本调度”页修正后再校验、保存或应用。',
@@ -340,7 +385,7 @@ window.__ModuleLoader__.load({
         'cost.error.windowOrder': '开始时间必须早于结束时间（不支持跨午夜）。',
         'cost.error.multiplier': '倍率必须是大于 0 的有限数。',
         'cost.error.date': '跳过日期必须是有效的 YYYY-MM-DD 日期。',
-        'import.error.invalidCostScheduler': '成本调度配置无效：{path}。请检查时区、峰时工作日/窗口/倍率、跳过日期、角色最低档位与候选（别名、档位、单价）。',
+        'import.error.invalidCostScheduler': '成本调度配置无效：{path}。请检查时区、峰时工作日/窗口/倍率、跳过日期与角色最低档位；候选模型与有效单价请在模型别名内配置。',
       },
       en: {
         title: 'Model Relay',
@@ -377,11 +422,6 @@ window.__ModuleLoader__.load({
         'slot.executor': 'Executor', 'slot.helper': 'Helper', 'slot.reviewer': 'Reviewer',
         'primaryBadge': 'Primary agent', 'flow.off': 'Disabled', 'flow.optional': 'Optional role', 'flow.aliasLabel': '{title} model alias',
         'flow.reviewOnly': 'Read-only review cannot delegate, write, or run commands.', 'flow.direct': 'The primary agent completes work directly in this mode.', 'flow.adapterDefault': 'Adapter default',
-        'flow.backupLabel': 'Backup {index}', 'flow.backupNone': 'None', 'flow.backupAria': '{title} · backup {index}', 'flow.backupPickFirst': 'Choose Backup 1 first', 'flow.backupsLabel': 'Backups',
-        'flow.backupsHelpTitle': 'How backups take over',
-        'flow.backupsHelpGuard': 'Only while the quota guard is enabled does a role fall back in Backup 1, then Backup 2 order, when its current model reaches the reserve threshold or receives an explicit QUOTA / ACCOUNT_QUOTA error. Direct APIs cannot read balances before a request, so takeover is marked only for the next turn or later steps after that error.',
-        'flow.backupsHelpFallback': 'Once a role has backups configured, the guard follows that backup chain instead of appending the default DeepSeek fallback; without backups, the previous default fallback remains.',
-        'flow.backupsHelpLimits': 'Each role allows up to two backups; they must differ from the primary and from each other and require a configured role slot. A backup’s route (provider/model/reasoningEffort) must differ from its slot primary and from earlier backups in that slot, even when the alias differs. When executor and helper share the same primary route, their backup lists must match. Turning the quota guard off stops automatic switching, and the original model is never restored automatically.',
         'effort.off': 'Off', 'effort.none': 'None', 'effort.minimal': 'Minimal', 'effort.low': 'Low', 'effort.medium': 'Medium', 'effort.high': 'High', 'effort.xhigh': 'Extra high', 'effort.max': 'Max',
         'route.empty': 'No record yet',
         'mode.role.lead': 'The lead is read-only and requires an executor. It can delegate only to configured roles.',
@@ -415,8 +455,65 @@ window.__ModuleLoader__.load({
         'confirm.exit.title': 'Leave and discard unsaved changes?', 'confirm.exit.body': 'Save the draft to keep these changes. Returning to chat discards the current draft.', 'confirm.exit.button': 'Leave and discard',
         'confirm.import.title': 'Importing replaces the current draft. Continue?', 'confirm.import.body': 'The selected legacy JSON becomes a new draft preview only; it is not saved, tested, or applied automatically.', 'confirm.import.button': 'Choose file',
         'error.connect': 'Cannot connect to the model relay center. Check the current DSH page and plugin status.', 'error.unknown': 'The operation failed. Please try again.', 'error.loadTitle': 'Cannot read configuration', 'error.loadBody': 'Check the plugin status and page permissions, then retry.', 'error.importRead': 'The selected file could not be read.',
+        'flow.candidateCount': '{count} candidates',
+        'flow.candidateSummary': 'Candidate {index}: {model} · {provider} · {effort}',
+        'flow.candidatesInAlias': 'Candidates are configured under Models & accounts → Model aliases; a mode role binds one alias and never picks backups across aliases.',
+        'candidate.label': 'Candidate {index}',
+        'candidate.primaryBadge': 'Primary model',
+        'candidate.backupBadge': 'Backup',
+        'candidate.countBadge': '{count} candidates',
+        'candidate.help': 'Each model alias holds 1–3 candidates: the first is primary and the rest are backups. Candidates within one alias cannot repeat the same provider, model ID, and reasoning effort. An empty price excludes a candidate from cost routing; tier and peak-aware pricing affect cost routing only.',
+        'candidate.add': 'Add candidate',
+        'candidate.addLimit': 'Each model alias allows at most 3 candidates.',
+        'candidate.addHint': 'A new candidate starts with the primary candidate’s provider, model ID, and reasoning effort (change it to a distinct route); default tier is 3, unpriced, peak-aware off.',
+        'candidate.remove': 'Remove',
+        'candidate.keepOne': 'Keep at least one candidate per alias.',
+        'candidate.moveUp': 'Move up',
+        'candidate.moveDown': 'Move down',
+        'candidate.testName': '{alias} · candidate {index}',
+        'candidate.providerAria': 'Provider for candidate {index}',
+        'candidate.modelAria': 'Model ID for candidate {index}',
+        'candidate.effortAria': 'Reasoning effort for candidate {index}',
+        'candidate.catalogAria': 'Choose a catalog model for candidate {index}',
+        'candidate.tier': 'Tier',
+        'candidate.tierAria': 'Tier for candidate {index}',
+        'candidate.tier1': '1 · Light',
+        'candidate.tier2': '2 · Standard',
+        'candidate.tier3': '3 · High capability',
+        'candidate.price': 'Effective price (cost units / million tokens)',
+        'candidate.priceAria': 'Effective price for candidate {index}',
+        'candidate.pricePlaceholder': 'Empty = unpriced, excluded from cost routing',
+        'candidate.priceHint': 'Optional finite non-negative number; unpriced candidates can still serve as explicit backups or fallback, but are excluded from cost routing.',
+        'candidate.peakAware': 'Peak-aware pricing',
+        'candidate.peakAwareAria': 'Peak-aware pricing for candidate {index}',
+        'candidate.peakAwareOn': 'Yes',
+        'candidate.peakAwareOff': 'Off',
+        'candidate.peakAwareHint': 'Only inside an enabled peak window, effective cost = price × peak multiplier; has no effect when unpriced.',
+        'candidate.priceOverview': 'Current pricing summary:',
+        'candidate.unpriced': 'Unpriced — excluded from cost routing',
+        'candidate.pricedSummary': 'Effective price {price} (cost units / million tokens)',
+        'candidate.pricedSummaryPeak': 'Effective price {price} · peak-aware',
+        'candidate.error.tier': 'Tier must be 1, 2, or 3.',
+        'candidate.error.price': 'Price must be a finite non-negative number, or empty to exclude from cost routing.',
+        'candidate.error.effort': 'Invalid reasoning effort.',
+        'candidate.error.provider': 'Invalid or missing provider.',
+        'candidate.error.model': 'Invalid or missing model ID.',
+        'candidate.error.peakAware': 'Peak-aware must be true or false.',
+        'candidate.error.empty': 'The candidate list cannot be empty; keep at least one candidate.',
+        'candidate.error.limit': 'Each model alias allows at most {max} candidates.',
+        'candidate.error.duplicate': 'Candidates in one alias cannot repeat the same provider, model ID, and reasoning effort.',
+        'candidate.error.general': 'Invalid candidate configuration.',
+        'candidate.invalidBeforeSubmit': 'Candidate models have invalid settings. Fix them under Models & accounts → Model aliases before validating, saving, or applying.',
+        'candidate.fixBeforeSubmit': 'Fix the candidate model errors in Model aliases first.',
+        'cost.candidatesMoved': 'Candidate models, tiers, effective prices, and peak-aware pricing live inside each model alias: edit them under Models & accounts → Model aliases. This page only configures scheduling and role minimum tiers.',
+        'cost.previewNote': 'The preview aggregates the scheduled aliases bound by modes and shows the lowest effective cost among eligible, priced candidates; an actual new agent chooses within the alias bound to its role only, in candidate order.',
+        'cost.previewCandidate': 'Candidate {index} of that alias',
+        'cost.previewNoBound': 'No mode binds this role to a model alias; not scheduled.',
+        'cost.previewBoundAliases': 'Bound aliases: {aliases}',
+        'import.error.invalidCandidate': 'Invalid candidate model configuration: {path}. Each model alias contains 1–3 candidates; tier must be 1, 2, or 3 (default 3), price must be finite and non-negative (omitted means excluded from cost routing), and peak-aware must be a boolean; provider/model/effort routes cannot repeat inside one alias.',
+        'import.error.modeBackupsRemoved': 'Legacy mode backup fields were removed: {path}. Delete the *Backups field from the mode and configure candidate models inside the corresponding model alias instead.',
+        'import.error.costCandidatesMoved': 'Legacy global costScheduler candidates were removed: {path}. Delete this field and configure tier, effective price, and peak-aware pricing inside each model alias instead.',
         'import.error.tooLarge': 'The file exceeds the {max} KB import limit.', 'import.error.invalidJson': 'The file is not valid JSON.', 'import.error.invalidShape': 'The file is not a recognizable relay configuration draft.', 'import.error.invalidVersion': 'Only legacy relay.json files with version 1 are supported.', 'import.error.invalidType': 'A setting has the wrong type: {path}.', 'import.error.missingKey': 'A required setting is missing: {path}.', 'import.error.missingModels': 'Configuration needs at least one model alias.', 'import.error.missingModes': 'Configuration needs at least one collaboration mode.', 'import.error.limitExceeded': 'Content exceeds the allowed limit (at most {max}).', 'import.error.invalidAlias': 'Invalid model alias name: {path}.', 'import.error.invalidModeId': 'Invalid or reserved mode ID: {path}.', 'import.error.invalidValue': 'Invalid configuration value: {path}.', 'import.error.danglingReference': 'A binding points to an unknown model alias: {path}.', 'import.error.missingExecutor': 'A mode with the lead role requires an executor.', 'import.error.reviewDelegation': 'Read-only review modes cannot configure delegation targets.', 'import.error.credentials': 'The file contains a credential or credential-like field and was rejected. Manage keys and account authorization in DSH model settings.', 'import.error.unknownKey': 'Unsupported field: {field}.', 'import.error.unverified': 'Only the current validated and unchanged draft can be exported. Validate it again.',
-        'import.error.invalidBackup': 'Invalid backup model configuration: {path}. Each slot allows at most two existing, distinct aliases that differ from the slot primary and only for configured role slots; a backup route must differ from its slot primary and earlier backups in that slot even with a different alias, and when executor and helper share the same route their backup lists must match in order.',
         'action.saveGuard': 'Save guard settings',
         'action.reloadGuard': 'Reload saved settings',
         'action.discardGuard': 'Discard guard edits',
@@ -424,10 +521,10 @@ window.__ModuleLoader__.load({
         'guard.heading': 'Magpie Codex quota guard',
         'guard.optionalBadge': 'Optional',
         'guard.intro': 'This is the optional Magpie Codex quota guard. It is enabled by default with a 5% remaining threshold for both the 5-hour and 7-day windows. It only reads the local Magpie quota snapshot (read-only); it does not read credentials, modify Magpie, or automatically upgrade back to GPT.',
-        'guard.scope': 'It applies only to relay presets managed by this plugin, and only when the current provider is listed in guardedProviders and the model ID starts with codex/ (for example magpie-responses or magpie). When a role has backup models configured, the guard prefers that backup chain; protected Magpie Codex roles without backups still use the default fallback deepseek-account / deepseek-flash / high.',
+        'guard.scope': 'It applies only to relay presets managed by this plugin, and only when the current provider is listed in guardedProviders and the model ID starts with codex/ (for example magpie-responses or magpie). The guard follows candidate order inside the bound model alias (primary → backups); protected Magpie Codex roles without extra candidates still use the default deepseek-account / deepseek-flash / high fallback.',
         'guard.immediate': 'Saving guard settings takes effect immediately. It does not require Save draft or Save & apply, and it never changes the model draft.',
         'guard.afterFallback': 'After a fallback, you must manually switch back to GPT or start a new session to have a chance to use GPT again; a new session’s own primary model is still checked by the guard.',
-        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data does not trigger threshold fallback. A missing or invalid file also does not trigger threshold fallback, but explicit QUOTA or ACCOUNT_QUOTA errors can still trigger fallback. Backups apply only while the quota guard is enabled; turning the guard off stops automatic switching, and it never automatically switches back to the original model.',
+        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data does not trigger threshold fallback. A missing or invalid file also does not trigger threshold fallback, but explicit QUOTA or ACCOUNT_QUOTA errors can still trigger fallback. Following alias candidate order applies only while the quota guard is enabled; turning the guard off neither switches automatically nor restores the original model.',
         'guard.reason.no-usable-codex-account': 'No usable, non-held Codex account',
         'guard.settingsTitle': 'Guard settings',
         'guard.formBadge': 'Separate from model config drafts',
@@ -486,7 +583,7 @@ window.__ModuleLoader__.load({
         'guard.percentValue': '{value}%',
         'guard.heldNote': 'Held accounts are already excluded by Magpie and are not counted in usable accounts or best remaining percentages.',
         'guard.currentPath': 'Active path',
-        'guard.fallbackTitle': 'Default fallback (when no backups are configured)',
+        'guard.fallbackTitle': 'Default fallback (when the alias has no extra candidates)',
         'guard.scopeTitle': 'Scope',
         'guard.guardedProviders': 'Providers covered by the guard',
         'guard.noGuardedProviders': 'The backend did not provide guardedProviders.',
@@ -525,11 +622,11 @@ window.__ModuleLoader__.load({
         'cost.badgeEnabled': 'On',
         'cost.badgeDisabled': 'Off',
         'cost.emptyTitle': 'Cost routing is not configured',
-        'cost.emptyBody': 'Nothing is scheduled yet. Enabling creates default settings (Asia/Shanghai, weekdays 1–5, 09:00–12:00 and 14:00–18:00, multiplier 2, no candidates) as part of the model draft; validate and save or apply afterwards.',
+        'cost.emptyBody': 'Nothing is scheduled yet. Enabling creates default scheduling settings (Asia/Shanghai, weekdays 1–5, 09:00–12:00 and 14:00–18:00, multiplier 2, executor tier 3 / helper tier 1) as part of the model draft. Configure candidate models, tiers, effective prices, and peak-aware pricing under Models & accounts → Model aliases, then validate and save or apply.',
         'cost.enable': 'Enable cost routing',
-        'cost.intro': 'Optional cost routing: only when configured and enabled, it picks a more suitable model for executor roles by effective cost. It does not read actual billing; prices are configurable effective cost units per million tokens.',
-        'cost.roleScope': 'Only execution roles are scheduled: the primary agent in execute modes and executor targets use the executor tier, while helper targets use the helper tier; lead/review primaries, reviewer, and critic are not scheduled. Helper is typically lighter while executor takes heavier work.',
-        'cost.costExplanation': 'Candidates must meet the role minimum tier. During a peak window (per the chosen timezone, weekday, and not a skip date), peak-aware candidates are multiplied by the peak multiplier; otherwise the base price applies. The lowest effective cost wins, with candidate order breaking ties.',
+        'cost.intro': 'Optional cost routing: only when configured and enabled, it uses peak periods and effective cost to pick among the candidates inside each executor role’s bound model alias. It does not read actual billing; candidate prices are configurable effective cost units per million tokens, set inside each model alias.',
+        'cost.roleScope': 'Only execution roles are scheduled: the primary agent in execute modes and executor targets use the executor tier, while helper targets use the helper tier; lead/review primaries, reviewer, and critic are not scheduled. Candidates live inside the bound model alias and are never chosen across aliases; helper is typically lighter while executor takes heavier work.',
+        'cost.costExplanation': 'Inside each model alias the first candidate is primary and the rest are backups. Only candidates with a configured price and a tier at or above the role minimum participate in cost routing. During a peak window (per the chosen timezone, weekday, and not a skip date), peak-aware candidates multiply their price by the peak multiplier; otherwise the base price applies. The lowest effective cost wins, with bound-alias order and then candidate order breaking ties.',
         'cost.runtimeNote': 'Switching happens only when a new agent is created or while a scheduler-managed agent crosses a period change; manual model choices and quota guard fallbacks are not taken back. Changes are part of the model draft and require validation and save or apply; turning it off keeps the configuration but schedules nothing.',
         'cost.settingsTitle': 'Scheduling settings',
         'cost.enabled': 'Enable cost routing',
@@ -571,29 +668,6 @@ window.__ModuleLoader__.load({
         'cost.skipDates': 'Skip dates',
         'cost.skipDatesPlaceholder': 'YYYY-MM-DD, YYYY-MM-DD',
         'cost.skipDatesHint': 'Optional; comma-separated valid YYYY-MM-DD dates that never use peak pricing.',
-        'cost.candidatesTitle': 'Candidate models',
-        'cost.candidateCount': '{count} / 32',
-        'cost.candidatesHint': 'Order breaks equal-cost ties; an enabled scheduler with no candidates schedules nothing.',
-        'cost.candidatesEmpty': 'No candidates yet.',
-        'cost.candidateLabel': 'Candidate {index}',
-        'cost.candidateAlias': 'Model alias',
-        'cost.candidateAliasAria': 'Model alias for candidate {index}',
-        'cost.candidateTier': 'Tier',
-        'cost.candidateTierAria': 'Tier for candidate {index}',
-        'cost.candidatePrice': 'Effective price (cost units / million tokens)',
-        'cost.candidatePriceAria': 'Effective price for candidate {index}',
-        'cost.peakAware': 'Apply peak multiplier',
-        'cost.peakAwareOn': 'Yes',
-        'cost.peakAwareOff': 'No',
-        'cost.peakAwareHint': 'Effective cost = price × multiplier only when a peak policy is enabled and the current time is in peak.',
-        'cost.chooseAlias': 'Choose a model alias',
-        'cost.invalidAliasOption': 'Missing alias: {alias}',
-        'cost.aliasMissingHint': 'This alias is no longer in the model draft. Choose another alias or remove this candidate.',
-        'cost.addCandidate': 'Add candidate',
-        'cost.addLimit': 'At most 32 candidates.',
-        'cost.addNoAlias': 'No model alias is available to add (each alias can be used once).',
-        'cost.moveUp': 'Move up',
-        'cost.moveDown': 'Move down',
         'cost.previewTitle': 'Live preview',
         'cost.previewNow': 'Now: {time} on {date} ({weekday}), timezone {timezone}',
         'cost.previewPeakActive': 'Currently in peak (×{multiplier} multiplier)',
@@ -608,10 +682,10 @@ window.__ModuleLoader__.load({
         'cost.previewRoleExecutor': 'Executor role',
         'cost.previewRoleHelper': 'Helper role',
         'cost.previewRoleTier': 'Minimum tier {tier}',
-        'cost.previewChoice': 'Would choose {alias}',
+        'cost.previewChoice': 'Lowest effective cost: {alias}',
         'cost.previewEffective': 'Effective cost {cost}',
         'cost.previewDetail': 'Tier {tier} · base price {basePrice} · multiplier ×{multiplier}',
-        'cost.previewNoCandidate': 'No candidate meets the tier requirement; not scheduled.',
+        'cost.previewNoCandidate': 'No priced candidate in the bound aliases meets the minimum tier; not scheduled.',
         'cost.previewUnavailable': 'Fix the field errors below to show the preview.',
         'cost.previewDisclaimer': 'The preview reflects the current form at this instant and does not tick automatically; effective cost units are not real currency or actual billing.',
         'cost.invalidBeforeSubmit': 'Cost routing has invalid settings. Fix them on the Cost routing tab before validating, saving, or applying.',
@@ -633,7 +707,7 @@ window.__ModuleLoader__.load({
         'cost.error.windowOrder': 'Start must be earlier than end (overnight windows are not supported).',
         'cost.error.multiplier': 'Multiplier must be a finite number greater than 0.',
         'cost.error.date': 'Skip dates must be valid YYYY-MM-DD dates.',
-        'import.error.invalidCostScheduler': 'Invalid cost routing configuration: {path}. Check the timezone, peak weekdays/windows/multiplier, skip dates, role minimum tiers, and candidates (alias, tier, price).',
+        'import.error.invalidCostScheduler': 'Invalid cost routing configuration: {path}. Check the timezone, peak weekdays/windows/multiplier, skip dates, and role minimum tiers; candidates and effective prices belong inside model aliases.',
       },
     }
     function relayErrorText(error, t) {
@@ -641,26 +715,20 @@ window.__ModuleLoader__.load({
       const message = t('import.error.' + error.code, error.params || {})
       return message === 'import.error.' + error.code ? (error.message || t('error.unknown')) : message
     }
-    function Flow({ config, mode, t, change, changeBackup }) {
+    function Flow({ config, mode, t, change }) {
       const m = config.modes[mode]
       if (!m) return null
       const primaryNames = { lead: t('primary.lead'), execute: t('primary.execute'), review: t('primary.review') }
       const slotNames = { executor: t('slot.executor'), helper: t('slot.helper'), reviewer: t('slot.reviewer') }
       const children = m.role === 'review' ? [] : Object.keys(slotNames).filter(id => change || m[id])
       const models = Object.keys(config.models)
-      const modelMeta = alias => {
+      function candidateSummary(alias) {
         const model = config.models[alias]
-        return model ? [model.model, model.provider, effortsLabel(model.reasoningEffort, t)].filter(Boolean).join(' · ') : ''
-      }
-      function backupSummary(slot) {
-        const backupField = backupFieldOf(slot)
-        const backups = backupField && Array.isArray(m[backupField]) ? m[backupField] : []
-        if (backups.length === 0) return null
-        return box('dmr-backups-readonly',
-          sub(t('flow.backupsLabel')),
-          ...backups.map((alias, index) => h('div', { key: slot + '-backup-' + index, className: 'dmr-backup-summary' },
-            wrap(badge(t('flow.backupLabel', { index: index + 1 }), 'blue'), strong(alias)),
-            modelMeta(alias) ? sub(modelMeta(alias)) : null)))
+        const list = modelCandidatesOf(model)
+        if (list.length === 0 || (!isCandidateForm(model) && list.length <= 1)) return null
+        return box('dmr-flow-candidates',
+          sub(t('flow.candidateCount', { count: list.length })),
+          ...list.slice(1).map((candidate, index) => sub(t('flow.candidateSummary', { index: index + 2, model: candidate.model || '—', provider: candidate.provider || '—', effort: effortsLabel(candidate.reasoningEffort, t) }))))
       }
       function node(slot) {
         const primary = slot === 'primary'
@@ -668,30 +736,19 @@ window.__ModuleLoader__.load({
         const title = primary ? primaryNames[m.role] : slotNames[slot]
         const alias = primary ? m.primary : m[slot]
         const model = config.models[alias]
+        const route = mainRoute(model)
         const options = models.map(k => [k, k])
         if (!required) options.unshift(['', t('flow.off')])
-        const backupField = backupFieldOf(slot)
-        const backups = backupField && Array.isArray(m[backupField]) ? m[backupField] : []
-        const backupEditors = change && changeBackup && alias && backupField ? box('dmr-backups',
-          ...[0, 1].map(index => {
-            const value = backups[index] || ''
-            const choices = [['', t('flow.backupNone')], ...backupAliasOptions(m, slot, index, models, config.models).map(k => [k, k])]
-            const selected = value ? config.models[value] : null
-            const pickFirst = index === 1 && !backups[0]
-            return h('div', { key: slot + '-backup-editor-' + index, className: 'dmr-backup', title: pickFirst ? t('flow.backupPickFirst') : undefined },
-              field(t('flow.backupLabel', { index: index + 1 }),
-                select(value, choices, v => changeBackup(slot, index, v), { 'aria-label': t('flow.backupAria', { title, index: index + 1 }), disabled: pickFirst, title: pickFirst ? t('flow.backupPickFirst') : undefined }),
-                selected ? modelMeta(value) : null))
-          })) : null
         return h('div', { className: 'dmr-node' + (primary ? ' primary' : '') + (!alias ? ' optional' : ''), key: slot },
           row(glyph(primary ? 'cluster' : slot === 'reviewer' ? 'shield' : 'layers'), strong(title), primary && badge(t('primaryBadge'), 'blue')),
           change ? select(alias, options, v => change(slot, v), { 'aria-label': t('flow.aliasLabel', { title }) }) : strong(alias),
-          model ? box('dmr-description', model.model, sub(model.provider + ' · ' + effortsLabel(model.reasoningEffort, t))) : sub(t('flow.optional')),
-          backupEditors,
-          !changeBackup ? backupSummary(slot) : null)
+          route ? box('dmr-description', route.model, sub(route.provider + ' · ' + effortsLabel(route.reasoningEffort, t))) : sub(t('flow.optional')),
+          candidateSummary(alias))
       }
-      return box('dmr-flow' + (children.length ? '' : ' single'), node('primary'), children.length > 0 && box('dmr-branches', ...children.map(node)),
-        children.length === 0 && sub(m.role === 'review' ? t('flow.reviewOnly') : t('flow.direct')))
+      return box('dmr-stack',
+        box('dmr-flow' + (children.length ? '' : ' single'), node('primary'), children.length > 0 && box('dmr-branches', ...children.map(node)),
+          children.length === 0 && sub(m.role === 'review' ? t('flow.reviewOnly') : t('flow.direct'))),
+        sub(t('flow.candidatesInAlias')))
     }
     function Authorization({ provider, call, done, report, t }) {
       const [attempt, setAttempt] = useState(null)
@@ -750,43 +807,121 @@ window.__ModuleLoader__.load({
         box('dmr-callout', t('accounts.note')),
         native && typeof render === 'function' ? h('div', { className: 'dmr-native' }, render('settings.section.view', { id: 'models', close: () => refresh() })) : badge(t('native.missing'), 'warn'))
     }
-    function ModelEditor({ name, model, providers, change, call, report, busy, run, t }) {
+    function CandidateRow({ alias, index, count, candidate, providers, onChange, onMove, onRemove, errors, call, report, busy, run, t }) {
       const [meta, setMeta] = useState(null), [confirm, setConfirm] = useState(false), [tested, setTested] = useState('')
-      const signature = JSON.stringify(model)
-      const provider = providers.find(p => p.id === model.provider)
+      const route = candidateRoute(candidate)
+      const provider = providers.find(p => p.id === candidate.provider)
+      const signature = JSON.stringify(candidate)
       const providerOptions = providers.map(p => [p.id, (p.name && p.name !== p.id ? p.name + ' · ' + p.id : p.id) + (p.registered ? '' : ' · ' + t('provider.unregistered'))])
-      if (!providers.some(p => p.id === model.provider)) providerOptions.unshift([model.provider, model.provider + ' · ' + t('provider.unregistered')])
+      if (!providers.some(p => p.id === candidate.provider)) providerOptions.unshift([candidate.provider || '', (candidate.provider || '—') + ' · ' + t('provider.unregistered')])
+      const listId = 'dmr-model-ids-' + alias + '-' + index
       useEffect(() => {
         let alive = true
         setMeta(null)
         const timer = setTimeout(async () => {
-          if (!model.model) return
-          try { const data = await call({ action: 'model', model }); if (alive) setMeta(data) }
+          if (!candidate.model) return
+          try { const data = await call({ action: 'model', model: route }); if (alive) setMeta(data) }
           catch (e) { if (alive) setMeta({ error: e.message, models: [], efforts: [] }) }
         }, 200)
         return () => { alive = false; clearTimeout(timer) }
-      }, [model.provider, model.model, providers])
+      }, [candidate.provider, candidate.model, providers])
       useEffect(() => { setConfirm(false); setTested('') }, [signature, providers])
-      const levels = Array.from(new Set([...(meta && meta.efforts ? meta.efforts : []), ...(model.reasoningEffort ? [model.reasoningEffort] : [])]))
+      const levels = Array.from(new Set([...(meta && meta.efforts ? meta.efforts : []), ...(candidate.reasoningEffort ? [candidate.reasoningEffort] : [])]))
+      const general = errors && Array.isArray(errors.general) ? errors.general : []
+      const errorOf = name => errors && errors[name] ? errors[name] : ''
+      const errorNode = name => errorOf(name) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorOf(name)) : null
+      const invalid = name => errorOf(name) ? true : undefined
       function test() {
         setConfirm(false); setTested('')
         run('busy.test', async () => {
-          const { ms } = await call({ action: 'test', model })
+          const { ms } = await call({ action: 'test', model: route })
           setTested(t('model.testBadge', { ms }))
-          report(t('model.testSuccess', { name, ms }))
+          report(t('model.testSuccess', { name: t('candidate.testName', { alias, index: index + 1 }), ms }))
         })
       }
-      return box('dmr-card dmr-stack', wrap(strong(name), badge(provider && provider.registered ? t('provider.registered') : t('provider.unregistered'), provider && provider.registered ? 'good' : 'warn'), provider && sub(provider.auth)),
-        box('dmr-fields', field(t('field.provider'), select(model.provider, providerOptions, id => change(m => { m.provider = id; delete m.reasoningEffort }))),
-          field(t('field.modelId'), h(Fragment, null, input(model.model, v => change(m => { m.model = v }), { list: 'dmr-model-ids', maxLength: 128, spellCheck: false }), h('datalist', { id: 'dmr-model-ids' }, (meta && meta.models || []).map(id => h('option', { key: id, value: id }))))),
-          field(t('field.effort'), select(model.reasoningEffort, [['', t('flow.adapterDefault')], ...levels.map(id => [id, effortName(id, t) + ' · ' + id + (meta && !(meta.efforts || []).includes(id) ? ' · ' + t('provider.effortUnconfirmed') : '')])], v => change(m => nonempty(m, 'reasoningEffort', v))))),
-        meta && meta.models && meta.models.length > 0 && field(t('field.catalog'), select('', [['', t('model.catalogPlaceholder')], ...meta.models.map(id => [id, id])], v => { if (v) change(m => { m.model = v; delete m.reasoningEffort }) })),
+      const priceText = candidate.price === undefined || candidate.price === null ? '' : String(candidate.price)
+      const displayPrice = formatPrice(candidate.price)
+      const priceSummary = displayPrice !== '' ? (candidate.peakAware === true ? t('candidate.pricedSummaryPeak', { price: displayPrice }) : t('candidate.pricedSummary', { price: displayPrice })) : t('candidate.unpriced')
+      return box('dmr-candidate-row dmr-stack' + (index === 0 ? ' primary' : '') + (general.length > 0 ? ' invalid' : ''),
+        h('div', { className: 'dmr-candidate-head' },
+          wrap(strong(t('candidate.label', { index: index + 1 })), index === 0 ? badge(t('candidate.primaryBadge'), 'blue') : badge(t('candidate.backupBadge'), ''), !(provider && provider.registered) ? badge(t('provider.unregistered'), 'warn') : null),
+          wrap(
+            btn(t('candidate.moveUp'), () => onMove(index, -1), { kind: 'quiet', disabled: index === 0 }),
+            btn(t('candidate.moveDown'), () => onMove(index, 1), { kind: 'quiet', disabled: index === count - 1 }),
+            btn(t('candidate.remove'), () => onRemove(index), { kind: 'quiet', disabled: count <= 1, title: count <= 1 ? t('candidate.keepOne') : undefined }))),
+        box('dmr-fields dmr-candidate-fields',
+          field(t('field.provider'), h(Fragment, null, select(candidate.provider || '', providerOptions, id => onChange(index, c => { c.provider = id; delete c.reasoningEffort }), { 'aria-label': t('candidate.providerAria', { index: index + 1 }), 'aria-invalid': invalid('provider') || undefined }), errorNode('provider'))),
+          field(t('field.modelId'), h(Fragment, null, input(candidate.model || '', v => onChange(index, c => { c.model = v }), { list: listId, maxLength: 128, 'aria-label': t('candidate.modelAria', { index: index + 1 }), 'aria-invalid': invalid('model') || undefined }), h('datalist', { id: listId }, (meta && meta.models || []).map(id => h('option', { key: id, value: id }))), errorNode('model'))),
+          field(t('field.effort'), h(Fragment, null, select(candidate.reasoningEffort || '', [['', t('flow.adapterDefault')], ...levels.map(id => [id, effortName(id, t) + ' · ' + id + (meta && !(meta.efforts || []).includes(id) ? ' · ' + t('provider.effortUnconfirmed') : '')])], v => onChange(index, c => nonempty(c, 'reasoningEffort', v)), { 'aria-label': t('candidate.effortAria', { index: index + 1 }), 'aria-invalid': invalid('reasoningEffort') || undefined }), errorNode('reasoningEffort')))),
+        meta && meta.models && meta.models.length > 0 && field(t('field.catalog'), select('', [['', t('model.catalogPlaceholder')], ...meta.models.map(id => [id, id])], v => { if (v) onChange(index, c => { c.model = v; delete c.reasoningEffort }) }, { 'aria-label': t('candidate.catalogAria', { index: index + 1 }) })),
+        box('dmr-candidate-pricing',
+          field(t('candidate.tier'), h(Fragment, null, select(String(candidate.tier === undefined ? 3 : candidate.tier), [['1', t('candidate.tier1')], ['2', t('candidate.tier2')], ['3', t('candidate.tier3')]], v => onChange(index, c => { c.tier = Number(v) }), { 'aria-label': t('candidate.tierAria', { index: index + 1 }), 'aria-invalid': invalid('tier') || undefined }), errorNode('tier'))),
+          field(t('candidate.price'), h(Fragment, null, input(priceText, v => onChange(index, c => { if (v === '') delete c.price; else c.price = v }), { type: 'number', min: 0, step: 'any', inputMode: 'decimal', placeholder: t('candidate.pricePlaceholder'), 'aria-label': t('candidate.priceAria', { index: index + 1 }), 'aria-invalid': invalid('price') || undefined }), errorNode('price')), sub(t('candidate.priceHint'))),
+          field(t('candidate.peakAware'), h(Fragment, null, h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: candidate.peakAware === true, onChange: e => onChange(index, c => { c.peakAware = e.target.checked }), 'aria-label': t('candidate.peakAwareAria', { index: index + 1 }) }), h('span', null, candidate.peakAware === true ? t('candidate.peakAwareOn') : t('candidate.peakAwareOff'))), errorNode('peakAware')), t('candidate.peakAwareHint'))),
+        wrap(sub(t('candidate.priceOverview')), badge(priceSummary, displayPrice !== '' ? 'blue' : '')),
+        ...general.map((message, i) => h('span', { key: 'candidate-general-' + i, className: 'dmr-field-error', role: 'alert' }, message)),
         !(provider && provider.registered) && box('dmr-callout warn', t('model.providerUnregistered')),
         meta && meta.error && box('dmr-callout warn', meta.error),
-        wrap(btn(t('action.test'), () => setConfirm(true), { disabled: busy || !model.model || !(provider && provider.registered), icon: 'pulse', title: (!model.model || !(provider && provider.registered)) ? t('model.testDisabled') : undefined }), tested && badge(tested, 'good')),
-        confirm && box('dmr-callout info dmr-stack', strong(t('model.confirmTitle')), sub(routeText(model, t)), sub(t('model.confirmBody')), wrap(btn(t('action.cancel'), () => setConfirm(false), { autoFocus: true }), btn(t('action.confirmTest'), test, { kind: 'primary' }))))
+        wrap(btn(t('action.test'), () => setConfirm(true), { disabled: busy || !candidate.model || !(provider && provider.registered), icon: 'pulse', title: (!candidate.model || !(provider && provider.registered)) ? t('model.testDisabled') : undefined }), tested && badge(tested, 'good')),
+        confirm && box('dmr-callout info dmr-stack', strong(t('model.confirmTitle')), sub(routeText(route, t)), sub(t('model.confirmBody')), wrap(btn(t('action.cancel'), () => setConfirm(false), { autoFocus: true }), btn(t('action.confirmTest'), test, { kind: 'primary' }))))
     }
-    function Add({ kind, t, create }) {
+    function ModelEditor({ name, model, providers, change, call, report, busy, run, t, errors }) {
+      const candidates = modelCandidatesOf(model)
+      const commit = fn => change(m => {
+        if (!Array.isArray(m.candidates)) {
+          const list = modelCandidatesOf(m).map(candidate => {
+            const copy = { provider: candidate.provider || '', model: candidate.model || '' }
+            if (candidate.reasoningEffort) copy.reasoningEffort = candidate.reasoningEffort
+            copy.tier = 3; copy.peakAware = false
+            return copy
+          })
+          delete m.provider; delete m.model; delete m.reasoningEffort
+          m.candidates = list
+        }
+        fn(m.candidates)
+      })
+      const changeCandidate = (index, fn) => commit(list => { if (list[index]) fn(list[index]) })
+      const moveCandidate = (index, direction) => commit(list => { const other = index + direction; if (other < 0 || other >= list.length) return; [list[index], list[other]] = [list[other], list[index]] })
+      const removeCandidate = index => commit(list => { if (list.length > 1 && index >= 0 && index < list.length) list.splice(index, 1) })
+      const addCandidate = () => commit(list => {
+        if (list.length >= 3) return
+        const primary = list[0] || {}
+        const next = { provider: primary.provider || '', model: primary.model || '' }
+        if (primary.reasoningEffort) next.reasoningEffort = primary.reasoningEffort
+        next.tier = 3; next.peakAware = false
+        list.push(next)
+      })
+      const rowErrors = {}, globalErrors = []
+      const messageFor = (entry, field) => {
+        if (field === 'tier') return t('candidate.error.tier')
+        if (field === 'price') return t('candidate.error.price')
+        if (field === 'reasoningEffort') return t('candidate.error.effort')
+        if (field === 'provider') return t('candidate.error.provider')
+        if (field === 'model') return t('candidate.error.model')
+        if (field === 'peakAware') return t('candidate.error.peakAware')
+        if (entry.path === 'candidates' && entry.code === 'invalidCandidate') return t('candidate.error.empty')
+        if (entry.path === 'candidates' && entry.code === 'limitExceeded') return t('candidate.error.limit', { max: 3 })
+        if (/^candidates\[\d+\]$/.test(entry.path || '')) return t('candidate.error.duplicate')
+        return t('candidate.error.general')
+      }
+      for (const entry of errors || []) {
+        let index = null, field = ''
+        const matched = /^candidates\[(\d+)\](?:\.([A-Za-z]+))?$/.exec(entry.path || '')
+        if (matched) { index = Number(matched[1]); field = matched[2] || '' }
+        else if (['provider', 'model', 'reasoningEffort', 'tier', 'price', 'peakAware'].includes(entry.path || '')) { index = 0; field = entry.path }
+        else { globalErrors.push(messageFor(entry, '')); continue }
+        const bucket = rowErrors[index] || (rowErrors[index] = { general: [] })
+        if (!field) bucket.general.push(messageFor(entry, ''))
+        else if (!bucket[field]) bucket[field] = messageFor(entry, field)
+      }
+      return box('dmr-card dmr-stack dmr-model-editor',
+        wrap(strong(name), badge(t('candidate.countBadge', { count: candidates.length }), 'blue')),
+        sub(t('candidate.help')),
+        ...candidates.map((candidate, index) => h(CandidateRow, { key: name + '-candidate-' + index, alias: name, index, count: candidates.length, candidate, providers, onChange: changeCandidate, onMove: moveCandidate, onRemove: removeCandidate, errors: rowErrors[index] || { general: [] }, call, report, busy, run, t })),
+        ...globalErrors.map((message, i) => h('div', { key: 'model-editor-error-' + i, className: 'dmr-field-error', role: 'alert' }, message)),
+        wrap(btn(t('candidate.add'), addCandidate, { icon: 'plus', disabled: candidates.length >= 3, title: candidates.length >= 3 ? t('candidate.addLimit') : undefined }), sub(t('candidate.addHint'))))
+    }
+        function Add({ kind, t, create }) {
       const [id, setId] = useState(''), [role, setRole] = useState('lead'), [error, show] = useState('')
       const isModel = kind === 'model'
       const roleChoices = [['lead', t('primary.lead')], ['execute', t('primary.execute')], ['review', t('primary.review')]]
@@ -806,8 +941,9 @@ window.__ModuleLoader__.load({
       const item = (label, value) => box('dmr-fact', sub(label), h('span', null, value))
       const plan = d && typeof d.preset === 'string' && d.preset.startsWith('relay-') && data.config.modes[d.preset.slice(6)]
       const planned = plan && data.config.models[plan.primary]
+      const plannedRoute = planned ? mainRoute(planned) : null
       const presets = Array.isArray(rt.presets) ? rt.presets : []
-      const used = Object.values(data.config.models).map(m => m.provider)
+      const used = [...new Set(Object.values(data.config.models).flatMap(model => modelCandidatesOf(model).map(candidate => candidate.provider).filter(Boolean)))]
       const runState = relayRunState(data)
       const runtimeText = runState.kind === 'applied' ? t('diag.runtime.applied')
         : runState.kind === 'startup-failed' ? t('diag.runtime.startupFailed')
@@ -816,8 +952,8 @@ window.__ModuleLoader__.load({
         : t('diag.runtime.none')
       const runtimeTone = runState.kind === 'applied' ? 'good' : ['startup-failed', 'old-running', 'draft-running'].includes(runState.kind) ? 'warn' : ''
       return box('dmr-stack', heading(t('diag.currentSession'), badge(t('diag.localBadge'))),
-        d ? box('dmr-card dmr-stack', wrap(strong(d.preset || t('diag.noPreset')), d.retained && badge(t('diag.retained'), 'warn'), planned && d.header && badge(sameRoute(planned, d.header) ? t('diag.matches') : t('diag.differs'), sameRoute(planned, d.header) ? 'good' : 'warn')),
-          item(t('diag.savedPrimary'), routeText(planned, t)), item(t('diag.expected'), routeText(d.expected, t)), item(t('diag.actual'), routeText(d.actual, t)), item(t('diag.header'), routeText(d.header, t)),
+        d ? box('dmr-card dmr-stack', wrap(strong(d.preset || t('diag.noPreset')), d.retained && badge(t('diag.retained'), 'warn'), plannedRoute && d.header && badge(sameRoute(plannedRoute, d.header) ? t('diag.matches') : t('diag.differs'), sameRoute(plannedRoute, d.header) ? 'good' : 'warn')),
+          item(t('diag.savedPrimary'), routeText(plannedRoute, t)), item(t('diag.expected'), routeText(d.expected, t)), item(t('diag.actual'), routeText(d.actual, t)), item(t('diag.header'), routeText(d.header, t)),
           sub(t('diag.headerNote')),
           d.status ? h('details', null, h('summary', null, t('diag.viewDetails')), h('pre', null, d.status)) : sub(t('diag.noDetails'))) :
           box('dmr-callout', t('diag.noSession')),
@@ -906,7 +1042,6 @@ window.__ModuleLoader__.load({
       const errorForPrefix = prefix => { const item = errors.find(entry => entry.path === prefix || entry.path.startsWith(prefix + '.') || entry.path.startsWith(prefix + '[')); return item ? t('cost.error.' + item.code) : '' }
       const errorNode = path => errorFor(path) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorFor(path)) : null
       const prefixErrorNode = prefix => errorForPrefix(prefix) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorForPrefix(prefix)) : null
-      const models = Object.keys((draft && draft.models) || {})
       const tierOptions = [['1', t('cost.tier1')], ['2', t('cost.tier2')], ['3', t('cost.tier3')]]
       const fmt = value => typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value * 10000) / 10000) : '—'
       const intro = box('dmr-card dmr-stack dmr-guard-intro',
@@ -915,11 +1050,11 @@ window.__ModuleLoader__.load({
         return box('dmr-stack',
           heading(t('cost.heading')),
           intro,
+          box('dmr-callout', t('cost.candidatesMoved')),
           box('dmr-card dmr-stack', strong(t('cost.emptyTitle')), sub(t('cost.emptyBody')),
             wrap(btn(t('cost.enable'), () => change(c => { c.costScheduler = defaultCostScheduler() }), { icon: 'plus' }))))
       }
       const edit = fn => change(c => { if (c.costScheduler && typeof c.costScheduler === 'object') fn(c.costScheduler, c) })
-      const editCandidate = (index, fn) => edit(cost => { if (Array.isArray(cost.candidates) && cost.candidates[index] && typeof cost.candidates[index] === 'object') fn(cost.candidates[index], cost.candidates) })
       const setRoleTier = (role, value) => edit(cost => { const next = { executor: costRoleTier(cost, 'executor'), helper: costRoleTier(cost, 'helper') }; next[role] = Number(value); cost.roleTiers = next })
       const enabled = cs.enabled !== false
       const settingsCard = box('dmr-card dmr-stack',
@@ -952,78 +1087,39 @@ window.__ModuleLoader__.load({
             field(t('cost.multiplier'), h(Fragment, null, input(String(peak.multiplier ?? ''), v => edit(cost => { cost.peak.multiplier = v }), { type: 'number', min: 0, step: 'any', inputMode: 'decimal', 'aria-label': t('cost.multiplier') }), errorNode('peak.multiplier')), t('cost.multiplierHint')),
             field(t('cost.skipDates'), h(Fragment, null, input(skipDatesValue, v => edit(cost => { cost.peak.skipDates = v.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean) }), { placeholder: t('cost.skipDatesPlaceholder'), spellCheck: false, 'aria-label': t('cost.skipDates') }), prefixErrorNode('peak.skipDates')), t('cost.skipDatesHint'))))
       }
-      const candidatesValid = Array.isArray(cs.candidates)
-      const candidates = candidatesValid ? cs.candidates : []
-      const usedAliases = new Set(candidates.map(item => item && typeof item === 'object' && typeof item.alias === 'string' ? item.alias : '').filter(Boolean))
-      const canAdd = candidatesValid && candidates.length < 32 && models.some(alias => !usedAliases.has(alias))
-      const addTitle = candidates.length >= 32 ? t('cost.addLimit') : !canAdd ? t('cost.addNoAlias') : undefined
-      const addCandidate = () => {
-        const alias = models.find(modelAlias => !candidates.some(item => item && typeof item === 'object' && item.alias === modelAlias))
-        if (!alias || candidates.length >= 32) return
-        edit(cost => { if (!Array.isArray(cost.candidates)) cost.candidates = []; cost.candidates.push({ alias, tier: 1, price: 0, peakAware: false }) })
-      }
-      const candidateCards = candidates.map((rawCandidate, index) => {
-        const candidate = rawCandidate && typeof rawCandidate === 'object' && !Array.isArray(rawCandidate) ? rawCandidate : {}
-        const base = 'candidates[' + index + ']'
-        const alias = typeof candidate.alias === 'string' ? candidate.alias : ''
-        const usedByOthers = new Set(candidates.map((other, at) => at !== index && other && typeof other === 'object' && typeof other.alias === 'string' ? other.alias : '').filter(Boolean))
-        const aliasChoices = []
-        if (!alias) aliasChoices.push(['', t('cost.chooseAlias')])
-        if (alias && !models.includes(alias)) aliasChoices.push([alias, t('cost.invalidAliasOption', { alias })])
-        for (const modelAlias of models) {
-          if (modelAlias === alias || !usedByOthers.has(modelAlias)) aliasChoices.push([modelAlias, modelAlias])
-        }
-        const selectedModel = alias && draft.models ? draft.models[alias] : null
-        const modelHint = selectedModel ? [selectedModel.provider, selectedModel.model, effortsLabel(selectedModel.reasoningEffort, t)].filter(Boolean).join(' · ') : (alias ? t('cost.aliasMissingHint') : undefined)
-        const tier = Number.isInteger(candidate.tier) ? candidate.tier : 1
-        const priceText = candidate.price === undefined || candidate.price === null ? '' : String(candidate.price)
-        const peakAware = candidate.peakAware === true
-        return h('div', { key: 'cost-candidate-' + index, className: 'dmr-cost-candidate dmr-stack' },
-          h('div', { className: 'dmr-cost-candidate-head' },
-            strong(t('cost.candidateLabel', { index: index + 1 })),
-            wrap(
-              btn(t('cost.moveUp'), () => edit(cost => { if (Array.isArray(cost.candidates) && index > 0) { const list = cost.candidates; [list[index - 1], list[index]] = [list[index], list[index - 1]] } }), { kind: 'quiet', disabled: index === 0 }),
-              btn(t('cost.moveDown'), () => edit(cost => { if (Array.isArray(cost.candidates) && index < cost.candidates.length - 1) { const list = cost.candidates; [list[index + 1], list[index]] = [list[index], list[index + 1]] } }), { kind: 'quiet', disabled: index === candidates.length - 1 }),
-              btn(t('cost.remove'), () => edit(cost => { if (Array.isArray(cost.candidates)) cost.candidates.splice(index, 1) }), { kind: 'quiet' }))),
-          box('dmr-cost-candidate-grid',
-            field(t('cost.candidateAlias'), h(Fragment, null, select(alias, aliasChoices, v => editCandidate(index, item => { item.alias = v }), { 'aria-label': t('cost.candidateAliasAria', { index: index + 1 }) }), errorNode(base + '.alias')), modelHint),
-            field(t('cost.candidateTier'), h(Fragment, null, select(String(tier), tierOptions, v => editCandidate(index, item => { item.tier = Number(v) }), { 'aria-label': t('cost.candidateTierAria', { index: index + 1 }) }), errorNode(base + '.tier'))),
-            field(t('cost.candidatePrice'), h(Fragment, null, input(priceText, v => editCandidate(index, item => { item.price = v }), { type: 'number', min: 0, step: 'any', inputMode: 'decimal', 'aria-label': t('cost.candidatePriceAria', { index: index + 1 }) }), errorNode(base + '.price'))),
-            field(t('cost.peakAware'), h(Fragment, null, h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: peakAware, onChange: e => editCandidate(index, item => { item.peakAware = e.target.checked }) }), h('span', null, peakAware ? t('cost.peakAwareOn') : t('cost.peakAwareOff'))), errorNode(base + '.peakAware')), t('cost.peakAwareHint'))))
-      })
-      const candidatesCard = box('dmr-card dmr-stack',
-        box('dmr-heading', wrap(strong(t('cost.candidatesTitle')), badge(t('cost.candidateCount', { count: candidates.length }), 'blue'))),
-        sub(t('cost.candidatesHint')),
-        !candidatesValid ? box('dmr-callout warn', errorForPrefix('candidates') || t('cost.error.array')) : null,
-        candidateCards.length === 0 && candidatesValid ? box('dmr-callout', t('cost.candidatesEmpty')) : null,
-        ...candidateCards,
-        wrap(btn(t('cost.addCandidate'), addCandidate, { icon: 'plus', disabled: !canAdd, title: addTitle })))
       let previewCard
       if (!checkResult || !checkResult.ok) {
         previewCard = box('dmr-card dmr-stack', box('dmr-heading', strong(t('cost.previewTitle'))), box('dmr-callout warn', t('cost.previewUnavailable')))
       } else {
         const settings = checkResult.settings
-        const preview = costPreview(settings, Date.now())
+        const preview = costPreview(settings, draft.models, draft.modes, Date.now())
         previewCard = box('dmr-card dmr-stack',
           box('dmr-heading', strong(t('cost.previewTitle'))),
+          sub(t('cost.previewNote')),
           h('div', { className: 'dmr-cost-preview-now' },
             preview.local ? h('span', null, t('cost.previewNow', { date: preview.local.date, weekday: t('cost.weekday.' + preview.local.weekday), time: preview.local.time, timezone: settings.timezone })) : null,
             h('span', { className: 'dmr-wrap' }, badge(preview.peak.inPeak ? t('cost.previewPeakActive', { multiplier: fmt(preview.peak.multiplier) }) : t('cost.previewPeakInactive'), preview.peak.inPeak ? 'warn' : ''), sub(t('cost.peakReason.' + preview.peak.reason)))),
           !preview.enabled ? box('dmr-callout', t('cost.previewDisabled')) : null,
           ...['executor', 'helper'].map(role => {
             const pick = preview.roles[role]
+            const bound = preview.bindings[role] || []
             const roleLabel = t(role === 'executor' ? 'cost.previewRoleExecutor' : 'cost.previewRoleHelper')
             return box('dmr-cost-preview-role',
               h('div', { className: 'dmr-cost-preview-role-head' }, wrap(strong(roleLabel), badge(t('cost.previewRoleTier', { tier: costRoleTier(settings, role) }), 'blue'))),
-              pick ? wrap(strong(t('cost.previewChoice', { alias: pick.alias })), badge(t('cost.previewEffective', { cost: fmt(pick.effectiveCost) }), pick.inPeak ? 'warn' : 'good'), sub(t('cost.previewDetail', { tier: pick.tier, basePrice: fmt(pick.basePrice), multiplier: fmt(pick.appliedMultiplier) }))) : sub(t('cost.previewNoCandidate')))
+              pick ? h(Fragment, null,
+                wrap(strong(t('cost.previewChoice', { alias: pick.alias })), badge(t('cost.previewEffective', { cost: fmt(pick.effectiveCost) }), pick.inPeak ? 'warn' : 'good')),
+                sub(t('cost.previewDetail', { tier: pick.tier, basePrice: fmt(pick.basePrice), multiplier: fmt(pick.appliedMultiplier) })),
+                sub(t('cost.previewCandidate', { index: pick.candidateIndex + 1 })))
+                : sub(!preview.enabled ? t('cost.previewDisabled') : bound.length === 0 ? t('cost.previewNoBound') : t('cost.previewNoCandidate')),
+              bound.length > 0 ? sub(t('cost.previewBoundAliases', { aliases: bound.join(' · ') })) : null)
           }),
           sub(t('cost.previewDisclaimer')))
       }
       return box('dmr-stack',
         heading(t('cost.heading'), badge(enabled ? t('cost.badgeEnabled') : t('cost.badgeDisabled'), enabled ? 'good' : '')),
-        intro, settingsCard, peakCard, candidatesCard, previewCard)
+        intro, box('dmr-callout', t('cost.candidatesMoved')), settingsCard, peakCard, previewCard)
     }
-    function Center({ ctx, t, props, call }) {
+        function Center({ ctx, t, props, call }) {
       const selectSession = props.useSessions
       const session = typeof selectSession === 'function' ? selectSession(s => Object.values((s && s.byId) || {}).find(v => v && v.retainedBy && v.retainedBy.mainView > 0)?.id) : undefined
       const [data, setData] = useState(null)
@@ -1060,12 +1156,15 @@ window.__ModuleLoader__.load({
       const canSave = !!data && data.canSave === true
       const canUndo = canSave && !!data && (data.canUndo === true || (typeof data.count === 'number' && data.count > 0))
       const canExport = !!draft && validated
+      const modelCheckResult = draft ? validateDraftModels(draft.models, { allowNumericText: true }) : null
+      const modelInvalid = !!(modelCheckResult && !modelCheckResult.ok)
       const costCheckResult = draft && draft.costScheduler ? validateCostScheduler(draft.costScheduler, draft.models, { allowNumericText: true }) : null
       const costInvalid = !!(costCheckResult && !costCheckResult.ok)
-      const canSaveDraft = canSave && dirty && !busyKey && !costInvalid
+      const invalidTitle = modelInvalid ? t('candidate.fixBeforeSubmit') : costInvalid ? t('cost.fixBeforeSubmit') : undefined
+      const canSaveDraft = canSave && dirty && !busyKey && !modelInvalid && !costInvalid
       const runState = relayRunState(data)
       const runtimeForeign = runState.foreign
-      const canApply = canSave && validated && !runtimeForeign && !busyKey && (dirty || runState.kind !== 'applied') && !costInvalid
+      const canApply = canSave && validated && !runtimeForeign && !busyKey && (dirty || runState.kind !== 'applied') && !modelInvalid && !costInvalid
       const guardSnapshot = data ? guardSnapshotView(data.quotaGuard) : null
       const guardDraftState = reconcileGuardForm({ localForm: guardForm, baseRevision: guardBaseRevision, snapshot: guardSnapshot })
       const guardDirty = guardDraftState.dirty
@@ -1114,14 +1213,22 @@ window.__ModuleLoader__.load({
         setGuardBaseRevision(next.baseRevision)
       }
 
-      function normalizeCostDraftForSubmit() {
+      function normalizeDraftForSubmit() {
         const current = draftRef.current
-        if (!current || !current.costScheduler) return { ok: true }
-        const checked = validateCostScheduler(current.costScheduler, current.models, { allowNumericText: true })
-        if (!checked.ok) return { ok: false, errors: checked.errors }
-        if (stableStringify(current.costScheduler) !== stableStringify(checked.settings)) {
+        if (!current) return { ok: true }
+        const modelChecked = validateDraftModels(current.models, { allowNumericText: true })
+        if (!modelChecked.ok) return { ok: false, scope: 'models', errors: modelChecked.errors }
+        let costChecked = null
+        if (current.costScheduler) {
+          costChecked = validateCostScheduler(current.costScheduler, current.models, { allowNumericText: true })
+          if (!costChecked.ok) return { ok: false, scope: 'cost', errors: costChecked.errors }
+        }
+        const modelsChanged = stableStringify(current.models) !== stableStringify(modelChecked.models)
+        const costChanged = !!(costChecked && stableStringify(current.costScheduler) !== stableStringify(costChecked.settings))
+        if (modelsChanged || costChanged) {
           const next = structuredClone(current)
-          next.costScheduler = checked.settings
+          next.models = modelChecked.models
+          if (costChecked) next.costScheduler = costChecked.settings
           draftRef.current = next
           dirtyRef.current = stableStringify(next) !== (dataRef.current ? stableStringify(dataRef.current.config) : '')
           setDraft(next)
@@ -1172,11 +1279,6 @@ window.__ModuleLoader__.load({
         if (lock.current || !draftRef.current) return
         const next = structuredClone(draftRef.current)
         fn(next)
-        if (next && next.modes && typeof next.modes === 'object') {
-          for (const modeId of Object.keys(next.modes)) {
-            if (next.modes[modeId] && typeof next.modes[modeId] === 'object') reconcileModeBackups(next.modes[modeId], next.models)
-          }
-        }
         draftRef.current = next
         dirtyRef.current = stableStringify(next) !== (dataRef.current ? stableStringify(dataRef.current.config) : '')
         setDraft(next)
@@ -1266,8 +1368,8 @@ window.__ModuleLoader__.load({
 
       function checkDraft() {
         if (!draftRef.current || !dataRef.current) return
-        const costState = normalizeCostDraftForSubmit()
-        if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }
+        const draftState = normalizeDraftForSubmit()
+        if (!draftState.ok) { report(draftState.scope === 'models' ? t('candidate.invalidBeforeSubmit') : t('cost.invalidBeforeSubmit'), true); return }
         return run('busy.validate', async () => {
           const signature = stableStringify(draftRef.current)
           const revision = dataRef.current.revision
@@ -1282,8 +1384,8 @@ window.__ModuleLoader__.load({
 
       function saveDraft() {
         if (!canSave || lock.current || !draftRef.current || !dataRef.current) return
-        const costState = normalizeCostDraftForSubmit()
-        if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }
+        const draftState = normalizeDraftForSubmit()
+        if (!draftState.ok) { report(draftState.scope === 'models' ? t('candidate.invalidBeforeSubmit') : t('cost.invalidBeforeSubmit'), true); return }
         return run('busy.saveDraft', async () => {
           const outcome = (await call({ action: 'save', saveOnly: true, config: draftRef.current, revision: dataRef.current.revision })) || {}
           const fresh = await snapshot(true, false)
@@ -1297,8 +1399,8 @@ window.__ModuleLoader__.load({
 
       function applyDraft() {
         if (!canSave || lock.current || !draftRef.current || !dataRef.current) return
-        const costState = normalizeCostDraftForSubmit()
-        if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }
+        const draftState = normalizeDraftForSubmit()
+        if (!draftState.ok) { report(draftState.scope === 'models' ? t('candidate.invalidBeforeSubmit') : t('cost.invalidBeforeSubmit'), true); return }
         return run('busy.apply', async () => {
           const signature = stableStringify(draftRef.current)
           const ok = validationRef.current && validationRef.current.ok === true && validationRef.current.signature === signature && validationRef.current.revision === dataRef.current.revision
@@ -1427,12 +1529,10 @@ window.__ModuleLoader__.load({
         const modePick = id ? select(id, modes.map(k => [k, draft.modes[k].name]), v => { setMode(v); setAdding(false) }, { 'aria-label': t('overview.modeAria') }) : null
         const setModeField = (k, v) => change(c => {
           nonempty(c.modes[id], k, v)
-          reconcileModeBackups(c.modes[id], c.models)
         })
-        const setModeBackup = (slot, index, value) => change(c => { assignModeBackup(c.modes[id], slot, index, value, models, c.models) })
 
         if (page === 'overview') {
-          const used = new Set(Object.values(draft.models || {}).map(a => a.provider))
+          const used = new Set(Object.values(draft.models || {}).flatMap(model => modelCandidatesOf(model).map(candidate => candidate.provider).filter(Boolean)))
           const ready = dataProviders.filter(p => used.has(p.id) && p.registered).length
           const summaryKeys = runState.kind === 'applied' ? ['summary.active.title', 'summary.active.body']
             : runState.kind === 'startup-failed' ? ['summary.startupFailed.title', 'summary.startupFailed.body']
@@ -1461,8 +1561,9 @@ window.__ModuleLoader__.load({
             heading(t('section.aliases'), btn(t('action.manageModels'), () => go('models'), { kind: 'quiet' })),
             box('dmr-list', ...models.map(k => {
               const model = draft.models[k]
-              const provider = dataProviders.find(p => p.id === model.provider)
-              return h('button', { key: k, className: 'dmr-line', type: 'button', onClick: () => { setAlias(k); go('models', 'alias') } }, glyph('layers'), box('dmr-description', strong(k), sub(model.provider)), box('dmr-description', model.model, sub(effortsLabel(model.reasoningEffort, t))), badge(provider && provider.registered ? t('provider.registered') : t('provider.unregistered'), provider && provider.registered ? 'good' : 'warn'), glyph('next', 15))
+              const route = mainRoute(model)
+              const provider = dataProviders.find(p => p.id === (route && route.provider))
+              return h('button', { key: k, className: 'dmr-line', type: 'button', onClick: () => { setAlias(k); go('models', 'alias') } }, glyph('layers'), box('dmr-description', strong(k), sub(route ? route.provider : t('flow.optional'))), box('dmr-description', route ? route.model : '—', sub(route ? effortsLabel(route.reasoningEffort, t) : t('flow.adapterDefault'))), badge(provider && provider.registered ? t('provider.registered') : t('provider.unregistered'), provider && provider.registered ? 'good' : 'warn'), glyph('next', 15))
             })),
             models.length === 0 && box('dmr-card', sub(t('overview.noModels'))),
             box('dmr-card dmr-stack dmr-migration',
@@ -1493,7 +1594,7 @@ window.__ModuleLoader__.load({
                 change(c => { c.models[k] = copy })
                 setAlias(k); setAdding(false); return true
               } }),
-              name ? h(ModelEditor, { key: name, name, model: draft.models[name], providers: dataProviders, change: fn => change(c => fn(c.models[name])), call, report, busy: !!busyKey, run, t }) : box('dmr-card', sub(t('aliases.empty'))),
+              name ? h(ModelEditor, { key: name, name, model: draft.models[name], providers: dataProviders, change: fn => change(c => fn(c.models[name])), call, report, busy: !!busyKey, run, t, errors: modelCheckResult && !modelCheckResult.ok ? modelCheckResult.errors.filter(error => error.alias === name) : [] }) : box('dmr-card', sub(t('aliases.empty'))),
               wrap(sub(t('aliases.needProvider')), btn(t('action.manageProviders'), () => go('models', 'provider'), { kind: 'link' })),
               heading(t('aliases.usedByModes')),
               box('dmr-list', ...modes.filter(k => ['primary', 'executor', 'helper', 'reviewer'].some(field => draft.modes[k][field] === name)).map(k => {
@@ -1523,9 +1624,7 @@ window.__ModuleLoader__.load({
             box('dmr-heading', strong('relay-' + id), badge(primaryNames[m.role] || m.role, 'blue')),
             field(t('mode.nameLabel'), input(m.name, v => setModeField('name', v), { maxLength: 64 })),
             row(glyph('shield'), sub(t('mode.role.' + m.role))),
-            h(Flow, { config: draft, mode: id, t, change: setModeField, changeBackup: setModeBackup }),
-            h('details', null, h('summary', null, t('flow.backupsHelpTitle')), box('dmr-stack dmr-details-body dmr-backup-help',
-              sub(t('flow.backupsHelpGuard')), sub(t('flow.backupsHelpFallback')), sub(t('flow.backupsHelpLimits')))),
+            h(Flow, { config: draft, mode: id, t, change: setModeField }),
             h('details', null, h('summary', null, t('mode.extra')), box('dmr-stack dmr-details-body',
               field(t('mode.currentInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: m.instruction || '', onChange: e => setModeField('instruction', e.target.value) })),
               field(t('mode.allInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: draft.instruction || '', onChange: e => change(c => nonempty(c, 'instruction', e.target.value)) })),
@@ -1563,9 +1662,9 @@ window.__ModuleLoader__.load({
             ), sub(runtimeForeign ? t('runtime.foreign') : t('footer.persistNote'))),
             wrap(
               btn(t('action.undo'), requestUndo, { icon: 'undo', kind: 'quiet', disabled: !canUndo || !!busyKey, title: !canSave ? t('undo.readOnly') : !canUndo ? t('undo.none') : t('confirm.undo.body') }),
-              btn(t('action.validate'), checkDraft, { icon: 'check', disabled: !!busyKey || costInvalid, title: costInvalid ? t('cost.fixBeforeSubmit') : undefined }),
-              btn(t('action.saveDraft'), saveDraft, { icon: 'save', disabled: !canSaveDraft, title: costInvalid ? t('cost.fixBeforeSubmit') : !canSave ? t('save.readOnly') : !dirty ? t('save.needDirty') : t('footer.persistNote') }),
-              btn(t('action.apply'), requestApply, { kind: 'primary', icon: 'check', disabled: !canApply, title: costInvalid ? t('cost.fixBeforeSubmit') : !canSave ? t('apply.readOnly') : runtimeForeign ? t('runtime.foreign') : !validated ? t('apply.needValidate') : runState.kind === 'applied' && !dirty ? t('apply.noChanges') : t('footer.applyHint') })
+              btn(t('action.validate'), checkDraft, { icon: 'check', disabled: !!busyKey || modelInvalid || costInvalid, title: invalidTitle }),
+              btn(t('action.saveDraft'), saveDraft, { icon: 'save', disabled: !canSaveDraft, title: invalidTitle || (!canSave ? t('save.readOnly') : !dirty ? t('save.needDirty') : t('footer.persistNote')) }),
+              btn(t('action.apply'), requestApply, { kind: 'primary', icon: 'check', disabled: !canApply, title: invalidTitle || (!canSave ? t('apply.readOnly') : runtimeForeign ? t('runtime.foreign') : !validated ? t('apply.needValidate') : runState.kind === 'applied' && !dirty ? t('apply.noChanges') : t('footer.applyHint')) })
             )
           ))
         ))

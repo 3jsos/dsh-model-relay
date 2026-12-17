@@ -513,3 +513,60 @@ test('undo refuses to overwrite manual edits and becomes available again after r
   assert.equal(readText(file), originalRaw);
   assert.equal(backupFiles(backupDir).length, 0);
 });
+
+test('check and bind accept per-alias candidates and preserve candidate/cost metadata and legacy shorthand', async (t) => {
+  const fixture = await makeFixture(t);
+  const config = sourceDefaults();
+  config.models.worker = { candidates: [
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.2 },
+    { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low', tier: 2, price: 0.5, peakAware: true },
+  ] };
+  config.models.helper = { candidates: [
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 1, price: 0 },
+  ] };
+  config.costScheduler = {
+    timezone: 'UTC',
+    roleTiers: { executor: 2 },
+    peak: { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '12:00' }], multiplier: 1.5 },
+  };
+  const file = writeFixtureFile(fixture, 'candidates.json', config);
+  const originalRaw = readText(file);
+  const before = snapshotTree(fixture.root);
+  const checked = invoke(fixture, ['check', 'candidates.json']);
+  assert.equal(checked.code, 0, checked.output);
+  assert.ok(checked.output.includes('配置有效'));
+  assert.ok(checked.output.includes('deepseek-account/deepseek-flash'));
+  assert.deepEqual(snapshotTree(fixture.root), before, 'check never writes files');
+
+  const bound = invoke(fixture, ['bind', 'quality', 'executor', 'helper', 'candidates.json']);
+  assert.equal(bound.code, 0, bound.output);
+  const next = readJson(file);
+  assert.equal(next.modes.quality.executor, 'helper');
+  assert.deepEqual(next.models, config.models, 'bind preserves candidate metadata and legacy shorthand alias definitions');
+  assert.deepEqual(next.costScheduler, config.costScheduler, 'bind preserves resolved costScheduler input without adding candidates')
+  assert.equal(Object.hasOwn(next.costScheduler, 'candidates'), false);
+  assert.equal(next.modes.quality.name, config.modes.quality.name);
+  assert.equal(next.modes.quality.primary, config.modes.quality.primary);
+  const undone = invoke(fixture, ['undo', 'candidates.json']);
+  assert.equal(undone.code, 0, undone.output);
+  assert.equal(readText(file), originalRaw);
+
+  const invalid = sourceDefaults();
+  invalid.models.worker = { candidates: [] };
+  const invalidFile = writeFixtureFile(fixture, 'invalid-candidates.json', invalid);
+  const invalidRaw = readText(invalidFile);
+  const rejected = invoke(fixture, ['check', 'invalid-candidates.json']);
+  assert.equal(rejected.code, 1);
+  assert.ok(rejected.stderr.includes('INVALID_CANDIDATE'), rejected.stderr);
+  assert.ok(rejected.stderr.includes('$.models.worker.candidates'), rejected.stderr);
+  assert.equal(rejected.stderr.includes('SECRET'), false);
+  assert.equal(readText(invalidFile), invalidRaw, 'failed check never writes the file');
+
+  const removed = sourceDefaults();
+  removed.modes.quality.primaryBackups = ['worker'];
+  writeFixtureFile(fixture, 'removed-backups.json', removed);
+  const removedResult = invoke(fixture, ['check', 'removed-backups.json']);
+  assert.equal(removedResult.code, 1);
+  assert.ok(removedResult.stderr.includes('UNKNOWN_KEY'), removedResult.stderr);
+  assert.ok(removedResult.stderr.includes('$.modes.quality.primaryBackups'), removedResult.stderr);
+});

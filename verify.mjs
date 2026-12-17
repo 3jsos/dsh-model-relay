@@ -130,7 +130,8 @@ assert.ok(readText('cli.mjs').trim().length > 0)
 const changelogText = readText('CHANGELOG.md')
 assert.ok(changelogText.includes(`## [${pkg.version}]`), 'CHANGELOG must document the package version')
 assert.ok(changelogText.includes('成本护栏') && changelogText.includes('costScheduler'), 'CHANGELOG must document the cost guard and costScheduler')
-for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3']) {
+assert.ok(changelogText.includes('Breaking Changes') && changelogText.includes('models.<alias>.candidates'), 'CHANGELOG must document the beta.5 candidate schema break')
+for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3', '1.0.0-beta.4']) {
   assert.ok(changelogText.includes(`## [${historical}]`), `CHANGELOG must retain the ${historical} history entry`)
 }
 const releaseGuide = readText('docs/RELEASE.md')
@@ -138,16 +139,17 @@ const releaseTag = `v${pkg.version}`
 assert.ok(releaseGuide.includes('`' + releaseTag + '`'), 'docs/RELEASE.md must document the current tag')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz`), 'docs/RELEASE.md must document the current archive name')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz.sha256`), 'docs/RELEASE.md must document the current checksum name')
-for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3']) {
+for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3', 'v1.0.0-beta.4']) {
   assert.ok(releaseGuide.includes(historical), `docs/RELEASE.md must preserve historical tag ${historical}`)
 }
-assert.ok(releaseGuide.includes('角色备选'), 'docs/RELEASE.md must cover role backup manual acceptance')
+assert.ok(releaseGuide.includes('候选编辑器') && releaseGuide.includes('模型别名'), 'docs/RELEASE.md must cover per-alias candidate editor manual acceptance')
+assert.ok(releaseGuide.includes('models.<alias>.candidates'), 'docs/RELEASE.md must document the new per-alias candidate schema')
 assert.ok(releaseGuide.includes('RATE_LIMIT') && releaseGuide.includes('ACCOUNT_QUOTA'), 'docs/RELEASE.md must document backup trigger boundaries')
 assert.ok(releaseGuide.includes('成本护栏') && releaseGuide.includes('成本调度'), 'docs/RELEASE.md must cover cost guard and cost scheduler acceptance')
 assert.ok(releaseGuide.includes('costScheduler') && releaseGuide.includes('有效成本'), 'docs/RELEASE.md must describe costScheduler and effective cost')
 const skillText = readText('skills/model-relay-config/SKILL.md')
-for (const field of ['primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups']) {
-  assert.ok(skillText.includes(field), `config skill must describe optional ${field}`)
+for (const field of ['candidates', 'tier', 'price', 'peakAware']) {
+  assert.ok(skillText.includes(field), `config skill must describe per-alias candidate field ${field}`)
 }
 // Every Markdown guide linked from README must exist and ship in the package.
 const readmeDocs = [...new Set([...readText('README.md').matchAll(/\]\((?:\.\/)?([^)#\s]+\.md)(?:#[^)]*)?\)/g)].map((match) => match[1]))]
@@ -188,35 +190,56 @@ assert.deepEqual([...quotaGuard.GUARDED_PROVIDERS].sort(), ['magpie', 'magpie-re
 assert.deepEqual({ ...quotaGuard.GUARD_FALLBACK }, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
 pass('quota guard runtime loads in-process with 5% defaults, guarded providers, and fixed fallback')
 
-// Optional per-role backups are compiled in order and keep legacy/default configs unchanged.
+// Per-alias model candidates are compiled in order and keep legacy shorthand configs unchanged.
 const compileModule = await import(pathToFileURL(absolute('lib/compile.mjs')).href)
-const backupExample = readJson('examples/relay.json')
-const cloneExample = () => JSON.parse(JSON.stringify(backupExample))
+const exampleConfig = readJson('examples/relay.json')
+const cloneExample = () => JSON.parse(JSON.stringify(exampleConfig))
 const compiledExample = compileModule.compile(cloneExample())[0].insert[0].config.routes
-assert.equal(Object.hasOwn(compiledExample['relay-quality'], 'primaryBackups'), false, 'default example must not add backup routes')
-assert.equal(Object.hasOwn(compiledExample['relay-quality'], 'targetBackups'), false, 'default example must not add target backups')
-const withBackups = cloneExample()
-withBackups.modes.quality.primaryBackups = ['worker', 'helper']
-withBackups.modes.quality.executorBackups = ['analyst']
-withBackups.modes.quality.helperBackups = ['analyst']
-const backupRoutes = compileModule.compile(withBackups)[0].insert[0].config.routes['relay-quality']
-assert.deepEqual(backupRoutes.primaryBackups, [withBackups.models.worker, withBackups.models.helper], 'primary backups must compile in declared order')
-assert.deepEqual(backupRoutes.targetBackups?.relay_execute, [withBackups.models.analyst], 'executor backups must compile')
-assert.deepEqual(backupRoutes.targetBackups?.relay_quick, [withBackups.models.analyst], 'helper backups must compile')
-const expectBackupConfigError = (mutate, code) => {
+for (const presetId of ['relay-quality', 'relay-fast', 'relay-review', 'relay-worker', 'relay-critic']) {
+  const route = compiledExample[presetId]
+  for (const field of ['primaryBackups', 'targetBackups', 'primaryCandidates', 'targetCandidates']) {
+    assert.equal(Object.hasOwn(route, field), false, 'default shorthand example must not add ' + field + ' to ' + presetId)
+  }
+}
+const candidateWorker = [
+  { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.2 },
+  { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low', tier: 2, price: 0.5, peakAware: true },
+]
+const candidateHelper = [{ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 1, price: 0 }]
+const withCandidates = cloneExample()
+withCandidates.models.worker = { candidates: candidateWorker }
+withCandidates.models.helper = { candidates: candidateHelper }
+const candidateRoutes = compileModule.compile(withCandidates)[0].insert[0].config.routes
+const expectedWorkerMeta = [
+  { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.2, peakAware: false },
+  { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low', tier: 2, price: 0.5, peakAware: true },
+]
+assert.deepEqual(candidateRoutes['relay-quality'].targetCandidates.relay_execute, expectedWorkerMeta, 'executor target alias candidates must compile normalized metadata')
+assert.deepEqual(candidateRoutes['relay-fast'].primaryCandidates, expectedWorkerMeta, 'primary alias candidates must compile normalized metadata')
+assert.deepEqual(candidateRoutes['relay-quality'].targets.relay_execute, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }, 'route primary/target remains the first candidate selection')
+assert.deepEqual(candidateRoutes['relay-fast'].primary, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+assert.deepEqual(candidateRoutes['relay-quality'].targetCandidates.relay_quick, [
+  { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 1, price: 0, peakAware: false },
+], 'single-item candidates form still emits candidate metadata')
+assert.equal(Object.hasOwn(candidateRoutes['relay-quality'], 'primaryCandidates'), false, 'shorthand primary alias has no candidate metadata')
+assert.equal(Object.hasOwn(candidateRoutes['relay-quality'].targetCandidates, 'relay_review'), false, 'shorthand reviewer target has no candidate metadata')
+const expectCompileConfigError = (mutate, code, pathPart) => {
   const config = cloneExample()
   mutate(config)
-  assert.throws(() => compileModule.compile(config), error => error instanceof compileModule.RelayConfigError && error.code === code, `backup validation must reject with ${code}`)
+  assert.throws(() => compileModule.compile(config), error => error instanceof compileModule.RelayConfigError && error.code === code && (pathPart === undefined || error.path.includes(pathPart)), 'validation must reject with ' + code)
 }
-expectBackupConfigError((config) => { config.modes.quality.primaryBackups = ['analyst'] }, 'INVALID_BACKUP')
-expectBackupConfigError((config) => { config.modes.quality.primaryBackups = ['worker', 'helper', 'analyst'] }, 'LIMIT_EXCEEDED')
-expectBackupConfigError((config) => { config.modes.quality.primaryBackups = ['missingAlias'] }, 'DANGLING_REFERENCE')
-expectBackupConfigError((config) => { config.modes.review.reviewerBackups = ['worker'] }, 'INVALID_BACKUP')
-expectBackupConfigError((config) => {
-  config.modes.quality.helper = 'worker'
-  config.modes.quality.executorBackups = ['analyst']
-}, 'INVALID_BACKUP')
-pass('role backup fields compile in order and reject invalid aliases, limits, routes, and role boundaries')
+for (const field of ['primaryBackups', 'executorBackups', 'helperBackups']) {
+  expectCompileConfigError((config) => { config.modes.quality[field] = [] }, 'UNKNOWN_KEY', '$.modes.quality.' + field)
+}
+expectCompileConfigError((config) => { config.modes.review.reviewerBackups = ['worker'] }, 'UNKNOWN_KEY', '$.modes.review.reviewerBackups')
+expectCompileConfigError((config) => { config.models.worker = { candidates: [] } }, 'INVALID_CANDIDATE', '$.models.worker.candidates')
+expectCompileConfigError((config) => { config.models.worker = { candidates: [{ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }] } }, 'INVALID_CANDIDATE', '$.models.worker.candidates[1]')
+expectCompileConfigError((config) => { config.models.worker = { candidates: [1, 2, 3, 4].map(index => ({ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: ['low', 'medium', 'high', 'low'][index - 1] })) } }, 'LIMIT_EXCEEDED', '$.models.worker.candidates')
+expectCompileConfigError((config) => { config.models.worker = { provider: 'deepseek-account', model: 'deepseek-flash', candidates: [{ provider: 'deepseek-account', model: 'deepseek-flash' }] } }, 'UNKNOWN_KEY', '$.models.worker.provider')
+expectCompileConfigError((config) => { config.models.worker = { candidates: [{ provider: 'deepseek-account', model: 'deepseek-flash', tier: 4 }] } }, 'INVALID_CANDIDATE', '$.models.worker.candidates[0].tier')
+expectCompileConfigError((config) => { config.models.worker = { candidates: [{ provider: 'deepseek-account', model: 'deepseek-flash', price: -1 }] } }, 'INVALID_CANDIDATE', '$.models.worker.candidates[0].price')
+expectCompileConfigError((config) => { config.costScheduler = { candidates: [] } }, 'UNKNOWN_KEY', '$.costScheduler.candidates')
+pass('per-alias model candidate fields compile in order and reject invalid routes, limits, removed backups, and removed global cost candidates')
 
 // Cost guard fixed limits and cost router selection are shipped contracts.
 const costGuardModule = await import(pathToFileURL(absolute('lib/cost-guard.js')).href)
@@ -229,39 +252,42 @@ assert.deepEqual({ ...costGuardModule.COST_GUARD_LIMITS }, {
 })
 const costRouterModule = await import(pathToFileURL(absolute('lib/cost-router.js')).href)
 for (const name of ['createCostRouter', 'chooseCandidate', 'isPeakAt']) {
-  assert.equal(typeof costRouterModule[name], 'function', `lib/cost-router.js must export ${name}()`)
+  assert.equal(typeof costRouterModule[name], 'function', 'lib/cost-router.js must export ' + name + '()')
 }
 const costPolicyProbe = {
   enabled: true,
   timezone: 'UTC',
   roleTiers: { executor: 3, helper: 1 },
   peak: { weekdays: [3], windows: [{ start: '09:00', end: '12:00' }], multiplier: 2 },
-  candidates: [
-    { alias: 'peakAware', tier: 3, price: 0.3, peakAware: true, route: { provider: 'p', model: 'peak' } },
-    { alias: 'steadyFirst', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p', model: 'steady-1' } },
-    { alias: 'steadySecond', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p', model: 'steady-2' } },
-    { alias: 'lowTier', tier: 1, price: 0, route: { provider: 'p', model: 'low' } },
-  ],
 }
+assert.equal(Object.hasOwn(costPolicyProbe, 'candidates'), false, 'cost policy has no global candidates field')
+const costCandidatesProbe = [
+  { alias: 'peakAware', tier: 3, price: 0.3, peakAware: true, route: { provider: 'p', model: 'peak' } },
+  { alias: 'steadyFirst', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p', model: 'steady-1' } },
+  { alias: 'steadySecond', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p', model: 'steady-2' } },
+  { alias: 'lowTier', tier: 1, price: 0, route: { provider: 'p', model: 'low' } },
+  { alias: 'missingPrice', tier: 3, route: { provider: 'p', model: 'missing-price' } },
+]
 const costProviders = new Set(['p'])
 const peakAt = Date.UTC(2026, 8, 30, 10, 0)
 const offPeakAt = Date.UTC(2026, 8, 30, 13, 0)
 assert.equal(costRouterModule.isPeakAt(costPolicyProbe, peakAt), true, 'peak window start must be inclusive')
 assert.equal(costRouterModule.isPeakAt(costPolicyProbe, Date.UTC(2026, 8, 30, 12, 0)), false, 'peak window end must be exclusive')
-assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', costProviders, peakAt).alias, 'steadyFirst', 'equal effective prices keep candidate order')
-assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', costProviders, offPeakAt).alias, 'peakAware', 'off-peak uses base effective price')
-assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'helper', costProviders, peakAt).alias, 'lowTier', 'helper accepts tier 1 candidates')
-assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', new Set(['missing']), peakAt), null, 'unregistered providers are skipped')
-pass('cost guard fixed limits and cost router peak/tie/role selection contract')
+assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', costCandidatesProbe, costProviders, peakAt).alias, 'steadyFirst', 'equal effective prices keep candidate order within the role alias list')
+assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', costCandidatesProbe, costProviders, offPeakAt).alias, 'peakAware', 'off-peak uses base effective price')
+assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'helper', costCandidatesProbe, costProviders, peakAt).alias, 'lowTier', 'helper accepts tier 1 candidates')
+assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', costCandidatesProbe, new Set(['missing']), peakAt), null, 'unregistered providers are skipped')
+assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', [{ alias: 'onlyMissingPrice', tier: 3, route: { provider: 'p', model: 'free' } }], costProviders, peakAt), null, 'missing price does not participate in cost selection')
+pass('cost guard fixed limits and cost router per-alias peak/tie/role/missing-price selection contract')
 
-// Cost-controlled presets carry fixed compaction/pruner defaults; costScheduler compiles and validates.
+// Cost-controlled presets carry fixed compaction/pruner defaults; costScheduler compiles and validates without global candidates.
 const compiledInsert = compileModule.compile(cloneExample())[0].insert
 assert.equal(Object.hasOwn(compiledInsert[0].config, 'costScheduler'), false, 'legacy/default config must not add costScheduler')
 for (const presetId of ['relay-quality', 'relay-fast', 'relay-review', 'relay-worker', 'relay-critic']) {
   const row = compiledInsert.find(candidate => candidate.config && candidate.config.id === presetId)
-  assert.ok(row, `missing compiled preset ${presetId}`)
+  assert.ok(row, 'missing compiled preset ' + presetId)
   const group = row.config.plugins.find(entry => entry.id === 'compaction')
-  assert.ok(group && group.name === 'cordis:group', `${presetId} must mount the isolated compaction group`)
+  assert.ok(group && group.name === 'cordis:group', presetId + ' must mount the isolated compaction group')
   assert.deepEqual(group.config.find(entry => entry.id === 'compaction-basic')?.config, {
     thresholdRatio: 0.22,
     headroomTokens: 32768,
@@ -269,13 +295,13 @@ for (const presetId of ['relay-quality', 'relay-fast', 'relay-review', 'relay-wo
     maxTokens: 8192,
     compactionRetries: 1,
     maxOverflowRetries: 1,
-  }, `${presetId} compaction defaults`)
+  }, presetId + ' compaction defaults')
   assert.deepEqual(group.config.find(entry => entry.id === 'tool-result-pruner')?.config, {
     thresholdChars: 4096,
     headChars: 2048,
     tailChars: 512,
-  }, `${presetId} tool-result pruner defaults`)
-  assert.ok(row.config.plugins.find(entry => entry.id === 'persona')?.config.prefix.includes('成本纪律'), `${presetId} must include cost discipline`)
+  }, presetId + ' tool-result pruner defaults')
+  assert.ok(row.config.plugins.find(entry => entry.id === 'persona')?.config.prefix.includes('成本纪律'), presetId + ' must include cost discipline')
 }
 const costConfig = cloneExample()
 costConfig.costScheduler = {
@@ -283,29 +309,31 @@ costConfig.costScheduler = {
   timezone: 'UTC',
   roleTiers: { executor: 2 },
   peak: { weekdays: [3], windows: [{ start: '09:00', end: '12:00' }], multiplier: 2 },
-  candidates: [
-    { alias: 'analyst', tier: 3, price: 0.6, peakAware: true },
-    { alias: 'worker', tier: 2, price: 0.2 },
-    { alias: 'helper', tier: 1, price: 0 },
-  ],
 }
-const compiledCost = compileModule.compile(costConfig)[0].insert[0].config.costScheduler
-assert.equal(compiledCost.enabled, true)
-assert.equal(compiledCost.timezone, 'UTC')
-assert.deepEqual(compiledCost.roleTiers, { executor: 2, helper: 1 })
-assert.deepEqual(compiledCost.candidates.map(({ alias, tier, price, peakAware }) => ({ alias, tier, price, peakAware })), [
-  { alias: 'analyst', tier: 3, price: 0.6, peakAware: true },
-  { alias: 'worker', tier: 2, price: 0.2, peakAware: false },
-  { alias: 'helper', tier: 1, price: 0, peakAware: false },
-])
-assert.deepEqual(compiledCost.candidates[0].route, costConfig.models.analyst, 'cost candidates resolve and clone model routes')
+costConfig.models.worker = { candidates: [
+  { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.6, peakAware: true },
+  { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low', tier: 2, price: 0.2 },
+] }
+const compiledCostConfig = compileModule.compile(costConfig)[0].insert[0].config
+const compiledCost = compiledCostConfig.costScheduler
+assert.deepEqual(compiledCost, {
+  enabled: true,
+  timezone: 'UTC',
+  roleTiers: { executor: 2, helper: 1 },
+  peak: { weekdays: [3], windows: [{ start: '09:00', end: '12:00' }], multiplier: 2 },
+})
+assert.equal(Object.hasOwn(compiledCost, 'candidates'), false, 'compiled costScheduler must not contain global candidates')
+assert.deepEqual(compiledCostConfig.routes['relay-quality'].targetCandidates.relay_execute, [
+  { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.6, peakAware: true },
+  { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'low', tier: 2, price: 0.2, peakAware: false },
+], 'cost scheduling metadata comes from the role alias candidates')
 const invalidCost = cloneExample()
-invalidCost.costScheduler = { candidates: [], timezone: 'Not/AZone' }
+invalidCost.costScheduler = { timezone: 'Not/AZone' }
 assert.throws(() => compileModule.compile(invalidCost), error => error instanceof compileModule.RelayConfigError && error.code === 'INVALID_COST_SCHEDULER', 'invalid costScheduler timezone must be rejected')
 const invalidCostWindow = cloneExample()
-invalidCostWindow.costScheduler = { candidates: [], peak: { weekdays: [1], windows: [{ start: '12:00', end: '09:00' }], multiplier: 2 } }
+invalidCostWindow.costScheduler = { peak: { weekdays: [1], windows: [{ start: '12:00', end: '09:00' }], multiplier: 2 } }
 assert.throws(() => compileModule.compile(invalidCostWindow), error => error instanceof compileModule.RelayConfigError && error.code === 'INVALID_COST_SCHEDULER', 'invalid costScheduler window must be rejected')
-pass('cost-controlled presets mount fixed compaction/pruner defaults and costScheduler compiles safely')
+pass('cost-controlled presets mount fixed compaction/pruner defaults and costScheduler compiles safely without global candidates')
 
 // Identity and connection contract shared by Host and Client.
 const client = readText('client.js')

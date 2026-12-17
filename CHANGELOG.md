@@ -2,6 +2,32 @@
 
 本项目的版本号和变更记录遵循 [Semantic Versioning](https://semver.org/) 与 [Keep a Changelog](https://keepachangelog.com/) 的约定。
 
+## [1.0.0-beta.5] - 2026-12-17
+
+### Breaking Changes
+
+- **候选与成本调度 schema 重构（beta.5 替代 beta.3/beta.4 的预发布字段，不自动迁移）**：移除模式上的 `primaryBackups`、`executorBackups`、`helperBackups`、`reviewerBackups`，并移除顶层 `costScheduler.candidates`；这些旧字段在编译校验与导入时都会被明确拒绝（导入路径分别报 `modeBackupsRemoved`、`costCandidatesMoved`），不会静默忽略或迁移。候选现在位于 `models.<alias>.candidates`：每个别名 1–3 项，第一项为主模型、其余为按序备选；每项为 `{ provider, model, reasoningEffort?, tier?, price?, peakAware? }`（`tier` 默认 3 且范围 1–3，`price` 为可省略的有限非负有效成本单位，`peakAware` 默认 false）。模型别名只能是旧简写 `{ provider, model, reasoningEffort? }` 或 `{ candidates: [...] }` 两者之一；同一别名内解析后的 provider/model/reasoningEffort 路由不可重复。需要从 beta.3/beta.4 手工改写配置。
+
+### Added
+
+- **模型别名候选编辑器**：在“模型与账号 → 模型别名”中可为每个别名维护 1–3 个候选，支持增删、上移/下移、主模型/备选标识、逐项测试入口，以及每项的 provider、模型 ID、推理强度、档位（1–3）、有效单价（可留空）与峰时计价开关。模式角色只绑定一个别名，界面提示候选不跨别名选择；校验、导入、导出与 `relay_status` 摘要同步使用候选链。旧简写别名继续有效并保持单路由编译形态、不产生候选元数据；未定价候选不参与成本调度，但仍可作显式备选与配额回退。
+- **别名内配额回退顺序**：配额守卫按当前绑定别名的候选链向后轮转（优先当前候选之后的声明顺序）：阈值路径跳过同池受保护的 Magpie Codex 与未注册候选，明确的 `QUOTA` / `ACCOUNT_QUOTA` 错误路径可沿同一候选链继续；`RATE_LIMIT`、已中止请求与旧提供商错误不触发。别名配置多个候选时不再隐式追加固定 `deepseek-account / deepseek-flash / reasoningEffort high`，链耗尽时保持原模型；旧简写或仅一个候选时，受保护 Magpie Codex 仍保持旧固定兜底。`relay-worker` / `relay-critic` 通过父模式绑定的 executor/helper/reviewer 目标别名解析各自候选链，模式角色不会在多个别名间挑备选。
+- **按别名内的分时成本调度**：调度只在当前角色所绑定别名自己的 `candidates` 中选择。`execute` 角色主代理使用其 primary 别名候选（`executor` 档），`relay-worker` 按父模式绑定的 executor/helper 目标别名取对应候选链（分别用 `executor`/`helper` 档），`lead` / `review` 主代理与 `relay-critic` 不调度；绝不跨别名或跨角色读取候选。只有已注册 provider 且档位不低于 `roleTiers[role]`、带有限非负 `price` 的候选参与；有效价 = `price × (peakAware && 峰时 ? multiplier : 1)`，最低有效价胜出，同价保留候选声明顺序。新 agent 首次创建可选最低有效价候选；后续仅在当前选择仍等于调度器 `lastManaged` 记录时才随峰谷或策略变化在所属别名内重选；手工选择或配额守卫回退后不抢回。未定价候选、未配置或关闭调度、无符合条件候选时保持当前模型；旧简写因没有定价候选不参与成本调度。
+
+### Changed
+
+- 顶层 `costScheduler` 现在只保留 `enabled`、`timezone`、`peak`、`roleTiers` 策略（部分字段省略时默认 `enabled: true`、`Asia/Shanghai`、`roleTiers.executor=3`/`helper=1`；`peak` 可选，包含 ISO weekdays 1–7、左闭右开且不支持跨午夜的 HH:MM windows、`multiplier>0`、可选 `skipDates`）。成本调度页只编辑这些分时规则与角色最低档位；候选的档位、有效单价、峰时计价与排序改在模型别名编辑器。静态预览会聚合配置中各模式绑定的别名候选以展示各角色最低有效价，但实际新建代理与子代理只在自身绑定别名的候选内选择；提示明确有效成本单位不是真实货币或账单，不读取真实账单。
+- 版本升级到 `1.0.0-beta.5`，保留 `1.0.0-beta.1`、`1.0.0-beta.2`、`1.0.0-beta.3`、`1.0.0-beta.4` 的 CHANGELOG 历史、标签、Release 与资产；发行资产名与示例命令更新为 beta.5。`docs/RELEASE.md` 手工验收更新为候选编辑器与成本调度联合步骤，并继续要求先单独推送 `main`、等待 `check.yml` 成功，再单独推送 `v1.0.0-beta.5` 标签，不移动旧标签、Release 或资产；首次发布脚本 `tools/publish.ps1` 仍仅用于历史 beta.1。
+- `verify.mjs` 移除 beta.3/beta.4 的旧模式备选与全局 `costScheduler.candidates` 断言，改为校验 `models.<alias>.candidates`（1–3、唯一路由、元数据默认值/边界、旧字段拒绝）、别名内成本选择与配额回退契约，并保留配额/成本护栏、隐私/打包等原检查。`tools/package.mjs` 仍按动态清单确认运行时输入，无需新增或硬编码文件名。可选本机检查 `tools/check-desktop.cjs` 的成本路由静态探针同步改为每别名候选列表契约，并补充缺少 `price` 的候选不参与成本选择的验证。
+
+### Fixed
+
+- 成本调度选出的候选与当前选择相同时不再重复调用 `model.select`，仍会刷新该代理的 `lastManaged` 与 worker 调度槽位记忆；避免同值重复选择产生多余通知或状态抖动。
+
+### Security
+
+- 候选新增的 `tier` / `price` / `peakAware` 只是非敏感路由元数据；候选对象仍仅允许路由字段与这三个字段（旧简写仍仅允许 provider/model/reasoningEffort），凭据或疑似凭据继续被编译与导入拒绝。有效单价由用户自行填写，成本调度不读取真实账单、余额、API 密钥或模型价格，也不发起额外网络请求；`lastManaged` 与候选切换记忆仅保存在进程内。
+
 ## [1.0.0-beta.4] - 2026-12-17
 
 ### Added

@@ -1014,8 +1014,8 @@ try {
   await disposeCtx(ctxQ)
   pass('optional quota guard snapshot, strict guardSave RPC, managed-only switch, separate domain and restart behavior')
 
-  // 19. Per-role backups: main primary and worker/critic role chains via parent session.
-  const profileR = path.join(temp, 'profiles', 'role-backups')
+  // 19. Per-alias candidate chains: main primary and worker/critic role chains via parent session.
+  const profileR = path.join(temp, 'profiles', 'role-candidates')
   const ctxR = makeCtx({ profileDir: profileR, storage: makeStorage(storageRoot, {}) })
   const quotaTextR = JSON.stringify({
     'codex/role@example.invalid': {
@@ -1032,49 +1032,56 @@ try {
     },
   } })
   cleanup.push(() => disposeCtx(ctxR))
-  const backupConfigR = {
+  const leadFirstR = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }
+  const directLowR = { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' }
+  const directHighR = { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }
+  const candidateConfigR = {
     version: 1,
     models: {
-      leadGpt: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
-      workerGpt: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
-      criticGpt: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
-      executorAlt: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
-      helperMain: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
-      helperAlt: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+      leadGpt: { candidates: [leadFirstR, directHighR] },
+      workerGpt: { candidates: [leadFirstR, directLowR] },
+      criticGpt: { candidates: [leadFirstR, directHighR] },
+      helperMain: { candidates: [directLowR, directHighR] },
+      singleGpt: { candidates: [{ ...leadFirstR, tier: 3, price: 0.1, peakAware: false }] },
     },
     modes: {
       'gpt-pilot': {
-        name: '备选角色测试',
+        name: '候选角色测试',
         role: 'lead',
         primary: 'leadGpt',
-        primaryBackups: ['executorAlt'],
         executor: 'workerGpt',
-        executorBackups: ['executorAlt'],
         helper: 'helperMain',
-        helperBackups: ['helperAlt'],
         reviewer: 'criticGpt',
-        reviewerBackups: ['helperMain'],
+      },
+      'gpt-single': {
+        name: '单候选固定兜底测试',
+        role: 'lead',
+        primary: 'singleGpt',
+        executor: 'workerGpt',
+        helper: 'helperMain',
+        reviewer: 'criticGpt',
       },
     },
   }
   let snapR = await read(ctxR)
-  const saveR = await ok(ctxR, { action: 'save', saveOnly: false, config: backupConfigR, revision: snapR.revision })
+  const saveR = await ok(ctxR, { action: 'save', saveOnly: false, config: candidateConfigR, revision: snapR.revision })
   assert.ok(saveR.message.includes('已保存并应用'))
-  const rMain = makeAgent(ctxR, 'r-main', 'relay-gpt-pilot', backupConfigR.models.leadGpt)
-  assert.deepEqual(rMain.model.current(), backupConfigR.models.executorAlt,
-    'main lead switches from primary to its first explicit backup under pressure')
+  const rMain = makeAgent(ctxR, 'r-main', 'relay-gpt-pilot', leadFirstR)
+  assert.deepEqual(rMain.model.current(), directHighR,
+    'main lead switches from primary to its second candidate in the bound alias under pressure')
   const statusMainR = ctxR._state.commands.get('relay_status').handler({ agent: rMain }).text
-  assert.ok(statusMainR.includes('主模型备选顺序'))
-  assert.ok(statusMainR.includes('备选顺序'))
-  assert.equal(statusMainR.includes('executorAlt'), false, 'status output must not expose alias names')
-  const rWorker = makeAgent(ctxR, 'r-worker', 'relay-worker', backupConfigR.models.workerGpt, { parentSession: 'r-main' })
-  assert.deepEqual(rWorker.model.current(), backupConfigR.models.executorAlt,
-    'relay-worker child maps to parent relay_execute chain and uses executorBackups')
-  const rCritic = makeAgent(ctxR, 'r-critic', 'relay-critic', backupConfigR.models.criticGpt, { parentSession: 'r-main' })
-  assert.deepEqual(rCritic.model.current(), backupConfigR.models.helperMain,
-    'relay-critic child maps to parent relay_review chain and uses reviewerBackups')
-  const rHelper = makeAgent(ctxR, 'r-helper', 'relay-worker', backupConfigR.models.helperMain, { parentSession: 'r-main' })
-  assert.deepEqual(rHelper.model.current(), backupConfigR.models.helperMain, 'non-guarded direct helper primary is untouched by pressure')
+  assert.ok(statusMainR.includes('主模型候选顺序'))
+  assert.ok(statusMainR.includes('候选顺序'))
+  assert.equal(statusMainR.includes('leadGpt'), false, 'status output must not expose alias names')
+  assert.equal(statusMainR.includes('executorAlt'), false)
+  const rWorker = makeAgent(ctxR, 'r-worker', 'relay-worker', leadFirstR, { parentSession: 'r-main' })
+  assert.deepEqual(rWorker.model.current(), directLowR,
+    'relay-worker child maps to parent relay_execute target alias candidates')
+  const rCritic = makeAgent(ctxR, 'r-critic', 'relay-critic', leadFirstR, { parentSession: 'r-main' })
+  assert.deepEqual(rCritic.model.current(), directHighR,
+    'relay-critic child maps to parent relay_review target alias candidates')
+  const rHelper = makeAgent(ctxR, 'r-helper', 'relay-worker', directLowR, { parentSession: 'r-main' })
+  assert.deepEqual(rHelper.model.current(), directLowR, 'non-guarded direct helper primary is untouched by pressure')
   const requestErrorHandlersR = [...(ctxR._state.hooks.get('agent/request-error') ?? [])]
   const runRequestErrorR = (agent, provider, code) => {
     let index = 0
@@ -1088,18 +1095,21 @@ try {
   }
   let helperErrorResult = runRequestErrorR(rHelper, 'deepseek-account', 'QUOTA')
   assert.equal(helperErrorResult, undefined)
-  assert.deepEqual(rHelper.model.current(), backupConfigR.models.helperAlt,
-    'helper child with a QUOTA error continues its relay_quick backup chain, even for a direct provider')
-  const rOrphan = makeAgent(ctxR, 'r-orphan', 'relay-worker', backupConfigR.models.workerGpt, { parentSession: 'missing-parent' })
-  assert.deepEqual(rOrphan.model.current(), { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
-    'a child without a resolvable parent falls back only to the legacy fixed fallback, not parent backups')
+  assert.deepEqual(rHelper.model.current(), directHighR,
+    'helper child with a QUOTA error continues its relay_quick target alias candidate chain, even for a direct provider')
+  const rSingle = makeAgent(ctxR, 'r-single', 'relay-gpt-single', leadFirstR)
+  assert.deepEqual(rSingle.model.current(), directHighR,
+    'a candidates-form alias with only one candidate keeps the old fixed guarded fallback for a guarded primary')
+  const rOrphan = makeAgent(ctxR, 'r-orphan', 'relay-worker', leadFirstR, { parentSession: 'missing-parent' })
+  assert.deepEqual(rOrphan.model.current(), directHighR,
+    'a child without a resolvable parent falls back only to the legacy fixed fallback, not parent candidate chains')
   const rUnknownSlot = makeAgent(ctxR, 'r-unknown-slot', 'relay-worker', { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'medium' }, { parentSession: 'r-main' })
   const unknownErrorResult = runRequestErrorR(rUnknownSlot, 'deepseek-account', 'QUOTA')
   assert.equal(unknownErrorResult, 'retry')
   assert.deepEqual(rUnknownSlot.model.current(), { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'medium' },
     'an unmatched child selection never switches conservatively')
   await disposeCtx(ctxR)
-  pass('per-role backup chains: main primary, relay_execute/relay_quick/relay_review via parent session, and conservative fallbacks')
+  pass('per-alias candidate chains: main primary, relay_execute/relay_quick/relay_review via parent session, and conservative fallbacks')
 
   process.stdout.write('PASS  host backend suite: ' + passed + ' sections completed\n')
 } finally {
