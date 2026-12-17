@@ -189,6 +189,19 @@ function fire(ctx, event, ...args) {
   for (const handler of [...(ctx._state.hooks.get(event) ?? [])]) handler(...args)
 }
 
+// Existing host sections exercise relay configuration, not the optional Magpie
+// quota guard. Inject a missing quota reader so they stay hermetic and never
+// depend on the developer's real Magpie file. Dedicated guard integration
+// assertions live in the final section and use explicit temporary quotas.
+const noQuotaText = () => {
+  const error = new Error('injected missing quota file')
+  error.code = 'ENOENT'
+  throw error
+}
+function applyForTest(ctx, quotaGuard = { readText: noQuotaText }) {
+  return apply(ctx, { quotaGuard })
+}
+
 function makeAgent(ctx, id, preset, initialSelection) {
   let selection = initialSelection ? { ...initialSelection } : undefined
   const events = []
@@ -280,7 +293,7 @@ try {
   const hooksA = {}
   const storageA = makeStorage(storageRoot, hooksA)
   let ctxA = makeCtx({ profileDir: profileA, storage: storageA })
-  await apply(ctxA)
+  await applyForTest(ctxA)
   let stA = ctxA._state
   assert.equal(stA.route.path, '/api/dsh-model-relay-v1')
   assert.equal(stA.route.requestBody, 'buffered')
@@ -363,7 +376,7 @@ try {
   const hooksA2 = {}
   const storageA2 = makeStorage(storageRoot, hooksA2)
   ctxA = makeCtx({ profileDir: profileA, storage: storageA2 })
-  await apply(ctxA)
+  await applyForTest(ctxA)
   stA = ctxA._state
   snap = await read(ctxA)
   assert.ok(sameConfig(snap.config, candidate)); assert.equal(snap.approved, false)
@@ -406,7 +419,7 @@ try {
   assert.equal(stA.hooks.size, 0); assert.equal(stA.tools.size, 0); assert.equal(stA.route, null)
   assert.equal(stA.routeReleases, 1, 'cleanup must await the async RPC route disposer')
   ctxA = makeCtx({ profileDir: profileA, storage: makeStorage(storageRoot, {}) })
-  await apply(ctxA)
+  await applyForTest(ctxA)
   stA = ctxA._state
   snap = await read(ctxA)
   assert.equal(snap.approved, true); assert.equal(snap.runtime.active, true); assert.equal(stA.presets.size, 5)
@@ -520,7 +533,7 @@ try {
   // 10. Foreign relay preset and external host are detected, never replaced.
   const profileC = path.join(temp, 'profiles', 'foreign-preset')
   const ctxC = makeCtx({ profileDir: profileC, storage: makeStorage(storageRoot, {}) })
-  await apply(ctxC)
+  await applyForTest(ctxC)
   cleanup.push(() => disposeCtx(ctxC))
   ctxC._state.presets.set('relay-other', { id: 'relay-other', name: 'Other', plugins: [] })
   let snapC = await read(ctxC)
@@ -542,7 +555,7 @@ try {
 
   const profileI = path.join(temp, 'profiles', 'external-host')
   const ctxI = makeCtx({ profileDir: profileI, storage: makeStorage(storageRoot, {}), editorEntries: [{ options: { name: '@local/dsh-model-relay' } }] })
-  await apply(ctxI)
+  await applyForTest(ctxI)
   cleanup.push(() => disposeCtx(ctxI))
   let snapI = await read(ctxI)
   assert.equal(snapI.runtime.foreign, true)
@@ -554,7 +567,7 @@ try {
   const profileD = path.join(temp, 'profiles', 'foreign-command')
   const storageD = makeStorage(storageRoot, {})
   let ctxD = makeCtx({ profileDir: profileD, storage: storageD })
-  await apply(ctxD)
+  await applyForTest(ctxD)
   let snapD = await read(ctxD)
   await ok(ctxD, { action: 'save', saveOnly: false, config: draftOf(), revision: snapD.revision })
   assert.equal(ctxD._state.presets.size, 5)
@@ -562,7 +575,7 @@ try {
   ctxD = makeCtx({ profileDir: profileD, storage: makeStorage(storageRoot, {}) })
   const foreignHandler = () => ({ kind: 'success', text: 'foreign relay_status' })
   ctxD._state.commands.set('relay_status', { name: 'relay_status', description: 'foreign', handler: foreignHandler })
-  await apply(ctxD)
+  await applyForTest(ctxD)
   cleanup.push(() => disposeCtx(ctxD))
   assert.equal(ctxD._state.commands.get('relay_status').handler, foreignHandler, 'foreign command must not be replaced')
   assert.equal(ctxD._state.presets.size, 0, 'preset load is rolled back when the command conflicts')
@@ -580,7 +593,7 @@ try {
   const profileE = path.join(temp, 'profiles', 'persist-failure')
   const hooksE = { failSetAt: 4 }
   const ctxE = makeCtx({ profileDir: profileE, storage: makeStorage(storageRoot, hooksE) })
-  await apply(ctxE)
+  await applyForTest(ctxE)
   cleanup.push(() => disposeCtx(ctxE))
   let snapE = await read(ctxE)
   const configE1 = draftOf(); configE1.modes.quality.name = 'E1 已应用'
@@ -605,7 +618,7 @@ try {
   const profileF = path.join(temp, 'profiles', 'persist-failure-no-applied')
   const hooksF = { failSetAt: 2 }
   const ctxF = makeCtx({ profileDir: profileF, storage: makeStorage(storageRoot, hooksF) })
-  await apply(ctxF)
+  await applyForTest(ctxF)
   cleanup.push(() => disposeCtx(ctxF))
   let snapF = await read(ctxF)
   const configF = draftOf(); configF.modes.quality.name = 'F 首次应用'
@@ -614,7 +627,14 @@ try {
   assert.equal(hooksF.writes, 2)
   assert.equal(ctxF._state.presets.size, 0, 'no previously applied config: runtime is retracted')
   assert.equal(ctxF._state.commands.size, 0); assert.equal(ctxF._state.guards.size, 0)
-  assert.equal(ctxF._state.hooks.size, 0)
+  // runtime/guard.js listeners are retracted. The independent optional quota
+  // guard keeps its inert listeners (no managed preset => never switches) until
+  // the plugin itself is disposed.
+  assert.equal(ctxF._state.hooks.has('agent-preset/selected'), false)
+  assert.equal(ctxF._state.hooks.has('agent/disposed'), false)
+  for (const event of ['agent/created', 'agent/status', 'agent/pre-step', 'agent/request-error']) {
+    assert.ok(ctxF._state.hooks.has(event), 'quota guard listener present: ' + event)
+  }
   assert.equal(ctxF._state.tools.has(CONFIG_TOOL), true)
   snapF = await read(ctxF)
   assert.equal(snapF.approved, false); assert.equal(snapF.runtime.active, false); assert.equal(snapF.canSave, false)
@@ -624,7 +644,7 @@ try {
   const profileG = path.join(temp, 'profiles', 'restart-g')
   const storageG = makeStorage(storageRoot, {})
   let ctxG = makeCtx({ profileDir: profileG, storage: storageG })
-  await apply(ctxG)
+  await applyForTest(ctxG)
   let snapG = await read(ctxG)
   const configGA = draftOf(); configGA.modes.quality.name = 'G 已应用 A'
   await ok(ctxG, { action: 'save', saveOnly: false, config: configGA, revision: snapG.revision })
@@ -640,7 +660,7 @@ try {
   assert.equal(ctxG._state.route, null); assert.equal(ctxG._state.tools.size, 0); assert.equal(ctxG._state.presets.size, 0)
   assert.equal(ctxG._state.commands.size, 0); assert.equal(ctxG._state.guards.size, 0); assert.equal(ctxG._state.hooks.size, 0)
   ctxG = makeCtx({ profileDir: profileG, storage: makeStorage(storageRoot, {}) })
-  await apply(ctxG)
+  await applyForTest(ctxG)
   cleanup.push(() => disposeCtx(ctxG))
   snapG = await read(ctxG)
   assert.ok(sameConfig(snapG.config, configGB)); assert.equal(snapG.approved, false)
@@ -654,7 +674,7 @@ try {
 
   const profileH = path.join(temp, 'profiles', 'restart-h')
   const ctxH = makeCtx({ profileDir: profileH, storage: makeStorage(storageRoot, {}) })
-  await apply(ctxH)
+  await applyForTest(ctxH)
   cleanup.push(() => disposeCtx(ctxH))
   const snapH = await read(ctxH)
   assert.ok(sameConfig(snapH.config, defaults())); assert.equal(snapH.approved, false)
@@ -667,7 +687,7 @@ try {
   // 14. Read-only dsh_relay_config tool: exact parameters, no mutation, no secrets.
   const profileJ = path.join(temp, 'profiles', 'tool')
   const ctxJ = makeCtx({ profileDir: profileJ, storage: makeStorage(storageRoot, {}) })
-  await apply(ctxJ)
+  await applyForTest(ctxJ)
   cleanup.push(() => disposeCtx(ctxJ))
   let snapJ = await read(ctxJ)
   const configJ = draftOf()
@@ -757,7 +777,7 @@ try {
   // 16. Missing/broken storage degrades to read-only and never applies defaults.
   const profileK = path.join(temp, 'profiles', 'no-storage')
   const ctxK = makeCtx({ profileDir: profileK, storageDomain: false })
-  await apply(ctxK)
+  await applyForTest(ctxK)
   cleanup.push(() => disposeCtx(ctxK))
   let snapK = await read(ctxK)
   assert.equal(snapK.storage, 'profile'); assert.equal(snapK.canSave, false)
@@ -771,7 +791,7 @@ try {
 
   const profileL = path.join(temp, 'profiles', 'bad-storage')
   const ctxL = makeCtx({ profileDir: profileL, storage: makeStorage(storageRoot, { failOpen: 'version-mismatch' }) })
-  await apply(ctxL)
+  await applyForTest(ctxL)
   cleanup.push(() => disposeCtx(ctxL))
   const snapL = await read(ctxL)
   assert.equal(snapL.canSave, false); assert.equal(snapL.runtime.active, false)
@@ -788,7 +808,7 @@ try {
   }
   const profileM = path.join(temp, 'profiles', 'pristine-first-import-save')
   let ctxM = makeCtx({ profileDir: profileM, storage: makeStorage(storageRoot, {}) })
-  await apply(ctxM)
+  await applyForTest(ctxM)
   cleanup.push(() => disposeCtx(ctxM))
   let snapM = await read(ctxM)
   assert.deepEqual(await ok(ctxM, { action: 'check', config: singleMode, revision: snapM.revision }), { warnings: [] }, 'pristine check accepts single-mode import without default modes')
@@ -798,7 +818,7 @@ try {
   assert.ok(sameConfig(snapM.config, singleMode)); assert.equal(snapM.approved, false); assert.equal(snapM.runtime.active, false)
   await disposeCtx(ctxM)
   ctxM = makeCtx({ profileDir: profileM, storage: makeStorage(storageRoot, {}) })
-  await apply(ctxM)
+  await applyForTest(ctxM)
   snapM = await read(ctxM)
   assert.ok(sameConfig(snapM.config, singleMode)); assert.equal(snapM.approved, false)
   assert.equal(ctxM._state.presets.size, 0, 'saved single-mode draft is not auto-applied on restart')
@@ -825,7 +845,7 @@ try {
 
   const profileN = path.join(temp, 'profiles', 'pristine-builtin-role')
   const ctxN = makeCtx({ profileDir: profileN, storage: makeStorage(storageRoot, {}) })
-  await apply(ctxN)
+  await applyForTest(ctxN)
   cleanup.push(() => disposeCtx(ctxN))
   const snapN = await read(ctxN)
   const badBuiltinRole = {
@@ -843,7 +863,7 @@ try {
 
   const profileO = path.join(temp, 'profiles', 'pristine-direct-apply')
   const ctxO = makeCtx({ profileDir: profileO, storage: makeStorage(storageRoot, {}) })
-  await apply(ctxO)
+  await applyForTest(ctxO)
   cleanup.push(() => disposeCtx(ctxO))
   const snapO = await read(ctxO)
   resM = await ok(ctxO, { action: 'save', saveOnly: false, config: singleMode, revision: snapO.revision })
@@ -853,6 +873,147 @@ try {
   assert.ok(sameConfig(afterO.config, singleMode)); assert.equal(ctxO._state.presets.size, 3)
   await disposeCtx(ctxO)
   pass('pristine first import allows a single-mode v1 config; saved/applied modes and built-in roles stay protected')
+
+  // 18. Optional Magpie Codex quota guard: independent snapshot/settings, strict
+  // guardSave RPC, managed-only switching and restart persistence.
+  const profileQ = path.join(temp, 'profiles', 'quota-guard')
+  const hooksQ = {}
+  const storageQ = makeStorage(storageRoot, hooksQ)
+  const quotaHolder = {
+    text: JSON.stringify({
+      'codex/account@example.invalid': {
+        quota: { provider: 'codex', windows: [{ name: '5 hours', used: 85 }, { name: '7 days', used: 20 }] },
+      },
+    }),
+  }
+  const quotaTimersQ = { scheduled: [], cleared: [] }
+  const growQuotaGuardOptions = {
+    readText: () => quotaHolder.text,
+    now: () => 1790000000000,
+    timers: {
+      setInterval(fn, ms) {
+        const handle = { fn, ms, unref() { handle.unrefed = true } }
+        quotaTimersQ.scheduled.push(handle)
+        return handle
+      },
+      clearInterval(handle) { quotaTimersQ.cleared.push(handle) },
+    },
+  }
+  let ctxQ = makeCtx({ profileDir: profileQ, storage: storageQ })
+  await apply(ctxQ, { quotaGuard: growQuotaGuardOptions })
+  cleanup.push(() => disposeCtx(ctxQ))
+  let stQ = ctxQ._state
+  let snapQ = await read(ctxQ)
+  const g0 = snapQ.quotaGuard
+  assert.ok(g0, 'read must include quotaGuard')
+  assert.equal(g0.status, 'ok'); assert.equal(g0.canSave, true)
+  assert.deepEqual(g0.settings, { enabled: true, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json' })
+  assert.deepEqual(g0.guardedProviders, ['magpie-responses', 'magpie'])
+  assert.deepEqual(g0.fallback, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+  assert.deepEqual(g0.pressure, { over: false, accounts: 1, best5hRemaining: 15, best7dRemaining: 80, reason: 'ok' })
+  assert.equal(g0.lastSwitch, null)
+  assert.equal(storageQ.state.openNames.includes(profileDomainName(ctxQ) + '_guard'), true, 'guard settings use a separate profile domain')
+  assert.equal(JSON.stringify(snapQ).includes('example.invalid'), false, 'RPC read never exposes account identifiers')
+  assert.equal(quotaTimersQ.scheduled.length, 1); assert.equal(quotaTimersQ.scheduled[0].unrefed, true)
+  const toolQ = stQ.tools.get(CONFIG_TOOL)
+  const toolReadQ = await toolQ.execute({ action: 'read' }, { signal: new AbortController().signal })
+  assert.equal('quotaGuard' in toolReadQ, false, 'model-facing read-only tool does not expose guard settings or quotas')
+  assert.equal(JSON.stringify(toolReadQ).includes('quotaGuard'), false)
+
+  const configQ = draftOf(); configQ.modes.quality.name = 'Q 配额守卫'
+  let resQ = await ok(ctxQ, { action: 'save', saveOnly: false, config: configQ, revision: snapQ.revision })
+  assert.ok(resQ.message.includes('已保存并应用'))
+  snapQ = await read(ctxQ)
+  const appliedRevisionQ = snapQ.revision
+  const qLead = makeAgent(ctxQ, 'q-lead', 'relay-quality')
+  assert.deepEqual(qLead.model.current(), configQ.models.analyst, 'default 5% reserve does not trigger at 15% remaining')
+  const qStandard = makeAgent(ctxQ, 'q-standard', 'standard', configQ.models.analyst)
+  fire(ctxQ, 'agent/status', { agent: qStandard, status: 'running' })
+  assert.deepEqual(qStandard.model.current(), configQ.models.analyst, 'standard presets are never touched even when over threshold')
+
+  const guardBefore = snapQ.quotaGuard
+  resQ = await ok(ctxQ, { action: 'guardSave', settings: { ...guardBefore.settings, reserve5hPercent: 15, reserve7dPercent: 15 }, revision: guardBefore.revision })
+  assert.deepEqual(Object.keys(resQ).sort(), ['message', 'quotaGuard', 'warn'])
+  assert.equal(resQ.message, '配额守卫设置已保存。'); assert.equal(resQ.warn, false)
+  assert.equal(resQ.quotaGuard.settings.reserve5hPercent, 15)
+  assert.equal(resQ.quotaGuard.pressure.over, true); assert.equal(resQ.quotaGuard.pressure.reason, '5h-reserve')
+  assert.equal(resQ.quotaGuard.lastSwitch.forced, false); assert.equal(resQ.quotaGuard.lastSwitch.reason, '5h-reserve')
+  assert.equal(resQ.quotaGuard.lastSwitch.from.provider, 'magpie-responses')
+  assert.deepEqual(resQ.quotaGuard.lastSwitch.to, resQ.quotaGuard.fallback)
+  assert.equal(resQ.quotaGuard.lastSwitch.at, new Date(1790000000000).toISOString())
+  assert.deepEqual(qLead.model.current(), resQ.quotaGuard.fallback, 'saved threshold takes effect immediately on live managed session')
+  let afterGuardSave = await read(ctxQ)
+  assert.equal(afterGuardSave.revision, appliedRevisionQ, 'guardSave does not change the relay config revision')
+  assert.equal(afterGuardSave.approved, true); assert.ok(sameConfig(afterGuardSave.config, configQ))
+  assert.equal(afterGuardSave.quotaGuard.revision, resQ.quotaGuard.revision)
+
+  const guardRevisionQ = resQ.quotaGuard.revision
+  const writesBeforeInvalid = hooksQ.writes
+  for (const badPayload of [
+    { action: 'guardSave', settings: { ...resQ.quotaGuard.settings, reserve5hPercent: 101 }, revision: guardRevisionQ },
+    { action: 'guardSave', settings: { ...resQ.quotaGuard.settings, reserve5hPercent: 5.5 }, revision: guardRevisionQ },
+    { action: 'guardSave', settings: { ...resQ.quotaGuard.settings, enabled: 'yes' }, revision: guardRevisionQ },
+    { action: 'guardSave', settings: { ...resQ.quotaGuard.settings, quotasPath: '//server/share/quotas.json' }, revision: guardRevisionQ },
+    { action: 'guardSave', settings: { ...resQ.quotaGuard.settings, quotasPath: '' }, revision: guardRevisionQ },
+    { action: 'guardSave', settings: { ...resQ.quotaGuard.settings, extra: true }, revision: guardRevisionQ },
+    { action: 'guardSave', settings: { ...resQ.quotaGuard.settings }, revision: guardRevisionQ + '-stale' },
+    { action: 'guardSave', settings: { ...resQ.quotaGuard.settings }, revision: guardRevisionQ, extra: 'x' },
+    { action: 'guardSave', settings: null, revision: guardRevisionQ },
+    { action: 'guardSave', revision: guardRevisionQ },
+  ]) {
+    const badGuard = await fail(ctxQ, badPayload)
+    assert.equal(badGuard.code, 'relay'); assert.ok(badGuard.message.length > 0)
+  }
+  assert.equal(hooksQ.writes, writesBeforeInvalid, 'invalid or stale guardSave writes nothing')
+  afterGuardSave = await read(ctxQ)
+  assert.equal(afterGuardSave.quotaGuard.settings.reserve5hPercent, 15)
+  assert.equal(afterGuardSave.quotaGuard.revision, guardRevisionQ)
+  assert.equal(afterGuardSave.revision, appliedRevisionQ)
+
+  resQ = await ok(ctxQ, { action: 'guardSave', settings: { ...resQ.quotaGuard.settings, enabled: false }, revision: guardRevisionQ })
+  assert.equal(resQ.quotaGuard.status, 'disabled'); assert.equal(resQ.quotaGuard.pressure, null)
+  assert.equal(resQ.quotaGuard.canSave, true)
+  assert.deepEqual(qLead.model.current(), resQ.quotaGuard.fallback, 'disabling never restores an existing fallback')
+  const qLeadDisabled = makeAgent(ctxQ, 'q-lead-disabled', 'relay-quality')
+  fire(ctxQ, 'agent/status', { agent: qLeadDisabled, status: 'running' })
+  assert.deepEqual(qLeadDisabled.model.current(), configQ.models.analyst, 'disabled guard does not switch new managed sessions')
+  const disabledGuardRevision = resQ.quotaGuard.revision
+  await disposeCtx(ctxQ)
+  assert.equal(stQ.hooks.size, 0, 'plugin dispose removes quota guard listeners')
+  assert.equal(stQ.route, null); assert.equal(quotaTimersQ.cleared.length, 1)
+  assert.equal(storageQ.state.opened.size, 0)
+
+  ctxQ = makeCtx({ profileDir: profileQ, storage: makeStorage(storageRoot, {}) })
+  await apply(ctxQ, { quotaGuard: growQuotaGuardOptions })
+  stQ = ctxQ._state
+  snapQ = await read(ctxQ)
+  assert.equal(snapQ.approved, true); assert.equal(snapQ.runtime.active, true); assert.equal(stQ.presets.size, 5)
+  assert.equal(snapQ.quotaGuard.status, 'disabled'); assert.equal(snapQ.quotaGuard.settings.enabled, false)
+  assert.equal(snapQ.quotaGuard.revision, disabledGuardRevision, 'guard settings survive restart')
+  assert.equal(snapQ.quotaGuard.pressure, null)
+  const qRestartLead = makeAgent(ctxQ, 'q-restart-lead', 'relay-quality')
+  fire(ctxQ, 'agent/status', { agent: qRestartLead, status: 'running' })
+  assert.deepEqual(qRestartLead.model.current(), configQ.models.analyst, 'persisted disabled guard does not switch after restart')
+  resQ = await ok(ctxQ, { action: 'guardSave', settings: { ...snapQ.quotaGuard.settings, enabled: true }, revision: snapQ.quotaGuard.revision })
+  assert.equal(resQ.quotaGuard.status, 'ok'); assert.equal(resQ.quotaGuard.pressure.over, true)
+  assert.deepEqual(qRestartLead.model.current(), resQ.quotaGuard.fallback, 're-enabled persisted guard switches managed sessions immediately')
+  assert.equal((await read(ctxQ)).revision, snapQ.revision, 'restart guardSave also leaves relay config revision untouched')
+  const qLate = makeAgent(ctxQ, 'q-late-managed', 'relay-quality')
+  assert.deepEqual(qLate.model.current(), resQ.quotaGuard.fallback, 'new managed session is guarded after restart and re-enable')
+  await disposeCtx(ctxQ)
+
+  // Restart again with the guard persisted as enabled and the quota snapshot
+  // over threshold: re-applied managed routes must be guarded from startup.
+  ctxQ = makeCtx({ profileDir: profileQ, storage: makeStorage(storageRoot, {}) })
+  await apply(ctxQ, { quotaGuard: growQuotaGuardOptions })
+  stQ = ctxQ._state
+  snapQ = await read(ctxQ)
+  assert.equal(snapQ.approved, true); assert.equal(snapQ.runtime.active, true)
+  assert.equal(snapQ.quotaGuard.settings.enabled, true); assert.equal(snapQ.quotaGuard.pressure.over, true)
+  const qRestartEnabled = makeAgent(ctxQ, 'q-restart-enabled', 'relay-quality')
+  assert.deepEqual(qRestartEnabled.model.current(), snapQ.quotaGuard.fallback, 'enabled persisted guard works after a normal restart')
+  await disposeCtx(ctxQ)
+  pass('optional quota guard snapshot, strict guardSave RPC, managed-only switch, separate domain and restart behavior')
 
   process.stdout.write('PASS  host backend suite: ' + passed + ' sections completed\n')
 } finally {

@@ -1,12 +1,24 @@
 # 模型协作中心 · dsh-model-relay
 
-`v1.0.0-beta.1` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
+`v1.0.0-beta.2` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
 
 模型协作中心是 DeepSeek Harness（DSH）的本地插件：把不同模型按角色组织成“接力”协作模式，在界面里管理模型别名、角色绑定与运行诊断，并核对当前会话实际使用的模型。它不提供模型，也不代理模型请求；模型接入、协议、凭据、沙箱与计费仍由 DSH 和你配置的提供商负责。
 
 **GitHub 仓库**：[3jsos/dsh-model-relay](https://github.com/3jsos/dsh-model-relay)。Releases、标签、各版本 `.tgz` 与 SHA-256 均以该仓库页面为准。当前版本不发布 npm，也没有已声明的插件市场条目。
 
 > **首次安装后没有可用的接力路由。** 初始只有草稿（内置示例），已应用配置为空。必须校验并点击**保存并应用**；随后请**新建会话**并选择“接力 · …”预设。安装、启用、导入、校验或“保存草稿”都不会激活路由，已有会话保留原绑定。
+
+## 与 Magpie 如何协作
+
+Model Relay 是独立的 DSH 原生插件，**不提供模型、不代理模型请求，也不安装、启动或配置 Magpie**。DSH 按所选 provider/model 把请求发送到配置的端点或适配器；只有你自行把某个 DSH provider 配置为 Magpie 的本地网关（典型地址 `http://127.0.0.1:3425/v1`，实际以 Magpie 与 DSH 设置界面为准）时，才由 Magpie 负责上游模型与账号路由。Model Relay 只通过 DSH 的 provider ID 引用模型，只保存 provider ID、模型 ID 与 `reasoningEffort`，不保存密钥和 URL，也不硬编码网关。
+
+Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magpie reference](https://github.com/yetone/magpie/blob/main/docs/reference.md)。例如 DSH 中的 `magpie-responses` 可使用 `openai-responses` 协议，`magpie` 可使用 `openai-completions` 协议，模型 ID 形如 `codex/...`；实际协议、路由与模型以 DSH/Magpie 当前支持为准（见 [docs/PROVIDERS.md](docs/PROVIDERS.md) 的示例）。
+
+包含配额守卫的版本只读本机 `~/.config/magpie/quotas.json`（`~` 为用户主目录，路径可在“配额守卫”页修改）中的 **Magpie 本地配额快照**，不调用 Magpie HTTP API、不修改其账号或配额、不消耗 reset credits、不读取密钥。该读取属于对 Magpie 公开本地状态格式的互操作，**不是 Magpie 官方提供或背书的集成**。
+
+## 致谢
+
+衷心感谢 [Magpie](https://github.com/yetone/magpie) 及其作者与贡献者（主页：[usemagpie.ai](https://usemagpie.ai)）：Magpie 提供的本地多模型路由、账号池、配额快照等能力与启发，对 Model Relay 的协作接力与本地配额感知设计帮助很大。Magpie 以 MIT 许可发布。Model Relay 与 Magpie 是相互独立的项目，不隶属、不受其官方背书；本仓库不包含或分发 Magpie 的代码与安装包，也不代为运行其服务。若你使用 Magpie，请遵循其自身的许可、文档与条款。
 
 ## 旧版迁移（安装前先读）
 
@@ -30,7 +42,7 @@
 
 其他来源：
 
-- **GitHub Release 压缩包**：标签 `v1.0.0-beta.1` 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.1.tgz` 与 `dsh-model-relay-1.0.0-beta.1.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
+- **GitHub Release 压缩包**：标签 `v1.0.0-beta.2` 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.2.tgz` 与 `dsh-model-relay-1.0.0-beta.2.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
 - **本地源码目录**（开发者）：把仓库的**绝对目录路径**填入**添加插件**。DSH 以链接方式使用目录；修改 `panel.js`、`panel.css` 或 `register.mjs` 后要运行 `node build.mjs`，并按需重新启用或重启 DSH。
 - **不要从 npm 安装**：包标记为 `private`，本版本不发布到 npm，也没有插件市场条目。
 
@@ -54,6 +66,23 @@
 5. **应用并新建会话。** 可选：点**测试连接**并确认（会发一次真实请求，见下文费用）。最后点**保存并应用**并确认。看到“当前配置已应用”后，**新建会话**并选择“接力 · …”预设；已有会话不会自动切换。
 
 新会话第一次请求前，插件会尝试把主模型绑定为配置的 `primary`；若主提供商未注册或绑定失败，会阻止本轮首次请求，而不是静默改用无关默认模型。已有模型选择（手动选择、旧会话或配额守卫的选择）不会被覆盖；`/relay_status` 可查看原因。
+
+## 在窗口中配置配额守卫（5%默认规则）
+
+在模型协作中心窗口打开**配额守卫**页；若当前安装版本没有该页，以实际界面为准。守卫默认启用，读取**本地 Magpie 配额快照**（默认 `~/.config/magpie/quotas.json`，`~` 为用户主目录，可在页内修改路径），只查看 `codex/*` 条目中 `quota.windows` 的 5 小时 / 7 天窗口数据和可选 `held` 标记；它不向 Magpie 发起实时查询。
+
+1. 确认启用；按需设置 5 小时和 7 天窗口各自的保留阈值（0–100 的整数，默认都是 **5%**）和本地配额文件路径。
+2. 保存设置。设置按当前 DSH Profile 存储，与模型草稿、已应用配置和应用历史相互独立；**保存即生效，无需保存模型草稿或重启 DSH**。
+
+规则：
+
+- **适用对象**：只对本插件管理的接力预设生效；当前 provider 必须为 `magpie-responses` 或 `magpie`，且当前模型 ID 必须以 `codex/` 开头。回退目标固定为 `deepseek-account / deepseek-flash / reasoningEffort high`（须已在 DSH 注册并可用）。
+- **阈值**：5 小时和 7 天窗口分别取可用账号中的最大剩余，任一窗口不高于自己的阈值即触发。例如默认 5%/5% 时，按 5 小时 / 7 天顺序，剩余 15% / 81% 不切，5% / 81% 切（5≤5）。`held: true` 的账号被排除，不计入可用余额或最大剩余；若已识别到 `codex/*` 账号且全部明确为 `held: true`，可回退。
+- **不按阈值回退**：快照为空、没有 `codex/*` 账号或没有可识别数据，或快照缺失、无效、不可读时，不按阈值回退。当前请求属于适用范围并遇到明确的 `QUOTA` 或 `ACCOUNT_QUOTA` 错误时，即使快照缺失或无效，仍可强制回退；**守卫关闭或设置存储不可用时完全不切换**（包括错误回退）。
+- **回退后**：不会自动升回 GPT/Codex；需要手动切回或新建会话（配额仍低时可能再次回退）。**回退后的后续请求及其上下文会发往 DeepSeek**，不再发给原 GPT/Codex 上游；不希望跨提供商发送上下文时，请先关闭守卫。
+- **边界与旧守卫**：不调用 Magpie HTTP API、不修改 Magpie 的账号或配额、不消耗 reset credits、不读取密钥，也**不读取、不控制直接 API 或 Token Plan 的余额**。旧 `dsh-ai-collab` 的守卫是独立实现，更新后的旧守卫也已采用 5%/5%，早期版本可能仍是 15%，以实际安装版本为准；安装或启用本插件**不会同时停用**旧插件、旧守卫或旧预设。迁移时先备份、等现有任务结束，手动停用旧守卫/旧预设，再在模型协作中心校验并应用新预设。
+
+完整规则、额度核对与排查见 [docs/PROVIDERS.md](docs/PROVIDERS.md)。
 
 ## 三种角色与默认模式
 
@@ -104,8 +133,22 @@
 ## 费用与隐私
 
 - **费用**：所有模型调用都计入你所配置提供商的额度与账单，包括子代理使用的模型。“测试连接”会发送真实请求，可能消耗额度或产生最低计费；推理令牌和请求开销以提供商为准。
-- **会话内容**：实际任务会把 DSH 正常发送的提示、上下文、工具结果与必要文件内容发往所选提供商；接力模式可能调用多个模型。不要把密钥写进补充要求、`instruction` 或 JSON；疑似凭据会被拒绝，但这只是防护而非完整脱敏。
+- **会话内容**：实际任务会把 DSH 正常发送的提示、上下文、工具结果与必要文件内容发往所选提供商；接力模式可能调用多个模型。若配额守卫触发回退，后续请求及上下文会发往 DeepSeek（见上文）。不要把密钥写进补充要求、`instruction` 或 JSON；疑似凭据会被拒绝，但这只是防护而非完整脱敏。
+- **配额快照**：包含配额守卫的版本只读本机的 Magpie 配额快照（默认 `~/.config/magpie/quotas.json`，可在“配额守卫”页改路径）；它不联网查询 Magpie、不上传该文件。快照通常含账号标识与用量，请按敏感本地数据保护；见 [SECURITY.md](SECURITY.md)。
 - **本插件**：没有外部后端、遥测或上传服务；CLI 只读写本地 JSON，不联网。提供商、协议、密钥和账号授权由 DSH 原生设置/凭据管理；中心的账号授权、模型目录/能力查询由 DSH 服务处理，仅用于界面状态、校验和连接测试，不会发给插件自设服务器。第三方提供商如何处理数据适用其自身条款。
+
+## 只使用 API / Token Plan 直连
+
+这里的“直连”指不经过 Magpie，请求仍由 DSH 的模型适配器按所选 provider 发出。Model Relay 不提供模型；是否可用、支持哪些模型、怎样限流与计费，由所选提供商决定。
+
+1. **在 DSH 原生设置中接入。** 打开 **设置 → 模型**，或在模型协作中心的**模型与账号 → 提供商与账号**中使用内嵌原生设置，按 DSH 与厂商文档选择兼容协议，填写端点、模型目录与凭据。`dsh-llm-pi-ai` 可通过原生模型设置或自定义 provider routes 声明 `api`、`baseURL`、`apiKeyEnv`、`models` 等字段，支持其内置 pi-ai 目录提供商以及 OpenAI-compatible / 自定义网关。API key 只放在 DSH 凭据/原生设置中，不写进 `relay.json`、`instruction` 或提示。
+2. **在中心绑定别名。** 将 `analyst`、`worker`、`helper` 等绑定到已注册的 provider ID、精确模型 ID 和受支持的 `reasoningEffort`；强模型与经济模型可来自不同 provider。
+3. **校验、按需测试、应用并新建会话。** 点击**校验草稿**；**测试连接**需确认，会发送一次真实 `Reply OK.` 请求（最多 32 个输出 token，可能计费）。之后**保存并应用**，新建会话并选择接力预设。`dsh_relay_config` 只能读取草稿或做静态校验；`/relay_status` 可核对预期与实际模型。
+4. **怎样知道额度。** 以提供商的官方控制台、账单或额度页为准；若厂商提供官方 usage/billing API，按相应权限与文档查询。不要把推理用 API key 复用到未知或第三方端点；HTTP 429、`insufficient_quota` 等只说明触达某种限制，不能替代账户余额。部分 API 的限流响应头可能给出短期 remaining/reset，但字段与覆盖范围由厂商决定，DSH 与 Model Relay 不会解析所有厂商的账单响应头，也没有跨厂商余额查询接口。
+5. **Token Plan 分两种。** 若厂商提供兼容的 API key/endpoint/协议/模型目录，可按上述方式直接配置；若只支持官方客户端、OAuth 或专有协议，则不能直接作为 DSH provider：不要用非官方逆向或提取 Cookie，可改用厂商官方客户端、DSH 已支持的原生登录，或确认支持该计划的 Magpie 等桥接（**不保证覆盖所有计划**）；若 DSH 尚未提供对应原生支持，请等待后续集成。
+6. **省额度地协作。** 让强模型负责分析、审阅与验收，经济模型负责执行与测试，简单任务优先用 `fast` 模式，不要频繁点测试连接。每个别名、子代理、审阅或助手调用都可能计入相应模型的额度或账单。
+
+**当前 5% 配额守卫不覆盖未经 Magpie 的直接 API / Token Plan 额度**，也不会查询它们的余额；直连时请用厂商的预算、告警并保留手动切换。完整步骤、核对表与排查见 [docs/PROVIDERS.md](docs/PROVIDERS.md)。
 
 ## CLI 与可选 skill
 

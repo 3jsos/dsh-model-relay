@@ -23,17 +23,22 @@ const requiredFiles = [
   'CHANGELOG.md',
   'LICENSE',
   'README.md',
+  'SECURITY.md',
   'build.mjs',
   'cli.mjs',
   'client.js',
   'cordis.patch.yml',
+  'docs/PROVIDERS.md',
+  'docs/RELEASE.md',
   'examples/relay.json',
   'icon.svg',
   'index.js',
+  'lib/quota-guard.js',
   'locale/en.json',
   'locale/zh.json',
   'package.json',
   'skills/model-relay-config/SKILL.md',
+  'test/quota-guard.test.mjs',
   'tools/package.mjs',
   'verify.mjs',
 ]
@@ -44,6 +49,7 @@ for (const relative of requiredFiles) {
 const libFiles = fs.readdirSync(absolute('lib'), { withFileTypes: true })
   .filter((entry) => entry.isFile() && /\.(?:js|mjs)$/.test(entry.name))
 assert.ok(libFiles.length > 0, 'lib/ must contain JavaScript runtime modules')
+assert.ok(libFiles.some((entry) => entry.name === 'quota-guard.js'), 'lib/ must include the quota guard runtime')
 pass('required repository and runtime files are present')
 
 // Manifest contract. Keep npm publication disabled and runtime dependencies at zero.
@@ -74,7 +80,10 @@ const expectedFiles = [
   'icon.svg',
   'cordis.patch.yml',
   'README.md',
+  'SECURITY.md',
   'LICENSE',
+  'docs/PROVIDERS.md',
+  'docs/RELEASE.md',
   'examples/relay.json',
   'skills/model-relay-config/SKILL.md',
   'cli.mjs',
@@ -113,6 +122,15 @@ const example = readJson('examples/relay.json')
 assert.equal(example.version, 1)
 assert.ok(readText('cli.mjs').trim().length > 0)
 assert.ok(readText('CHANGELOG.md').includes(`## [${pkg.version}]`), 'CHANGELOG must document the package version')
+// Every Markdown guide linked from README must exist and ship in the package.
+const readmeDocs = [...new Set([...readText('README.md').matchAll(/\]\((?:\.\/)?([^)#\s]+\.md)(?:#[^)]*)?\)/g)].map((match) => match[1]))]
+  .filter((link) => !/^[a-z][a-z0-9+.-]*:/i.test(link))
+for (const relative of readmeDocs) {
+  assert.ok(!relative.startsWith('/') && !relative.split('/').includes('..'), `README link must stay inside the package: ${relative}`)
+  const stat = fs.statSync(absolute(relative), { throwIfNoEntry: false })
+  assert.ok(stat && stat.isFile() && stat.size > 0, `README-linked document must exist and be nonempty: ${relative}`)
+  assert.ok(pkg.files.includes(relative), `package.json files must include README-linked document ${relative}`)
+}
 pass('manifest, zero-dependency/no-install-hooks, bundle patch, example, and package inclusion contract')
 
 // Host display resources must be readable before activation.
@@ -127,6 +145,21 @@ assert.ok(iconSize > 0 && iconSize <= 256 * 1024, 'icon.svg must be nonempty and
 assert.match(icon, /<svg\b/i)
 assert.match(icon, /<\/svg>/i)
 pass('bilingual locale metadata, example JSON, and icon resource checks')
+
+// The quota guard runtime and its defaults are part of the shipped contract.
+const quotaGuard = await import(pathToFileURL(absolute('lib/quota-guard.js')).href)
+for (const name of ['createQuotaGuard', 'computeQuotaPressure', 'openGuardStore', 'defaultGuardSettings']) {
+  assert.equal(typeof quotaGuard[name], 'function', `lib/quota-guard.js must export ${name}()`)
+}
+assert.deepEqual(quotaGuard.defaultGuardSettings(), {
+  enabled: true,
+  reserve5hPercent: 5,
+  reserve7dPercent: 5,
+  quotasPath: '~/.config/magpie/quotas.json',
+})
+assert.deepEqual([...quotaGuard.GUARDED_PROVIDERS].sort(), ['magpie', 'magpie-responses'])
+assert.deepEqual({ ...quotaGuard.GUARD_FALLBACK }, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+pass('quota guard runtime loads in-process with 5% defaults, guarded providers, and fixed fallback')
 
 // Identity and connection contract shared by Host and Client.
 const client = readText('client.js')
@@ -263,6 +296,8 @@ const testFiles = fs.existsSync(testDirectory)
     .sort()
   : []
 assert.ok(testFiles.length > 0, 'test/ must contain at least one *.test.mjs module')
+assert.ok(testFiles.includes('quota-guard.test.mjs'), 'test/quota-guard.test.mjs must exist and be loaded by verify.mjs')
+assert.match(readText('test/quota-guard.test.mjs'), /from\s+['"]node:test['"]/, 'test/quota-guard.test.mjs must use node:test')
 for (const name of testFiles) {
   await import(pathToFileURL(path.join(testDirectory, name)).href)
   pass(`loaded test/${name} in-process`)

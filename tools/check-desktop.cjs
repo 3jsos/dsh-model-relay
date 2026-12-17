@@ -200,11 +200,12 @@ async function loadRuntime() {
 }
 
 async function checkStorage(options) {
-  const { repoStore, defaults, rt, record } = options;
+  const { repoStore, repoGuard, defaults, rt, record } = options;
   const tempPrefix = 'dsh-model-relay-check-';
   let tempRoot = null;
   let cordisRoot = null;
   const stores = [];
+  const guardStores = [];
   const failures = [];
   let assertions = 0;
   const expect = (condition, message) => { assertions += 1; if (!condition) failures.push(message); };
@@ -285,12 +286,57 @@ async function checkStorage(options) {
     }
     expect(persisted && isDeepStrictEqual(persisted.global.applied, cfg) && isDeepStrictEqual(persisted.global.draft, cfg), 'applied state was not persisted by the native backend');
 
+    // Dual-domain contract: the quota guard owns a separate profile-scoped
+    // domain. Open it while the relay store is open, save guard-only settings,
+    // and verify the relay domain state and file stay untouched.
+    const primaryBeforeGuard = first.view();
+    const primaryRawBeforeGuard = fs.readFileSync(stateFile, 'utf8');
+    let guardSettings = null;
+    expect(repoGuard && typeof repoGuard.openGuardStore === 'function', 'lib/quota-guard.js does not export openGuardStore');
+    if (repoGuard && typeof repoGuard.openGuardStore === 'function') {
+      const guard = await repoGuard.openGuardStore(hostCtx);
+      guardStores.push(guard);
+      const guardDomain = domainName + repoGuard.GUARD_DOMAIN_SUFFIX;
+      const guardInitial = guard.view();
+      expect(guard.domainName === guardDomain, 'quota guard opened a different storage domain than the profile-isolated _guard domain');
+      expect(guard.canSave === true && guardInitial.canSave === true && !guardInitial.issue, 'native storage open did not yield a writable quota guard store: ' + String(guardInitial.issue));
+      expect(isDeepStrictEqual(guardInitial.settings, repoGuard.defaultGuardSettings()), 'initial quota guard settings differ from lib/quota-guard.js defaults');
+      const guardFile = path.join(resolvedTemp, guardDomain + '.json');
+      expect(!fs.existsSync(guardFile), 'guard storage state materialized before the first write');
+      guardSettings = { enabled: false, reserve5hPercent: 7, reserve7dPercent: 9, quotasPath: '~/.config/magpie/guard-test-quotas.json' };
+      const guardSaved = await guard.save(guardSettings, guardInitial.revision);
+      expect(guardSaved && guardSaved.canSave === true && isDeepStrictEqual(guardSaved.settings, guardSettings) && guardSaved.revision !== guardInitial.revision, 'guard save did not persist settings and change its revision');
+      expect(fs.existsSync(guardFile), 'native JSON backend did not write the separate guard domain file ' + guardDomain + '.json');
+      let guardRaw = '';
+      let guardPersisted = null;
+      if (fs.existsSync(guardFile)) {
+        guardRaw = fs.readFileSync(guardFile, 'utf8');
+        try { guardPersisted = JSON.parse(guardRaw); } catch { guardPersisted = null; }
+      }
+      expect(guardPersisted && guardPersisted.unit && guardPersisted.unit.name === guardDomain && guardPersisted.unit.version === 1, 'persisted guard unit identity/version mismatch');
+      expect(guardPersisted && guardPersisted.global && guardPersisted.global.format === 1 && isDeepStrictEqual(guardPersisted.global.settings, guardSettings), 'persisted guard global did not contain the saved settings');
+      expect(guardRaw.indexOf('check-desktop') === -1 && guardRaw.indexOf(resolvedTemp) === -1 && guardRaw.indexOf(resolvedTemp.replaceAll('\\', '/')) === -1, 'persisted guard state leaked isolated profile identity');
+      expect(isDeepStrictEqual(first.view(), primaryBeforeGuard), 'writing the guard domain changed the relay domain view');
+      expect(fs.readFileSync(stateFile, 'utf8') === primaryRawBeforeGuard, 'writing the guard domain changed the relay domain file');
+      await guard.close();
+      guardStores.pop();
+    }
+
     await first.close();
     stores.pop();
     const second = await repoStore.openProfileStore(hostCtx);
     stores.push(second);
     const reopened = second.view();
     expect(second.canSave === true && reopened.count === 1 && isDeepStrictEqual(reopened.config, cfg) && isDeepStrictEqual(reopened.applied, cfg) && reopened.approved === true, 'reopened store did not load the persisted draft/applied state');
+    if (guardSettings && repoGuard && typeof repoGuard.openGuardStore === 'function') {
+      const guardAgain = await repoGuard.openGuardStore(hostCtx);
+      guardStores.push(guardAgain);
+      const guardReopened = guardAgain.view();
+      expect(guardAgain.canSave === true && guardReopened.canSave === true && isDeepStrictEqual(guardReopened.settings, guardSettings), 'reopened guard store did not load the persisted settings');
+      expect(isDeepStrictEqual(second.view(), reopened), 'reopening the guard store changed the relay store view');
+      await guardAgain.close();
+      guardStores.pop();
+    }
     await second.close();
     stores.pop();
 
@@ -304,9 +350,24 @@ async function checkStorage(options) {
     expect(readonlyRejected, 'read-only store accepted a write');
     await readonly.close();
     stores.pop();
+    if (repoGuard && typeof repoGuard.openGuardStore === 'function') {
+      const readonlyGuard = await repoGuard.openGuardStore({ get() { return undefined; } });
+      guardStores.push(readonlyGuard);
+      const roGuardView = readonlyGuard.view();
+      expect(readonlyGuard.canSave === false && roGuardView.canSave === false && typeof roGuardView.issue === 'string' && roGuardView.issue.length > 0, 'missing storageDomain did not degrade the guard store to a read-only diagnostic store');
+      let readonlyGuardRejected = false;
+      try { await readonlyGuard.save(repoGuard.defaultGuardSettings(), roGuardView.revision); }
+      catch (error) { readonlyGuardRejected = error instanceof repoStore.Notice; }
+      expect(readonlyGuardRejected, 'read-only guard store accepted a write');
+      await readonlyGuard.close();
+      guardStores.pop();
+    }
   } catch (error) {
     failures.push(error && error.message || String(error));
   } finally {
+    for (const guardStore of guardStores.reverse()) {
+      try { await guardStore.close(); } catch { /* best-effort close before cleanup */ }
+    }
     for (const store of stores.reverse()) {
       try { await store.close(); } catch { /* best-effort close before cleanup */ }
     }
@@ -498,6 +559,16 @@ async function run(opts) {
     if (typeof storeMod.Notice !== 'function') missing.push('Notice');
     record('repo.store-import', missing.length === 0, missing.length ? 'lib/store.js missing exports: ' + missing.join(', ') : 'imported lib/store.js (openProfileStore/profileDomainName/buildConfig/Notice present)');
   } catch (error) { record('repo.store-import', false, error.message); }
+  let repoGuard = null;
+  try {
+    const guardMod = await import(pathToFileURL(path.join(REPO_ROOT, 'lib', 'quota-guard.js')).href);
+    repoGuard = guardMod;
+    const missing = [];
+    if (typeof guardMod.openGuardStore !== 'function') missing.push('openGuardStore');
+    if (typeof guardMod.defaultGuardSettings !== 'function') missing.push('defaultGuardSettings');
+    if (typeof guardMod.GUARD_DOMAIN_SUFFIX !== 'string') missing.push('GUARD_DOMAIN_SUFFIX');
+    record('repo.guard-import', missing.length === 0, missing.length ? 'lib/quota-guard.js missing exports: ' + missing.join(', ') : 'imported lib/quota-guard.js (openGuardStore/defaultGuardSettings/GUARD_DOMAIN_SUFFIX present)');
+  } catch (error) { record('repo.guard-import', false, error.message); }
 
   if (typeof compile === 'function' && defaults !== null) {
     try {
@@ -652,7 +723,7 @@ async function run(opts) {
 
   // ---- Native storage contract with lib/store.js ----
   if (repoStore && typeof repoStore.openProfileStore === 'function' && typeof repoStore.profileDomainName === 'function' && defaults !== null) {
-    await checkStorage({ repoStore, defaults, rt, record, warn });
+    await checkStorage({ repoStore, repoGuard, defaults, rt, record, warn });
   } else {
     record('storage.native-contract', false, 'lib/store.js exports or defaults are unavailable; storage contract not checked');
   }
@@ -669,11 +740,13 @@ async function run(opts) {
       'Repository manifest compatibility via native evaluatePluginCompatibility, repository cordis.patch.yml and compiled defaults via native parseEntryYaml + applyEntryPatches + validateOptions, with !!js expressions rejected.',
       'Host entry import through Loader.unwrapExports; optional Host Config schema validated with native resolveConfig; compiled presets validated with native agent-preset Config and registry entryListProblem; every nested plugin resolved and imported from the DSH install anchor with manifest/compatibility/native Config checks.',
       'lib/store.js persistence contract exercised with native Cordis + dsh-storage + dsh-storage-json + dsh-storage-domain in a throwaway in-process container over an isolated temporary root: global.get/set via openProfileStore, native JSON file contents, stale-revision conflict, markApplied persistence, close and reopen, missing-storageDomain read-only fallback, and temporary directory cleanup.',
+      'Dual-domain persistence contract: lib/quota-guard.js openGuardStore opens its separate profile-scoped _guard domain concurrently with the open relay store, writes and reloads guard-only settings after reopening, keeps the relay domain view and file unchanged, and degrades to a read-only guard store without storageDomain.',
     ],
     notVerified: [
       'No real DSH activation, profile/config/secret access, installation, login, server start, UI rendering, network call, model request, or session change. The Host plugin apply() is never invoked in a real DSH runtime.',
       'No live profile storage path or user profile identity is used; the storage stack is mounted only inside an isolated temporary Cordis container, not in the Desktop runtime and not against the real profile storage.',
       'Provider/model existence, credentials, runtime permissions, RPC authorization, client behavior, and actual preset activation remain outside this offline static/native-contract check.',
+      'Quota guard policy evaluation, listeners, polling, model switching, RPC and UI behavior are not exercised by this native check; only its independent native storage domain is verified.',
     ],
   };
   return report;

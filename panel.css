@@ -207,3 +207,29 @@ textarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }
   .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }
 }
 @media (pointer: coarse) { .dmr-input { font-size: 16px; } }
+
+/* Quota guard page — reuses the same DSH theme tokens and card system. */
+.dmr-guard-intro { gap: 12px; }
+.dmr-guard-check { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; color: var(--fg); font-size: 14px; }
+.dmr-guard-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.dmr-guard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.dmr-field-error { color: var(--danger); font-size: 12px; font-weight: 500; line-height: 1.5; }
+.dmr-input[aria-invalid='true'] { border-color: var(--warn); }
+.dmr-guard-path { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 12px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+.dmr-guard-route { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
+.dmr-guard-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.dmr-guard-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }
+.dmr-guard-metric strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }
+.dmr-guard-metric .dmr-sub { font-size: 12px; }
+.dmr-guard-section { gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+@container dmr (max-width: 700px) {
+  .dmr-guard-grid { grid-template-columns: 1fr; }
+  .dmr-guard-metrics { gap: 6px; }
+  .dmr-guard-metric { padding: 8px; }
+  .dmr-guard-metric strong { font-size: 18px; }
+}
+@container dmr (max-width: 470px) {
+  .dmr-guard-metrics { grid-template-columns: 1fr; }
+  .dmr-guard-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .dmr-guard-metric strong { font-size: 17px; }
+}

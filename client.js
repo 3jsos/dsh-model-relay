@@ -221,6 +221,192 @@ function relayRunState(data) {
   return { kind, approved, appliedActive, draftActive, foreign }
 }
 
+const GUARD_DEFAULTS = Object.freeze({
+  enabled: true,
+  reserve5hPercent: 5,
+  reserve7dPercent: 5,
+  quotasPath: '~/.config/magpie/quotas.json',
+  fallback: Object.freeze({ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }),
+})
+
+const GUARD_STATUSES = new Set(['ok', 'disabled', 'missing', 'invalid', 'unreadable', 'storage-unavailable'])
+const GUARD_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+const GUARD_SECRET_RE = /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\bBearer\s+[A-Za-z0-9._~+\/=-]{8,}/gi
+
+function guardText(value, max = 1000) {
+  return typeof value === 'string' ? value.slice(0, max) : ''
+}
+
+function guardCopy(value, max = 1000) {
+  return guardText(value, max).replace(GUARD_SECRET_RE, '…').replace(GUARD_EMAIL_RE, '…').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+}
+
+function guardPercent(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0 && value <= 100 ? value : fallback
+}
+
+function guardRemaining(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function guardRouteValue(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const provider = guardText(raw.provider, 128)
+  const model = guardText(raw.model, 256)
+  if (!provider && !model) return null
+  const route = { provider, model }
+  const effort = guardText(raw.reasoningEffort, 32)
+  if (effort) route.reasoningEffort = effort
+  return route
+}
+
+/** Project a backend quotaGuard snapshot onto display-safe fields only (never accounts or file text). */
+function guardSnapshotView(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rawSettings = raw.settings && typeof raw.settings === 'object' && !Array.isArray(raw.settings) ? raw.settings : {}
+  const settings = {
+    enabled: rawSettings.enabled !== false,
+    reserve5hPercent: guardPercent(rawSettings.reserve5hPercent, GUARD_DEFAULTS.reserve5hPercent),
+    reserve7dPercent: guardPercent(rawSettings.reserve7dPercent, GUARD_DEFAULTS.reserve7dPercent),
+    quotasPath: guardText(rawSettings.quotasPath, 4096) || GUARD_DEFAULTS.quotasPath,
+  }
+  const status = GUARD_STATUSES.has(raw.status) ? raw.status : 'unreadable'
+  const pressureRaw = raw.pressure && typeof raw.pressure === 'object' && !Array.isArray(raw.pressure) ? raw.pressure : null
+  const pressure = pressureRaw ? {
+    over: pressureRaw.over === true,
+    accounts: typeof pressureRaw.accounts === 'number' && Number.isFinite(pressureRaw.accounts) && pressureRaw.accounts >= 0 ? Math.floor(pressureRaw.accounts) : null,
+    best5hRemaining: guardRemaining(pressureRaw.best5hRemaining),
+    best7dRemaining: guardRemaining(pressureRaw.best7dRemaining),
+    reason: guardCopy(pressureRaw.reason, 500),
+  } : null
+  const lastRaw = raw.lastSwitch && typeof raw.lastSwitch === 'object' && !Array.isArray(raw.lastSwitch) ? raw.lastSwitch : null
+  const lastSwitch = lastRaw ? {
+    at: guardText(lastRaw.at, 80),
+    from: guardRouteValue(lastRaw.from),
+    to: guardRouteValue(lastRaw.to),
+    reason: guardCopy(lastRaw.reason, 500),
+    forced: lastRaw.forced === true,
+  } : null
+  const providerSet = new Set()
+  if (Array.isArray(raw.guardedProviders)) {
+    for (const item of raw.guardedProviders) {
+      if (providerSet.size >= 32) break
+      if (typeof item === 'string' && item.length > 0 && item.length <= 128) providerSet.add(item)
+    }
+  }
+  return {
+    settings,
+    revision: guardText(raw.revision, 256),
+    canSave: raw.canSave === true,
+    guardedProviders: [...providerSet],
+    fallback: guardRouteValue(raw.fallback) || { provider: GUARD_DEFAULTS.fallback.provider, model: GUARD_DEFAULTS.fallback.model, reasoningEffort: GUARD_DEFAULTS.fallback.reasoningEffort },
+    status,
+    issue: guardCopy(raw.issue, 1000),
+    pressure,
+    lastSwitch,
+  }
+}
+
+/** Convert saved guard settings into editable local form values (numeric inputs stay strings). */
+function guardFormFromSettings(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null
+  const text = (value, fallback) => typeof value === 'number' && Number.isFinite(value) ? String(value) : String(fallback)
+  return {
+    enabled: settings.enabled !== false,
+    reserve5hPercent: text(settings.reserve5hPercent, GUARD_DEFAULTS.reserve5hPercent),
+    reserve7dPercent: text(settings.reserve7dPercent, GUARD_DEFAULTS.reserve7dPercent),
+    quotasPath: typeof settings.quotasPath === 'string' ? settings.quotasPath : GUARD_DEFAULTS.quotasPath,
+  }
+}
+
+/** Validate the untrusted local guard form; never returns settings unless every field is valid. */
+function validateGuardForm(form) {
+  if (!form || typeof form !== 'object' || Array.isArray(form)) {
+    return { ok: false, settings: null, errors: { form: 'invalid' } }
+  }
+  const errors = {}
+  const percent = (raw, field) => {
+    const value = typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : typeof raw === 'string' ? raw.trim() : ''
+    if (!/^\d{1,3}$/.test(value)) { errors[field] = 'integer'; return null }
+    const parsed = Number(value)
+    if (parsed < 0 || parsed > 100) { errors[field] = 'range'; return null }
+    return parsed
+  }
+  const reserve5hPercent = percent(form.reserve5hPercent, 'reserve5hPercent')
+  const reserve7dPercent = percent(form.reserve7dPercent, 'reserve7dPercent')
+  const quotasPath = typeof form.quotasPath === 'string' ? form.quotasPath.trim() : ''
+  if (!quotasPath) errors.quotasPath = 'required'
+  else if (/[\u0000-\u001f\u007f]/.test(quotasPath)) errors.quotasPath = 'control'
+  else if (quotasPath.length > 4096) errors.quotasPath = 'limit'
+  else if (quotasPath.startsWith('\\\\') || quotasPath.startsWith('//') || /^\\(?:\?\?|\.|Device(?:\\|$)|GLOBAL\?\?(?:\\|$))/i.test(quotasPath)) errors.quotasPath = 'unsafe'
+  if (Object.keys(errors).length > 0) return { ok: false, settings: null, errors }
+  return {
+    ok: true,
+    settings: {
+      enabled: form.enabled !== false,
+      reserve5hPercent,
+      reserve7dPercent,
+      quotasPath,
+    },
+    errors: {},
+  }
+}
+
+/** Build the guardSave RPC payload from valid local input and the current guard revision. */
+function guardSavePayload(form, quotaGuard) {
+  const checked = validateGuardForm(form)
+  if (!checked.ok) return null
+  if (!quotaGuard || typeof quotaGuard !== 'object' || typeof quotaGuard.revision !== 'string') return null
+  return { action: 'guardSave', settings: checked.settings, revision: quotaGuard.revision }
+}
+
+/** Merge a fresh guard snapshot into read data without altering config, draft, or other fields. */
+function mergeGuardSnapshot(data, quotaGuard) {
+  const safe = guardSnapshotView(quotaGuard)
+  if (!data || typeof data !== 'object' || !safe) return data
+  return { ...data, quotaGuard: safe }
+}
+
+/** Derive the rule badge state from a guard snapshot; unavailable data never becomes a trigger. */
+function guardRuleView(snapshot) {
+  const guard = snapshot && typeof snapshot === 'object' ? snapshot : null
+  if (!guard) return { status: 'unavailable', rule: 'unavailable', tone: 'warn', canTrigger: false }
+  if (guard.status === 'ok') {
+    const pressure = guard.pressure && typeof guard.pressure === 'object' ? guard.pressure : null
+    if (!pressure) return { status: 'ok', rule: 'unknown', tone: '', canTrigger: false }
+    return {
+      status: 'ok',
+      rule: pressure.over === true ? 'trigger' : 'clear',
+      tone: pressure.over === true ? 'warn' : 'good',
+      canTrigger: true,
+    }
+  }
+  if (guard.status === 'disabled') return { status: 'disabled', rule: 'disabled', tone: '', canTrigger: false }
+  return { status: guard.status, rule: 'unavailable', tone: 'warn', canTrigger: false }
+}
+
+/**
+ * Reconcile a read/saved guard snapshot with local edits. Unsaved local edits keep
+ * the guard revision they started from, so a concurrent server-side update is shown
+ * as a conflict instead of being overwritten by a stale save.
+ */
+function reconcileGuardForm({ localForm = null, baseRevision = null, snapshot = null, discard = false } = {}) {
+  const safe = guardSnapshotView(snapshot)
+  const incomingForm = safe ? guardFormFromSettings(safe.settings) : null
+  const incomingRevision = safe ? safe.revision : null
+  if (!localForm || !incomingForm || discard) {
+    return { form: incomingForm, baseRevision: incomingRevision, dirty: false, conflict: false }
+  }
+  const dirty = stableStringify(localForm) !== stableStringify(incomingForm)
+  if (!dirty) return { form: incomingForm, baseRevision: incomingRevision, dirty: false, conflict: false }
+  return {
+    form: { ...localForm },
+    baseRevision,
+    dirty: true,
+    conflict: typeof baseRevision === 'string' && baseRevision !== incomingRevision,
+  }
+}
+
 /** Stable JSON for draft comparison and validation fingerprints. */
 function stableStringify(value) {
   if (value === undefined) return 'null'
@@ -245,7 +431,7 @@ function createRelayExport(draft, validation, signature, revision) {
   }
 }
     const endpoint = 'dsh-model-relay-v1'
-    const css = "/* Model relay center — all colors resolve through DSH theme tokens. */\n.dmr-center {\n  --fg: var(--dsw-alias-label-primary);\n  --muted: var(--dsw-alias-label-secondary);\n  --subtle: var(--dsw-alias-label-tertiary);\n  --base: var(--dsw-alias-bg-base);\n  --card: var(--dsw-alias-bg-layer-1);\n  --line: var(--dsw-alias-border-l1);\n  --edge: var(--dsw-alias-border-l2);\n  --edge-strong: var(--dsw-alias-border-l3);\n  --accent: var(--dsw-alias-brand-primary);\n  --primary: var(--dsw-alias-button-primary-fill);\n  --primary-hover: var(--dsw-alias-button-primary-hover);\n  --on-primary: var(--dsw-alias-label-primary-inverted);\n  --hover: var(--dsw-alias-button-ghost-active-fill);\n  --hover-strong: var(--dsw-alias-button-ghost-active-hover);\n  --good: var(--dsw-alias-state-success-primary);\n  --warn: var(--dsw-alias-state-warn-primary);\n  --danger: var(--dsw-alias-state-error-primary);\n  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--base));\n  --good-soft: color-mix(in srgb, var(--good) 10%, var(--base));\n  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--base));\n  --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--base));\n  container: dmr / inline-size;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  width: 100%;\n  color: var(--fg);\n  background: var(--base);\n  font: inherit;\n  font-size: 14px;\n  line-height: 1.55;\n  overflow-wrap: anywhere;\n}\n.dmr-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }\n.dmr-width { box-sizing: border-box; width: 100%; max-width: 1000px; margin: auto; padding-inline: clamp(20px, 4vw, 44px); }\n.dmr-center h1, .dmr-center h2 { margin: 0; color: var(--fg); font-weight: 600; line-height: 1.4; }\n.dmr-center h1 { font-size: 24px; letter-spacing: 0.01em; }\n.dmr-center h2 { font-size: 16px; }\n.dmr-center strong { font-weight: 600; }\n.dmr-center a { color: var(--accent); }\n.dmr-center p { margin: 0; }\n.dmr-center summary { cursor: pointer; font-weight: 500; }\n.dmr-center pre { box-sizing: border-box; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dmr-center progress { accent-color: var(--accent); }\n.dmr-hidden { display: none !important; }\n.dmr-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-top: max(28px, var(--dsh-frame-top-clearance, 0px)); padding-bottom: 16px; }\n.dmr-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }\n.dmr-brand-mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--dsw-radius-md); color: var(--accent); background: var(--accent-soft); }\n.dmr-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-brand-copy .dmr-sub { font-size: 13px; }\n.dmr-tabs { display: flex; gap: 26px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }\n.dmr-tabs button { appearance: none; flex: none; padding: 8px 0 11px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; white-space: nowrap; transition: color 0.12s, border-color 0.12s; }\n.dmr-tabs button[aria-current='page'] { border-color: var(--accent); color: var(--fg); font-weight: 600; }\n.dmr-tabs button:disabled { opacity: 0.5; cursor: default; }\n.dmr-content { display: block; box-sizing: border-box; min-width: 0; margin: 0; padding: 22px 0 36px; border: 0; }\n.dmr-stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }\n.dmr-stack > .dmr-heading:not(:first-child) { margin-top: 6px; }\n.dmr-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-row, .dmr-wrap, .dmr-btn { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dmr-wrap { flex-wrap: wrap; }\n.dmr-row > svg, .dmr-wrap > svg, .dmr-line > svg, .dmr-btn > svg { flex: none; }\n.dmr-row > svg { color: var(--muted); }\n.dmr-sub { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.55; }\n.dmr-description { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-description > .dmr-sub { font-size: 12px; }\n.dmr-card, .dmr-list { box-sizing: border-box; min-width: 0; padding: 20px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-lg); background: var(--card); }\n.dmr-list { padding: 0; overflow: hidden; }\n.dmr-list:empty { display: none; }\n.dmr-line { appearance: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 14px 18px; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-line + .dmr-line { border-top: 1px solid var(--line); }\n.dmr-line > .dmr-description { flex: 1 1 120px; }\n.dmr-line > strong, .dmr-line > .dmr-sub { flex: 1 1 auto; min-width: 0; }\n.dmr-line > svg { color: var(--muted); }\n.dmr-line > svg:last-child { color: var(--subtle); }\n.dmr-stat { appearance: none; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-stat > .dmr-sub { font-size: 12px; }\n.dmr-stat strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-stats .dmr-row { justify-content: space-between; }\n.dmr-btn { appearance: none; justify-content: center; flex-shrink: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }\n.dmr-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }\n.dmr-btn.quiet, .dmr-btn.link { border-color: transparent; background: transparent; }\n.dmr-btn.quiet { color: var(--muted); }\n.dmr-btn.link { padding: 4px 6px; color: var(--accent); }\n.dmr-btn.quiet, .dmr-btn.link { min-height: 30px; }\n.dmr-btn:disabled, .dmr-segments button:disabled, .dmr-input:disabled, .dmr-line:disabled, .dmr-stat:disabled { opacity: 0.5; cursor: default; }\n.dmr-center :is(.dmr-btn, .dmr-input, .dmr-line, .dmr-stat, .dmr-tabs button, .dmr-segments button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }\n.dmr-callout { box-sizing: border-box; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); color: var(--fg); font-size: 13px; }\n.dmr-callout.info { border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); background: var(--accent-soft); }\n.dmr-callout.good { border-color: color-mix(in srgb, var(--good) 24%, var(--line)); background: var(--good-soft); }\n.dmr-callout.warn { border-color: color-mix(in srgb, var(--warn) 28%, var(--line)); background: var(--warn-soft); }\n.dmr-callout.dmr-stack { gap: 10px; }\n.dmr-badge { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }\n.dmr-badge.good, .dmr-badge.warn, .dmr-badge.blue { color: var(--fg); background: var(--hover); }\n.dmr-badge.good { background: var(--good-soft); }\n.dmr-badge.warn { background: var(--warn-soft); }\n.dmr-badge.blue { background: var(--accent-soft); }\n.dmr-badge.good::before, .dmr-badge.warn::before, .dmr-badge.blue::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }\n.dmr-badge.good::before { background: var(--good); }\n.dmr-badge.warn::before { background: var(--warn); }\n.dmr-badge.blue::before { background: var(--accent); }\n.dmr-summary { display: flex; flex-direction: column; gap: 16px; background: linear-gradient(115deg, var(--accent-soft), var(--card) 72%); }\n.dmr-summary-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-summary-copy { flex: 1 1 280px; gap: 10px; }\n.dmr-summary-copy .dmr-heading { justify-content: flex-start; }\n.dmr-summary-copy strong { font-size: 16px; }\n.dmr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-stats .dmr-sub { font-size: 12px; }\n.dmr-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr); gap: 12px; }\n.dmr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }\n.dmr-field-label { font-weight: 500; }\n.dmr-input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.45; text-overflow: ellipsis; }\n.dmr-input::placeholder { color: var(--subtle); }\ntextarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }\n.dmr-segments { display: flex; gap: 4px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--hover); overflow-x: auto; }\n.dmr-segments button { appearance: none; flex: none; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; transition: background-color 0.12s, color 0.12s; }\n.dmr-segments button[aria-pressed='true'] { border-color: var(--line); background: var(--base); color: var(--fg); font-weight: 600; }\n.dmr-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 64px; padding: 20px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: radial-gradient(var(--line) 0.85px, transparent 0.95px) 0 0 / 15px 15px, var(--base); }\n.dmr-node { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-md); background: var(--card); }\n.dmr-node.primary { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }\n.dmr-node.primary > .dmr-row svg { color: var(--accent); }\n.dmr-node.optional { border-style: dashed; }\n.dmr-node > .dmr-row { flex-wrap: wrap; }\n.dmr-node > strong { font-size: 16px; }\n.dmr-branches { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dmr-branches .dmr-node::before, .dmr-flow:not(.single) .dmr-node.primary::after { content: ''; position: absolute; right: 100%; top: 50%; width: 33px; border-top: 1.5px solid var(--accent); }\n.dmr-flow:not(.single) .dmr-node.primary::after { right: auto; left: 100%; }\n.dmr-branches .dmr-node:not(:only-child)::after { content: ''; position: absolute; right: calc(100% + 32px); top: -8px; bottom: -8px; border-left: 1.5px solid var(--accent); }\n.dmr-branches .dmr-node:first-child::after { top: 50%; }\n.dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n.dmr-fact { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); gap: 16px; align-items: baseline; }\n.dmr-center details > .dmr-stack { margin-top: 14px; }\n.dmr-migration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dmr-migration-row > .dmr-description { flex: 1 1 300px; }\n.dmr-empty { align-items: center; padding: 44px 20px; text-align: center; }\n.dmr-empty progress { width: 240px; max-width: 100%; }\n.dmr-center > .dmr-hidden { display: none; }\n.dmr-footer { flex: none; max-height: 48%; overflow: auto; border-top: 1px solid var(--line); background: var(--base); }\n.dmr-footer .dmr-width { display: flex; flex-direction: column; gap: 10px; padding-block: 12px; }\n.dmr-busy { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }\n.dmr-busy progress { flex: 1; height: 4px; }\n.dmr-feedback { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }\n.dmr-feedback > span { flex: 1; min-width: 0; white-space: pre-line; }\n.dmr-feedback.good { background: var(--good-soft); }\n.dmr-feedback.warn { background: var(--warn-soft); }\n.dmr-feedback .dmr-btn { min-height: 24px; padding-block: 0; }\n.dmr-confirm { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); }\n.dmr-confirm > .dmr-description { flex: 1 1 300px; gap: 4px; }\n.dmr-confirm > .dmr-wrap { justify-content: flex-end; }\n.dmr-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-actions-status { display: flex; flex-direction: column; flex: 1 1 280px; gap: 6px; min-width: 0; }\n.dmr-actions > .dmr-wrap { flex: 1 1 auto; justify-content: flex-end; }\n.dmr-native { min-width: 0; max-width: 100%; }\n.dmr-details-body { gap: 14px; }\n@media (hover: hover) {\n  .dmr-btn:not(:disabled):hover, .dmr-line:hover, .dmr-stat:hover, .dmr-segments button:hover { background-color: var(--hover); }\n  .dmr-btn.primary:not(:disabled):hover { border-color: var(--primary-hover); background-color: var(--primary-hover); }\n  .dmr-btn.quiet:not(:disabled):hover, .dmr-btn.link:not(:disabled):hover { background-color: var(--hover); color: var(--fg); }\n  .dmr-tabs button:hover { color: var(--fg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .dmr-center *, .dmr-center *::before, .dmr-center *::after { transition: none !important; }\n}\n@container dmr (max-width: 700px) {\n  .dmr-width { padding-inline: 16px; }\n  .dmr-center h1 { font-size: 21px; }\n  .dmr-fields { grid-template-columns: 1fr; }\n  .dmr-tabs { gap: 18px; }\n  .dmr-card, .dmr-summary { padding: 14px; }\n  .dmr-list { padding: 0; }\n  .dmr-flow { grid-template-columns: 1fr; gap: 18px; padding: 14px; }\n  .dmr-branches { padding-left: 20px; }\n  .dmr-branches .dmr-node::before { width: 11px; }\n  .dmr-branches .dmr-node:not(:only-child)::after, .dmr-branches .dmr-node:only-child::after { content: ''; position: absolute; right: calc(100% + 10px); border-left: 1.5px solid var(--accent); }\n  .dmr-flow .dmr-branches .dmr-node:first-child::after { top: -20px; }\n  .dmr-flow .dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n  .dmr-flow:not(.single) .dmr-node.primary::after { display: none; }\n  .dmr-stat { padding: 4px; }\n  .dmr-stat svg { display: none; }\n  .dmr-stat strong { font-size: 18px; }\n  .dmr-stats .dmr-sub { font-size: 12px; }\n  .dmr-line { padding: 12px; gap: 8px; }\n  .dmr-line > svg:first-child { display: none; }\n  .dmr-heading { gap: 8px; }\n  .dmr-wrap { gap: 6px; }\n  .dmr-fact { grid-template-columns: 1fr; gap: 4px; }\n  .dmr-actions { align-items: stretch; }\n  .dmr-actions > .dmr-wrap { justify-content: flex-start; }\n  .dmr-confirm { padding: 12px; }\n  .dmr-confirm > .dmr-wrap { justify-content: flex-start; }\n  .dmr-migration-row { align-items: flex-start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-center h1 { font-size: 20px; }\n  .dmr-header { padding-bottom: 8px; }\n  .dmr-content { padding-top: 16px; }\n  .dmr-tabs { gap: 14px; font-size: 13px; }\n  .dmr-btn { padding-inline: 9px; }\n  .dmr-branches { padding-left: 12px; }\n  .dmr-line { flex-wrap: wrap; }\n  .dmr-line > .dmr-description:first-of-type { flex-basis: 100%; }\n  .dmr-stats { gap: 0; }\n  .dmr-stats .dmr-sub { font-size: 11px; }\n  .dmr-stats strong { font-size: 16px; }\n  .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }\n}\n@media (pointer: coarse) { .dmr-input { font-size: 16px; } }\n"
+    const css = "/* Model relay center — all colors resolve through DSH theme tokens. */\n.dmr-center {\n  --fg: var(--dsw-alias-label-primary);\n  --muted: var(--dsw-alias-label-secondary);\n  --subtle: var(--dsw-alias-label-tertiary);\n  --base: var(--dsw-alias-bg-base);\n  --card: var(--dsw-alias-bg-layer-1);\n  --line: var(--dsw-alias-border-l1);\n  --edge: var(--dsw-alias-border-l2);\n  --edge-strong: var(--dsw-alias-border-l3);\n  --accent: var(--dsw-alias-brand-primary);\n  --primary: var(--dsw-alias-button-primary-fill);\n  --primary-hover: var(--dsw-alias-button-primary-hover);\n  --on-primary: var(--dsw-alias-label-primary-inverted);\n  --hover: var(--dsw-alias-button-ghost-active-fill);\n  --hover-strong: var(--dsw-alias-button-ghost-active-hover);\n  --good: var(--dsw-alias-state-success-primary);\n  --warn: var(--dsw-alias-state-warn-primary);\n  --danger: var(--dsw-alias-state-error-primary);\n  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--base));\n  --good-soft: color-mix(in srgb, var(--good) 10%, var(--base));\n  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--base));\n  --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--base));\n  container: dmr / inline-size;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  width: 100%;\n  color: var(--fg);\n  background: var(--base);\n  font: inherit;\n  font-size: 14px;\n  line-height: 1.55;\n  overflow-wrap: anywhere;\n}\n.dmr-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }\n.dmr-width { box-sizing: border-box; width: 100%; max-width: 1000px; margin: auto; padding-inline: clamp(20px, 4vw, 44px); }\n.dmr-center h1, .dmr-center h2 { margin: 0; color: var(--fg); font-weight: 600; line-height: 1.4; }\n.dmr-center h1 { font-size: 24px; letter-spacing: 0.01em; }\n.dmr-center h2 { font-size: 16px; }\n.dmr-center strong { font-weight: 600; }\n.dmr-center a { color: var(--accent); }\n.dmr-center p { margin: 0; }\n.dmr-center summary { cursor: pointer; font-weight: 500; }\n.dmr-center pre { box-sizing: border-box; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dmr-center progress { accent-color: var(--accent); }\n.dmr-hidden { display: none !important; }\n.dmr-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-top: max(28px, var(--dsh-frame-top-clearance, 0px)); padding-bottom: 16px; }\n.dmr-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }\n.dmr-brand-mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--dsw-radius-md); color: var(--accent); background: var(--accent-soft); }\n.dmr-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-brand-copy .dmr-sub { font-size: 13px; }\n.dmr-tabs { display: flex; gap: 26px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }\n.dmr-tabs button { appearance: none; flex: none; padding: 8px 0 11px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; white-space: nowrap; transition: color 0.12s, border-color 0.12s; }\n.dmr-tabs button[aria-current='page'] { border-color: var(--accent); color: var(--fg); font-weight: 600; }\n.dmr-tabs button:disabled { opacity: 0.5; cursor: default; }\n.dmr-content { display: block; box-sizing: border-box; min-width: 0; margin: 0; padding: 22px 0 36px; border: 0; }\n.dmr-stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }\n.dmr-stack > .dmr-heading:not(:first-child) { margin-top: 6px; }\n.dmr-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-row, .dmr-wrap, .dmr-btn { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dmr-wrap { flex-wrap: wrap; }\n.dmr-row > svg, .dmr-wrap > svg, .dmr-line > svg, .dmr-btn > svg { flex: none; }\n.dmr-row > svg { color: var(--muted); }\n.dmr-sub { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.55; }\n.dmr-description { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-description > .dmr-sub { font-size: 12px; }\n.dmr-card, .dmr-list { box-sizing: border-box; min-width: 0; padding: 20px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-lg); background: var(--card); }\n.dmr-list { padding: 0; overflow: hidden; }\n.dmr-list:empty { display: none; }\n.dmr-line { appearance: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 14px 18px; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-line + .dmr-line { border-top: 1px solid var(--line); }\n.dmr-line > .dmr-description { flex: 1 1 120px; }\n.dmr-line > strong, .dmr-line > .dmr-sub { flex: 1 1 auto; min-width: 0; }\n.dmr-line > svg { color: var(--muted); }\n.dmr-line > svg:last-child { color: var(--subtle); }\n.dmr-stat { appearance: none; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-stat > .dmr-sub { font-size: 12px; }\n.dmr-stat strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-stats .dmr-row { justify-content: space-between; }\n.dmr-btn { appearance: none; justify-content: center; flex-shrink: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }\n.dmr-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }\n.dmr-btn.quiet, .dmr-btn.link { border-color: transparent; background: transparent; }\n.dmr-btn.quiet { color: var(--muted); }\n.dmr-btn.link { padding: 4px 6px; color: var(--accent); }\n.dmr-btn.quiet, .dmr-btn.link { min-height: 30px; }\n.dmr-btn:disabled, .dmr-segments button:disabled, .dmr-input:disabled, .dmr-line:disabled, .dmr-stat:disabled { opacity: 0.5; cursor: default; }\n.dmr-center :is(.dmr-btn, .dmr-input, .dmr-line, .dmr-stat, .dmr-tabs button, .dmr-segments button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }\n.dmr-callout { box-sizing: border-box; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); color: var(--fg); font-size: 13px; }\n.dmr-callout.info { border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); background: var(--accent-soft); }\n.dmr-callout.good { border-color: color-mix(in srgb, var(--good) 24%, var(--line)); background: var(--good-soft); }\n.dmr-callout.warn { border-color: color-mix(in srgb, var(--warn) 28%, var(--line)); background: var(--warn-soft); }\n.dmr-callout.dmr-stack { gap: 10px; }\n.dmr-badge { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }\n.dmr-badge.good, .dmr-badge.warn, .dmr-badge.blue { color: var(--fg); background: var(--hover); }\n.dmr-badge.good { background: var(--good-soft); }\n.dmr-badge.warn { background: var(--warn-soft); }\n.dmr-badge.blue { background: var(--accent-soft); }\n.dmr-badge.good::before, .dmr-badge.warn::before, .dmr-badge.blue::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }\n.dmr-badge.good::before { background: var(--good); }\n.dmr-badge.warn::before { background: var(--warn); }\n.dmr-badge.blue::before { background: var(--accent); }\n.dmr-summary { display: flex; flex-direction: column; gap: 16px; background: linear-gradient(115deg, var(--accent-soft), var(--card) 72%); }\n.dmr-summary-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-summary-copy { flex: 1 1 280px; gap: 10px; }\n.dmr-summary-copy .dmr-heading { justify-content: flex-start; }\n.dmr-summary-copy strong { font-size: 16px; }\n.dmr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-stats .dmr-sub { font-size: 12px; }\n.dmr-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr); gap: 12px; }\n.dmr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }\n.dmr-field-label { font-weight: 500; }\n.dmr-input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.45; text-overflow: ellipsis; }\n.dmr-input::placeholder { color: var(--subtle); }\ntextarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }\n.dmr-segments { display: flex; gap: 4px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--hover); overflow-x: auto; }\n.dmr-segments button { appearance: none; flex: none; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; transition: background-color 0.12s, color 0.12s; }\n.dmr-segments button[aria-pressed='true'] { border-color: var(--line); background: var(--base); color: var(--fg); font-weight: 600; }\n.dmr-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 64px; padding: 20px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: radial-gradient(var(--line) 0.85px, transparent 0.95px) 0 0 / 15px 15px, var(--base); }\n.dmr-node { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-md); background: var(--card); }\n.dmr-node.primary { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }\n.dmr-node.primary > .dmr-row svg { color: var(--accent); }\n.dmr-node.optional { border-style: dashed; }\n.dmr-node > .dmr-row { flex-wrap: wrap; }\n.dmr-node > strong { font-size: 16px; }\n.dmr-branches { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dmr-branches .dmr-node::before, .dmr-flow:not(.single) .dmr-node.primary::after { content: ''; position: absolute; right: 100%; top: 50%; width: 33px; border-top: 1.5px solid var(--accent); }\n.dmr-flow:not(.single) .dmr-node.primary::after { right: auto; left: 100%; }\n.dmr-branches .dmr-node:not(:only-child)::after { content: ''; position: absolute; right: calc(100% + 32px); top: -8px; bottom: -8px; border-left: 1.5px solid var(--accent); }\n.dmr-branches .dmr-node:first-child::after { top: 50%; }\n.dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n.dmr-fact { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); gap: 16px; align-items: baseline; }\n.dmr-center details > .dmr-stack { margin-top: 14px; }\n.dmr-migration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dmr-migration-row > .dmr-description { flex: 1 1 300px; }\n.dmr-empty { align-items: center; padding: 44px 20px; text-align: center; }\n.dmr-empty progress { width: 240px; max-width: 100%; }\n.dmr-center > .dmr-hidden { display: none; }\n.dmr-footer { flex: none; max-height: 48%; overflow: auto; border-top: 1px solid var(--line); background: var(--base); }\n.dmr-footer .dmr-width { display: flex; flex-direction: column; gap: 10px; padding-block: 12px; }\n.dmr-busy { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }\n.dmr-busy progress { flex: 1; height: 4px; }\n.dmr-feedback { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }\n.dmr-feedback > span { flex: 1; min-width: 0; white-space: pre-line; }\n.dmr-feedback.good { background: var(--good-soft); }\n.dmr-feedback.warn { background: var(--warn-soft); }\n.dmr-feedback .dmr-btn { min-height: 24px; padding-block: 0; }\n.dmr-confirm { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); }\n.dmr-confirm > .dmr-description { flex: 1 1 300px; gap: 4px; }\n.dmr-confirm > .dmr-wrap { justify-content: flex-end; }\n.dmr-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-actions-status { display: flex; flex-direction: column; flex: 1 1 280px; gap: 6px; min-width: 0; }\n.dmr-actions > .dmr-wrap { flex: 1 1 auto; justify-content: flex-end; }\n.dmr-native { min-width: 0; max-width: 100%; }\n.dmr-details-body { gap: 14px; }\n@media (hover: hover) {\n  .dmr-btn:not(:disabled):hover, .dmr-line:hover, .dmr-stat:hover, .dmr-segments button:hover { background-color: var(--hover); }\n  .dmr-btn.primary:not(:disabled):hover { border-color: var(--primary-hover); background-color: var(--primary-hover); }\n  .dmr-btn.quiet:not(:disabled):hover, .dmr-btn.link:not(:disabled):hover { background-color: var(--hover); color: var(--fg); }\n  .dmr-tabs button:hover { color: var(--fg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .dmr-center *, .dmr-center *::before, .dmr-center *::after { transition: none !important; }\n}\n@container dmr (max-width: 700px) {\n  .dmr-width { padding-inline: 16px; }\n  .dmr-center h1 { font-size: 21px; }\n  .dmr-fields { grid-template-columns: 1fr; }\n  .dmr-tabs { gap: 18px; }\n  .dmr-card, .dmr-summary { padding: 14px; }\n  .dmr-list { padding: 0; }\n  .dmr-flow { grid-template-columns: 1fr; gap: 18px; padding: 14px; }\n  .dmr-branches { padding-left: 20px; }\n  .dmr-branches .dmr-node::before { width: 11px; }\n  .dmr-branches .dmr-node:not(:only-child)::after, .dmr-branches .dmr-node:only-child::after { content: ''; position: absolute; right: calc(100% + 10px); border-left: 1.5px solid var(--accent); }\n  .dmr-flow .dmr-branches .dmr-node:first-child::after { top: -20px; }\n  .dmr-flow .dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n  .dmr-flow:not(.single) .dmr-node.primary::after { display: none; }\n  .dmr-stat { padding: 4px; }\n  .dmr-stat svg { display: none; }\n  .dmr-stat strong { font-size: 18px; }\n  .dmr-stats .dmr-sub { font-size: 12px; }\n  .dmr-line { padding: 12px; gap: 8px; }\n  .dmr-line > svg:first-child { display: none; }\n  .dmr-heading { gap: 8px; }\n  .dmr-wrap { gap: 6px; }\n  .dmr-fact { grid-template-columns: 1fr; gap: 4px; }\n  .dmr-actions { align-items: stretch; }\n  .dmr-actions > .dmr-wrap { justify-content: flex-start; }\n  .dmr-confirm { padding: 12px; }\n  .dmr-confirm > .dmr-wrap { justify-content: flex-start; }\n  .dmr-migration-row { align-items: flex-start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-center h1 { font-size: 20px; }\n  .dmr-header { padding-bottom: 8px; }\n  .dmr-content { padding-top: 16px; }\n  .dmr-tabs { gap: 14px; font-size: 13px; }\n  .dmr-btn { padding-inline: 9px; }\n  .dmr-branches { padding-left: 12px; }\n  .dmr-line { flex-wrap: wrap; }\n  .dmr-line > .dmr-description:first-of-type { flex-basis: 100%; }\n  .dmr-stats { gap: 0; }\n  .dmr-stats .dmr-sub { font-size: 11px; }\n  .dmr-stats strong { font-size: 16px; }\n  .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }\n}\n@media (pointer: coarse) { .dmr-input { font-size: 16px; } }\n\n/* Quota guard page — reuses the same DSH theme tokens and card system. */\n.dmr-guard-intro { gap: 12px; }\n.dmr-guard-check { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; color: var(--fg); font-size: 14px; }\n.dmr-guard-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }\n.dmr-guard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }\n.dmr-field-error { color: var(--danger); font-size: 12px; font-weight: 500; line-height: 1.5; }\n.dmr-input[aria-invalid='true'] { border-color: var(--warn); }\n.dmr-guard-path { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 12px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }\n.dmr-guard-route { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }\n.dmr-guard-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }\n.dmr-guard-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-guard-metric strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-guard-metric .dmr-sub { font-size: 12px; }\n.dmr-guard-section { gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }\n@container dmr (max-width: 700px) {\n  .dmr-guard-grid { grid-template-columns: 1fr; }\n  .dmr-guard-metrics { gap: 6px; }\n  .dmr-guard-metric { padding: 8px; }\n  .dmr-guard-metric strong { font-size: 18px; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-guard-metrics { grid-template-columns: 1fr; }\n  .dmr-guard-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }\n  .dmr-guard-metric strong { font-size: 17px; }\n}\n"
     const icons = {
       cluster: 'M9 4a3 3 0 1 0 6 0a3 3 0 1 0-6 0M2 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M16 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 7v2q0 3-3 3H7q-2 0-2 2v2m7-7q0 3 3 3h2q2 0 2 2v2',
       back: 'M20 12H4m7-7-7 7 7 7',
@@ -282,6 +468,8 @@ function createRelayExport(draft, validation, signature, revision) {
     const effortKeys = { off: 'effort.off', none: 'effort.none', minimal: 'effort.minimal', low: 'effort.low', medium: 'effort.medium', high: 'effort.high', xhigh: 'effort.xhigh', max: 'effort.max' }
     const effortName = (id, t) => effortKeys[id] ? t(effortKeys[id]) : id
     const effortsLabel = (id, t) => id ? effortName(id, t) + ' · ' + id : t('flow.adapterDefault')
+    const guardReasonKeys = { '5h-reserve': 'guard.reason.5h-reserve', '7d-reserve': 'guard.reason.7d-reserve', 'ok': 'guard.reason.ok', 'no-usable-codex-account': 'guard.reason.no-usable-codex-account', 'quota-error': 'guard.reason.quota-error' }
+    const guardReasonText = (reason, t) => { const key = guardReasonKeys[reason]; return key ? t(key) : (typeof reason === 'string' ? reason : '') }
     const routeText = (r, t) => r ? [r.provider, r.model, r.reasoningEffort ? effortName(r.reasoningEffort, t) + ' · ' + r.reasoningEffort : t('flow.adapterDefault')].join(' / ') : t('route.empty')
     const sameRoute = (a, b) => !!a && !!b && a.provider === b.provider && a.model === b.model && (!a.reasoningEffort || a.reasoningEffort === b.reasoningEffort)
     const warningText = item => typeof item === 'string' ? item : item && item.message ? String(item.message) : JSON.stringify(item)
@@ -289,7 +477,7 @@ function createRelayExport(draft, validation, signature, revision) {
       zh: {
         title: '模型协作中心 · Relay',
         subtitle: '管理当前 DSH Profile 的模型别名、协作模式与运行状态。',
-        'nav.overview': '概览', 'nav.models': '模型与账号', 'nav.modes': '协作模式', 'nav.diagnostics': '运行诊断',
+        'nav.overview': '概览', 'nav.models': '模型与账号', 'nav.modes': '协作模式', 'nav.guard': '配额守卫', 'nav.diagnostics': '运行诊断',
         'storage.profile': 'DSH Profile 独立存储', 'storage.unknown': '存储位置未确认', 'storage.readOnly': '当前存储只读',
         'action.refresh': '刷新', 'action.back': '返回会话', 'action.retry': '重试', 'action.close': '关闭', 'action.cancel': '取消',
         'action.undo': '撤销上次更改', 'action.discard': '放弃修改', 'action.validate': '校验草稿', 'action.saveDraft': '保存草稿', 'action.apply': '保存并应用',
@@ -355,11 +543,114 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.import.title': '导入会替换当前草稿，是否继续？', 'confirm.import.body': '所选旧版 JSON 只作为新的草稿预览，不会自动保存、测试或应用。', 'confirm.import.button': '选择文件',
         'error.connect': '无法连接模型协作中心。请检查当前 DSH 页面与插件状态。', 'error.unknown': '操作失败，请稍后重试。', 'error.loadTitle': '无法读取配置', 'error.loadBody': '请检查插件状态和当前页面权限，然后重试。', 'error.importRead': '无法读取所选文件。',
         'import.error.tooLarge': '文件超过 {max} KB 的导入上限。', 'import.error.invalidJson': '文件不是有效的 JSON。', 'import.error.invalidShape': '文件不是可识别的接力配置草稿。', 'import.error.invalidVersion': '仅支持 version 为 1 的旧版 relay.json。', 'import.error.invalidType': '配置项类型无效：{path}。', 'import.error.missingKey': '缺少必填配置项：{path}。', 'import.error.missingModels': '配置至少需要一个模型别名。', 'import.error.missingModes': '配置至少需要一个协作模式。', 'import.error.limitExceeded': '内容超过允许的长度或数量上限（最多 {max}）。', 'import.error.invalidAlias': '模型别名格式无效：{path}。', 'import.error.invalidModeId': '模式 ID 格式无效或使用了保留名称：{path}。', 'import.error.invalidValue': '配置值无效：{path}。', 'import.error.danglingReference': '存在指向未知模型别名的绑定：{path}。', 'import.error.missingExecutor': '主代理为 lead 的模式必须绑定主执行。', 'import.error.reviewDelegation': '只读审阅模式不能配置派工对象。', 'import.error.credentials': '文件中包含疑似凭据或凭据字段，已拒绝导入。请在 DSH 的模型设置中管理密钥和账号授权。', 'import.error.unknownKey': '包含不支持的字段：{field}。', 'import.error.unverified': '只有通过校验且未再修改的当前草稿可以导出，请重新校验。',
+        'action.saveGuard': '保存守卫设置',
+        'action.reloadGuard': '重新载入已保存设置',
+        'action.discardGuard': '放弃守卫修改',
+        'busy.guardSave': '正在保存配额守卫设置',
+        'guard.heading': 'Magpie Codex 配额守卫',
+        'guard.optionalBadge': '可选功能',
+        'guard.intro': '这是可选的 Magpie Codex 配额守卫，默认启用，5 小时与 7 天窗口的剩余阈值均为 5%。它只读取本机 Magpie 配额快照（只读），不读取凭据、不修改 Magpie，也不会自动升级回 GPT。',
+        'guard.scope': '仅对此插件管理的 relay 预设生效，且当前提供商必须属于 guardedProviders、模型 ID 以 codex/ 开头（例如 magpie-responses、magpie）。回退目标固定为 deepseek-account / deepseek-flash high。',
+        'guard.immediate': '保存守卫设置后立即生效，不需要“保存草稿”或“保存并应用”，也不会改动模型草稿。',
+        'guard.afterFallback': '回退后需要你手动切回 GPT，或新建会话，才有机会再次使用 GPT；新会话自身的主模型仍会接受守卫检查。',
+        'guard.edges': '所有 Codex 账号均为 held 时会回退；配额数据为空或无法识别时不按阈值回退。文件缺失或无效时也不按阈值回退，但明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发回退。',
+        'guard.reason.no-usable-codex-account': '没有可用或未被 held 的 Codex 账号',
+        'guard.settingsTitle': '守卫设置',
+        'guard.formBadge': '独立于模型配置草稿',
+        'guard.saveHint': '这里只编辑配额守卫设置；“保存草稿”和“保存并应用”仍然只作用于模型配置草稿。',
+        'guard.enabled': '启用配额守卫',
+        'guard.enabledOn': '已启用',
+        'guard.enabledOff': '已关闭',
+        'guard.enabledHint': '关闭后不检查配额，也不会自动回退。保存后立即生效。',
+        'guard.reserve5h': '5 小时窗口 · 剩余阈值 %',
+        'guard.reserve7d': '7 天窗口 · 剩余阈值 %',
+        'guard.reserveHint': '整数 0–100，默认 5。当最佳账号该窗口的剩余百分比不高于此阈值时触发回退；0 和 100 也是合法值。',
+        'guard.pathLabel': 'Magpie 配额文件路径',
+        'guard.pathHint': '默认 ~/.config/magpie/quotas.json；~ 代表你的用户主目录，支持自定义路径。守卫只读 Magpie 生成的 quotas.json 配额快照，不读取凭据、不修改 Magpie；仅支持本机本地路径（不接受 UNC、设备或命名空间路径）。路径不可用或文件异常时只显示警告，不会自动回退。',
+        'guard.pathPlaceholder': '~/.config/magpie/quotas.json',
+        'guard.error.integer': '请输入 0–100 的整数。',
+        'guard.error.range': '请输入 0 到 100 之间的整数。',
+        'guard.error.required': '请填写 Magpie 配额文件路径。',
+        'guard.error.control': '路径不能包含换行或控制字符。',
+        'guard.error.unsafe': '只支持本机本地路径，不能使用 UNC、设备或命名空间路径。',
+        'guard.error.limit': '路径过长，请缩短后重试。',
+        'guard.error.invalid': '守卫设置无效，请修正后再保存。',
+        'guard.unsaved': '守卫设置未保存',
+        'guard.savedState': '守卫设置已保存',
+        'guard.saveDisabled.invalid': '请先修正表单中的错误。',
+        'guard.saveDisabled.unchanged': '守卫设置没有修改。',
+        'guard.saveDisabled.readOnly': '当前无法保存守卫设置。',
+        'guard.saveDisabled.conflict': '守卫设置已在别处更新，请先重新载入已保存设置。',
+        'guard.conflictTitle': '守卫设置已在别处更新',
+        'guard.conflictBody': '你在本页未保存的修改基于旧版本，已保留但不会覆盖外部更新；保存已停用。请重新载入已保存设置，或刷新后再编辑。',
+        'guard.statusTitle': '当前 Magpie 状态',
+        'guard.status.ok': '正常',
+        'guard.status.disabled': '已停用',
+        'guard.status.missing': '配额文件未找到',
+        'guard.status.invalid': '配额文件无效',
+        'guard.status.unreadable': '配额文件不可读',
+        'guard.status.storage-unavailable': '守卫设置存储不可用',
+        'guard.status.unavailable': '没有守卫数据',
+        'guard.disabledNote': '配额守卫已停用，不会自动回退。',
+        'guard.unavailableTitle': '无法读取 Magpie 配额快照',
+        'guard.unavailableNote': '状态异常时不会按阈值自动回退；不会把缺失数据当作 0% 或默认阈值来伪造触发。明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发强制回退。',
+        'guard.storageUnavailableNote': '守卫设置存储当前不可用，不能保存修改，也不会自动回退。',
+        'guard.unavailableBackend': '当前后端没有返回 quotaGuard 数据，无法显示或保存守卫设置。请确认后端已更新后刷新。',
+        'guard.issueTitle': '提示',
+        'guard.ruleTitle': '当前规则',
+        'guard.ruleClear': '未触发',
+        'guard.ruleTrigger': '将触发回退',
+        'guard.ruleDisabled': '已停用，不触发',
+        'guard.ruleUnavailable': '数据不可用，不会按阈值回退',
+        'guard.ruleUnknown': '暂无压力数据，未判断是否触发',
+        'guard.ruleReason': '原因：{reason}',
+        'guard.accounts': '可用账号',
+        'guard.accountsValue': '{count} 个',
+        'guard.unknown': '—',
+        'guard.best5h': '5 小时最佳剩余',
+        'guard.best7d': '7 天最佳剩余',
+        'guard.percentValue': '{value}%',
+        'guard.heldNote': 'held 账号已由 Magpie 排除，不计入可用账号或最佳剩余。',
+        'guard.currentPath': '当前生效路径',
+        'guard.fallbackTitle': '固定回退目标',
+        'guard.scopeTitle': '生效范围',
+        'guard.guardedProviders': '守卫生效的提供商',
+        'guard.noGuardedProviders': '后端未提供 guardedProviders。',
+        'guard.lastSwitchTitle': '最近一次回退切换',
+        'guard.lastSwitchNone': '尚未发生回退切换。',
+        'guard.lastSwitchAt': '时间',
+        'guard.lastSwitchRoute': '切换',
+        'guard.lastSwitchReason': '原因',
+        'guard.lastSwitchMode': '方式',
+        'guard.lastSwitchForced': 'QUOTA 强制',
+        'guard.lastSwitchAuto': '自动',
+        'guard.lastSwitchNote': '仅显示后端记录的最近一次切换；本页不会模拟模型调用。',
+        'guard.reason.5h-reserve': '5 小时窗口剩余达到或低于保留阈值',
+        'guard.reason.7d-reserve': '7 天窗口剩余达到或低于保留阈值',
+        'guard.reason.ok': '在保留阈值范围内',
+
+        'guard.reason.quota-error': '配额错误触发的强制回退',
+        'msg.guardSaved': '配额守卫设置已保存，立即生效；模型草稿保持不变。',
+        'msg.guardSavedWarn': '配额守卫设置已保存，但后端返回了警告，请检查当前状态。',
+        'msg.guardDiscarded': '已放弃未保存的守卫修改。',
+        'error.guardSave': '保存配额守卫设置失败。',
+        'confirm.guardRefresh.title': '刷新并放弃未保存的守卫修改？',
+        'confirm.guardRefresh.body': '将重新读取当前状态，并重置守卫页里尚未保存的修改。模型配置草稿保持不变。',
+        'confirm.guardRefresh.button': '刷新并放弃',
+        'confirm.refreshBoth.title': '刷新并放弃未保存的修改？',
+        'confirm.refreshBoth.body': '将重新读取当前状态，并丢弃模型配置草稿与尚未保存的守卫修改。',
+        'confirm.refreshBoth.button': '刷新并放弃',
+        'confirm.guardExit.title': '离开并放弃未保存的守卫修改？',
+        'confirm.guardExit.body': '尚未保存的守卫设置会恢复为当前已保存的值。模型配置草稿保持不变。',
+        'confirm.guardExit.button': '离开并放弃',
+        'confirm.exitBoth.title': '离开并放弃未保存的修改？',
+        'confirm.exitBoth.body': '返回会话会丢弃当前模型配置草稿与尚未保存的守卫修改。',
+        'confirm.exitBoth.button': '离开并放弃',
       },
       en: {
         title: 'Model Relay',
         subtitle: 'Manage model aliases, collaboration modes, and runtime status for the current DSH profile.',
-        'nav.overview': 'Overview', 'nav.models': 'Models & accounts', 'nav.modes': 'Modes', 'nav.diagnostics': 'Diagnostics',
+        'nav.overview': 'Overview', 'nav.models': 'Models & accounts', 'nav.modes': 'Modes', 'nav.guard': 'Quota guard', 'nav.diagnostics': 'Diagnostics',
         'storage.profile': 'Stored in the DSH profile', 'storage.unknown': 'Storage location not confirmed', 'storage.readOnly': 'Current storage is read-only',
         'action.refresh': 'Refresh', 'action.back': 'Back to chat', 'action.retry': 'Retry', 'action.close': 'Close', 'action.cancel': 'Cancel',
         'action.undo': 'Undo last change', 'action.discard': 'Discard changes', 'action.validate': 'Validate draft', 'action.saveDraft': 'Save draft', 'action.apply': 'Save & apply',
@@ -425,6 +716,109 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.import.title': 'Importing replaces the current draft. Continue?', 'confirm.import.body': 'The selected legacy JSON becomes a new draft preview only; it is not saved, tested, or applied automatically.', 'confirm.import.button': 'Choose file',
         'error.connect': 'Cannot connect to the model relay center. Check the current DSH page and plugin status.', 'error.unknown': 'The operation failed. Please try again.', 'error.loadTitle': 'Cannot read configuration', 'error.loadBody': 'Check the plugin status and page permissions, then retry.', 'error.importRead': 'The selected file could not be read.',
         'import.error.tooLarge': 'The file exceeds the {max} KB import limit.', 'import.error.invalidJson': 'The file is not valid JSON.', 'import.error.invalidShape': 'The file is not a recognizable relay configuration draft.', 'import.error.invalidVersion': 'Only legacy relay.json files with version 1 are supported.', 'import.error.invalidType': 'A setting has the wrong type: {path}.', 'import.error.missingKey': 'A required setting is missing: {path}.', 'import.error.missingModels': 'Configuration needs at least one model alias.', 'import.error.missingModes': 'Configuration needs at least one collaboration mode.', 'import.error.limitExceeded': 'Content exceeds the allowed limit (at most {max}).', 'import.error.invalidAlias': 'Invalid model alias name: {path}.', 'import.error.invalidModeId': 'Invalid or reserved mode ID: {path}.', 'import.error.invalidValue': 'Invalid configuration value: {path}.', 'import.error.danglingReference': 'A binding points to an unknown model alias: {path}.', 'import.error.missingExecutor': 'A mode with the lead role requires an executor.', 'import.error.reviewDelegation': 'Read-only review modes cannot configure delegation targets.', 'import.error.credentials': 'The file contains a credential or credential-like field and was rejected. Manage keys and account authorization in DSH model settings.', 'import.error.unknownKey': 'Unsupported field: {field}.', 'import.error.unverified': 'Only the current validated and unchanged draft can be exported. Validate it again.',
+        'action.saveGuard': 'Save guard settings',
+        'action.reloadGuard': 'Reload saved settings',
+        'action.discardGuard': 'Discard guard edits',
+        'busy.guardSave': 'Saving quota guard settings',
+        'guard.heading': 'Magpie Codex quota guard',
+        'guard.optionalBadge': 'Optional',
+        'guard.intro': 'This is the optional Magpie Codex quota guard. It is enabled by default with a 5% remaining threshold for both the 5-hour and 7-day windows. It only reads the local Magpie quota snapshot (read-only); it does not read credentials, modify Magpie, or automatically upgrade back to GPT.',
+        'guard.scope': 'It applies only to relay presets managed by this plugin, and only when the current provider is listed in guardedProviders and the model ID starts with codex/ (for example magpie-responses or magpie). The fallback target is fixed to deepseek-account / deepseek-flash high.',
+        'guard.immediate': 'Saving guard settings takes effect immediately. It does not require Save draft or Save & apply, and it never changes the model draft.',
+        'guard.afterFallback': 'After a fallback, you must manually switch back to GPT or start a new session to have a chance to use GPT again; a new session’s own primary model is still checked by the guard.',
+        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data does not trigger threshold fallback. A missing or invalid file also does not trigger threshold fallback, but explicit QUOTA or ACCOUNT_QUOTA errors can still trigger fallback.',
+        'guard.reason.no-usable-codex-account': 'No usable, non-held Codex account',
+        'guard.settingsTitle': 'Guard settings',
+        'guard.formBadge': 'Separate from model config drafts',
+        'guard.saveHint': 'This form edits only quota guard settings. Save draft and Save & apply still apply only to the model configuration draft.',
+        'guard.enabled': 'Enable the quota guard',
+        'guard.enabledOn': 'Enabled',
+        'guard.enabledOff': 'Off',
+        'guard.enabledHint': 'When off, quota is not checked and no automatic fallback occurs. Saving takes effect immediately.',
+        'guard.reserve5h': '5-hour window · remaining threshold %',
+        'guard.reserve7d': '7-day window · remaining threshold %',
+        'guard.reserveHint': 'Integer 0–100, default 5. Fallback triggers when the best account’s remaining percentage in the window is at or below this threshold; 0 and 100 are valid.',
+        'guard.pathLabel': 'Magpie quota file path',
+        'guard.pathHint': 'Default ~/.config/magpie/quotas.json; ~ means your home directory, and custom paths are supported. The guard only reads the Magpie quotas.json quota snapshot as read-only — it does not read credentials or modify Magpie. A missing or invalid path/file shows a warning and never triggers automatic fallback. Only local filesystem paths are accepted (UNC, device, and namespace paths are rejected).',
+        'guard.pathPlaceholder': '~/.config/magpie/quotas.json',
+        'guard.error.integer': 'Enter an integer from 0 to 100.',
+        'guard.error.range': 'Enter an integer between 0 and 100.',
+        'guard.error.required': 'Enter the Magpie quota file path.',
+        'guard.error.control': 'The path cannot contain line breaks or control characters.',
+        'guard.error.unsafe': 'Only local filesystem paths are supported; UNC, device, and namespace paths are not allowed.',
+        'guard.error.limit': 'The path is too long. Shorten it and try again.',
+        'guard.error.invalid': 'The guard settings are invalid. Fix the form before saving.',
+        'guard.unsaved': 'Guard settings have unsaved edits',
+        'guard.savedState': 'Guard settings saved',
+        'guard.saveDisabled.invalid': 'Fix the errors in the form first.',
+        'guard.saveDisabled.unchanged': 'There are no guard changes to save.',
+        'guard.saveDisabled.readOnly': 'Guard settings cannot be saved right now.',
+        'guard.saveDisabled.conflict': 'Guard settings changed elsewhere. Reload the saved settings first.',
+        'guard.conflictTitle': 'Guard settings changed elsewhere',
+        'guard.conflictBody': 'Your unsaved edits here are based on an older version. They are kept, but saving is disabled so they cannot overwrite the external update. Reload the saved settings or refresh the page before editing again.',
+        'guard.statusTitle': 'Current Magpie status',
+        'guard.status.ok': 'Healthy',
+        'guard.status.disabled': 'Disabled',
+        'guard.status.missing': 'Quota file not found',
+        'guard.status.invalid': 'Quota file invalid',
+        'guard.status.unreadable': 'Quota file unreadable',
+        'guard.status.storage-unavailable': 'Guard storage unavailable',
+        'guard.status.unavailable': 'No guard data',
+        'guard.disabledNote': 'The quota guard is disabled and will not trigger a fallback.',
+        'guard.unavailableTitle': 'Cannot read the Magpie quota snapshot',
+        'guard.unavailableNote': 'When the snapshot is unavailable, no threshold-based fallback occurs. Missing data is never treated as 0% or a default threshold to fabricate a trigger. Explicit QUOTA or ACCOUNT_QUOTA errors can still force a fallback.',
+        'guard.storageUnavailableNote': 'Quota guard storage is currently unavailable. Settings cannot be saved, and no automatic fallback occurs.',
+        'guard.unavailableBackend': 'The current backend did not return quotaGuard data, so guard settings cannot be shown or saved. Confirm the backend is updated, then refresh.',
+        'guard.issueTitle': 'Notice',
+        'guard.ruleTitle': 'Current rule',
+        'guard.ruleClear': 'Not triggered',
+        'guard.ruleTrigger': 'Fallback will trigger',
+        'guard.ruleDisabled': 'Disabled — not triggered',
+        'guard.ruleUnavailable': 'Data unavailable — no threshold fallback',
+        'guard.ruleUnknown': 'No pressure data yet; trigger state unknown',
+        'guard.ruleReason': 'Reason: {reason}',
+        'guard.accounts': 'Usable accounts',
+        'guard.accountsValue': '{count}',
+        'guard.unknown': '—',
+        'guard.best5h': 'Best 5-hour remaining',
+        'guard.best7d': 'Best 7-day remaining',
+        'guard.percentValue': '{value}%',
+        'guard.heldNote': 'Held accounts are already excluded by Magpie and are not counted in usable accounts or best remaining percentages.',
+        'guard.currentPath': 'Active path',
+        'guard.fallbackTitle': 'Fixed fallback target',
+        'guard.scopeTitle': 'Scope',
+        'guard.guardedProviders': 'Providers covered by the guard',
+        'guard.noGuardedProviders': 'The backend did not provide guardedProviders.',
+        'guard.lastSwitchTitle': 'Most recent fallback switch',
+        'guard.lastSwitchNone': 'No fallback switch has occurred yet.',
+        'guard.lastSwitchAt': 'Time',
+        'guard.lastSwitchRoute': 'Switch',
+        'guard.lastSwitchReason': 'Reason',
+        'guard.lastSwitchMode': 'Mode',
+        'guard.lastSwitchForced': 'QUOTA forced',
+        'guard.lastSwitchAuto': 'Automatic',
+        'guard.lastSwitchNote': 'This shows only the most recent switch recorded by the backend; this page never simulates model calls.',
+        'guard.reason.5h-reserve': '5-hour remaining reached or fell below the reserve threshold',
+        'guard.reason.7d-reserve': '7-day remaining reached or fell below the reserve threshold',
+        'guard.reason.ok': 'Within reserve thresholds',
+
+        'guard.reason.quota-error': 'Forced fallback after a quota error',
+        'msg.guardSaved': 'Quota guard settings saved and now in effect; the model draft is unchanged.',
+        'msg.guardSavedWarn': 'Quota guard settings saved, but the backend returned a warning. Check the current status.',
+        'msg.guardDiscarded': 'Discarded unsaved guard edits.',
+        'error.guardSave': 'Could not save quota guard settings.',
+        'confirm.guardRefresh.title': 'Refresh and discard unsaved guard edits?',
+        'confirm.guardRefresh.body': 'This rereads the current status and resets unsaved edits on the guard page. The model configuration draft is unchanged.',
+        'confirm.guardRefresh.button': 'Refresh and discard',
+        'confirm.refreshBoth.title': 'Refresh and discard unsaved changes?',
+        'confirm.refreshBoth.body': 'This rereads the current status and discards both the model configuration draft and unsaved guard edits.',
+        'confirm.refreshBoth.button': 'Refresh and discard',
+        'confirm.guardExit.title': 'Leave and discard unsaved guard edits?',
+        'confirm.guardExit.body': 'Unsaved guard settings return to their currently saved values. The model configuration draft is unchanged.',
+        'confirm.guardExit.button': 'Leave and discard',
+        'confirm.exitBoth.title': 'Leave and discard unsaved changes?',
+        'confirm.exitBoth.body': 'Returning to chat discards the current model configuration draft and unsaved guard edits.',
+        'confirm.exitBoth.button': 'Leave and discard',
       },
     }
     function relayErrorText(error, t) {
@@ -590,6 +984,76 @@ function createRelayExport(draft, validation, signature, revision) {
           presets.length === 0 && sub(t('diag.noPresets')), runState.foreign ? box('dmr-callout warn', t('runtime.foreign')) : rt.issue && box('dmr-callout warn', rt.issue), sub(t('diag.cleanupNote'))),
         heading(t('diag.boundProviders')), box('dmr-card dmr-stack', ...data.providers.filter(p => used.includes(p.id)).map(p => item(p.id, (p.registered ? t('provider.registered') : t('provider.unregistered')) + ' · ' + p.auth))))
     }
+    function Guard({ data, t, form, dirty, conflict, check, busy, canSave, change, save, discard }) {
+      const snapshot = guardSnapshotView(data && data.quotaGuard)
+      const rule = guardRuleView(snapshot)
+      const statusKey = snapshot ? snapshot.status : 'unavailable'
+      const statusLabel = t('guard.status.' + statusKey)
+      const statusTone = !snapshot ? 'warn' : snapshot.status === 'ok' ? (rule.rule === 'trigger' ? 'warn' : 'good') : snapshot.status === 'disabled' ? '' : 'warn'
+      const formReady = !!snapshot && !!form
+      const locked = !snapshot || snapshot.canSave !== true
+      const result = check || (formReady ? validateGuardForm(form) : { ok: false, errors: {} })
+      const errorOf = name => result.errors && result.errors[name] ? t('guard.error.' + result.errors[name]) : ''
+      const errorsFor = name => errorOf(name) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorOf(name)) : null
+      const ruleLabel = rule.rule === 'clear' ? t('guard.ruleClear') : rule.rule === 'trigger' ? t('guard.ruleTrigger') : rule.rule === 'disabled' ? t('guard.ruleDisabled') : rule.rule === 'unknown' ? t('guard.ruleUnknown') : t('guard.ruleUnavailable')
+      const ruleTone = rule.rule === 'clear' ? 'good' : rule.rule === 'trigger' ? 'warn' : rule.rule === 'unavailable' ? 'warn' : ''
+      const pressure = snapshot && snapshot.pressure ? snapshot.pressure : null
+      const triggerReason = pressure && pressure.over === true ? guardReasonText(pressure.reason, t) : ''
+      const fallback = snapshot ? snapshot.fallback : GUARD_DEFAULTS.fallback
+      const fallbackText = [fallback.provider, fallback.model].filter(Boolean).join(' / ') + (fallback.reasoningEffort ? ' ' + fallback.reasoningEffort : '')
+      const routeShort = route => route ? [route.provider, route.model, route.reasoningEffort].filter(Boolean).join(' / ') : t('guard.unknown')
+      const metric = (label, value) => box('dmr-guard-metric', sub(label), strong(value))
+      const saveTitle = locked ? t('guard.saveDisabled.readOnly') : conflict ? t('guard.saveDisabled.conflict') : !result.ok ? t('guard.saveDisabled.invalid') : !dirty ? t('guard.saveDisabled.unchanged') : t('guard.saveHint')
+      const statusFacts = snapshot ? box('dmr-stack dmr-guard-section',
+        box('dmr-fact', sub(t('guard.currentPath')), h('code', { className: 'dmr-guard-path' }, snapshot.settings.quotasPath)),
+        box('dmr-fact', sub(t('guard.fallbackTitle')), h('span', { className: 'dmr-guard-route' }, fallbackText)),
+        box('dmr-fact', sub(t('guard.guardedProviders')), snapshot.guardedProviders.length > 0 ? wrap(...snapshot.guardedProviders.map(id => badge(id, 'blue'))) : sub(t('guard.noGuardedProviders')))) : null
+      const lastSwitch = snapshot ? box('dmr-stack dmr-guard-section',
+        box('dmr-heading', strong(t('guard.lastSwitchTitle'))),
+        snapshot.lastSwitch ? box('dmr-stack',
+          box('dmr-fact', sub(t('guard.lastSwitchAt')), h('span', null, snapshot.lastSwitch.at || t('guard.unknown'))),
+          box('dmr-fact', sub(t('guard.lastSwitchRoute')), wrap(h('span', null, routeShort(snapshot.lastSwitch.from)), glyph('next', 13), h('span', null, routeShort(snapshot.lastSwitch.to)))),
+          box('dmr-fact', sub(t('guard.lastSwitchReason')), h('span', null, guardReasonText(snapshot.lastSwitch.reason, t) || t('guard.unknown'))),
+          box('dmr-fact', sub(t('guard.lastSwitchMode')), badge(snapshot.lastSwitch.forced ? t('guard.lastSwitchForced') : t('guard.lastSwitchAuto'), snapshot.lastSwitch.forced ? 'warn' : 'blue')),
+          sub(t('guard.lastSwitchNote'))) : box('dmr-stack', sub(t('guard.lastSwitchNone')), sub(t('guard.lastSwitchNote')))) : null
+      return box('dmr-stack',
+        heading(t('guard.heading'), wrap(badge(t('guard.optionalBadge'), 'blue'), badge(statusLabel, statusTone))),
+        box('dmr-card dmr-stack dmr-guard-intro',
+          h('p', null, t('guard.intro')), h('p', null, t('guard.scope')), h('p', null, t('guard.immediate')), h('p', null, t('guard.afterFallback')), h('p', null, t('guard.edges'))),
+        box('dmr-card dmr-stack',
+          box('dmr-heading', wrap(strong(t('guard.settingsTitle')), badge(t('guard.formBadge'), 'blue'), dirty && badge(t('guard.unsaved'), 'warn')), !dirty && formReady && !locked && result.ok ? badge(t('guard.savedState'), 'good') : null),
+          sub(t('guard.saveHint')),
+          conflict ? box('dmr-callout warn dmr-stack', strong(t('guard.conflictTitle')), sub(t('guard.conflictBody')), wrap(btn(t('action.reloadGuard'), discard, { icon: 'refresh', disabled: busy }))) : null,
+          !snapshot ? box('dmr-callout warn', t('guard.unavailableBackend')) : null,
+          formReady ? box('dmr-stack',
+            field(t('guard.enabled'), h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: !!form.enabled, disabled: locked || busy, onChange: e => change(f => { f.enabled = e.target.checked }) }), h('span', null, form.enabled ? t('guard.enabledOn') : t('guard.enabledOff'))), t('guard.enabledHint')),
+            box('dmr-guard-grid',
+              field(t('guard.reserve5h'), h(Fragment, null, input(form.reserve5hPercent, v => change(f => { f.reserve5hPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-invalid': errorOf('reserve5hPercent') ? 'true' : undefined }), errorsFor('reserve5hPercent')), t('guard.reserveHint')),
+              field(t('guard.reserve7d'), h(Fragment, null, input(form.reserve7dPercent, v => change(f => { f.reserve7dPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-invalid': errorOf('reserve7dPercent') ? 'true' : undefined }), errorsFor('reserve7dPercent')), t('guard.reserveHint'))),
+            field(t('guard.pathLabel'), h(Fragment, null, input(form.quotasPath, v => change(f => { f.quotasPath = v }), { placeholder: t('guard.pathPlaceholder'), maxLength: 4096, disabled: locked || busy, 'aria-invalid': errorOf('quotasPath') ? 'true' : undefined }), errorsFor('quotasPath')), t('guard.pathHint')),
+            result.errors && result.errors.form ? box('dmr-callout warn', t('guard.error.' + result.errors.form)) : null) : snapshot ? box('dmr-callout warn', t('guard.error.invalid')) : null,
+          locked && snapshot ? box('dmr-callout warn', t('guard.saveDisabled.readOnly')) : null,
+          wrap(btn(t('action.saveGuard'), save, { kind: 'primary', icon: 'save', disabled: !canSave || busy, title: saveTitle }), btn(t('action.discardGuard'), discard, { kind: 'quiet', disabled: !dirty || busy }))),
+        box('dmr-card dmr-stack',
+          box('dmr-heading', strong(t('guard.statusTitle')), badge(statusLabel, statusTone)),
+          snapshot ? box('dmr-stack',
+            snapshot.status === 'ok'
+              ? box('dmr-stack',
+                  pressure ? box('dmr-guard-metrics',
+                    metric(t('guard.accounts'), pressure.accounts === null ? t('guard.unknown') : t('guard.accountsValue', { count: pressure.accounts })),
+                    metric(t('guard.best5h'), pressure.best5hRemaining === null ? t('guard.unknown') : t('guard.percentValue', { value: pressure.best5hRemaining })),
+                    metric(t('guard.best7d'), pressure.best7dRemaining === null ? t('guard.unknown') : t('guard.percentValue', { value: pressure.best7dRemaining }))) : null,
+                  box('dmr-wrap', sub(t('guard.ruleTitle')), badge(ruleLabel, ruleTone), triggerReason ? sub(t('guard.ruleReason', { reason: triggerReason })) : null),
+                  sub(t('guard.heldNote')))
+              : box('dmr-stack',
+                  snapshot.status === 'disabled' ? box('dmr-callout', t('guard.disabledNote')) : snapshot.status === 'storage-unavailable' ? box('dmr-callout warn', t('guard.storageUnavailableNote')) : box('dmr-callout warn dmr-stack', strong(t('guard.unavailableTitle')), sub(t('guard.unavailableNote'))),
+                  box('dmr-wrap', sub(t('guard.ruleTitle')), badge(ruleLabel, ruleTone))),
+            snapshot.issue ? box('dmr-callout warn dmr-stack', strong(t('guard.issueTitle')), sub(snapshot.issue)) : null,
+            statusFacts) : box('dmr-callout warn', t('guard.unavailableBackend')),
+          lastSwitch
+        )
+      )
+    }
     function Center({ ctx, t, props, call }) {
       const selectSession = props.useSessions
       const session = typeof selectSession === 'function' ? selectSession(s => Object.values((s && s.byId) || {}).find(v => v && v.retainedBy && v.retainedBy.mainView > 0)?.id) : undefined
@@ -605,12 +1069,17 @@ function createRelayExport(draft, validation, signature, revision) {
       const [adding, setAdding] = useState(false)
       const [validation, setValidation] = useState(null)
       const [importPreview, setImportPreview] = useState(null)
+      const [guardForm, setGuardForm] = useState(null)
+      const [guardBaseRevision, setGuardBaseRevision] = useState(null)
       const bodyRef = useRef(null)
       const lock = useRef(false)
       const dataRef = useRef(null)
       const draftRef = useRef(null)
       const dirtyRef = useRef(false)
       const validationRef = useRef(null)
+      const guardRef = useRef(null)
+      const guardDirtyRef = useRef(false)
+      const guardBaseRevisionRef = useRef(null)
       const fileRef = useRef(null)
       const downloadRef = useRef(null)
       const mountedRef = useRef(true)
@@ -626,6 +1095,12 @@ function createRelayExport(draft, validation, signature, revision) {
       const runState = relayRunState(data)
       const runtimeForeign = runState.foreign
       const canApply = canSave && validated && !runtimeForeign && !busyKey && (dirty || runState.kind !== 'applied')
+      const guardSnapshot = data ? guardSnapshotView(data.quotaGuard) : null
+      const guardDraftState = reconcileGuardForm({ localForm: guardForm, baseRevision: guardBaseRevision, snapshot: guardSnapshot })
+      const guardDirty = guardDraftState.dirty
+      const guardConflict = guardDraftState.conflict
+      const guardCheck = guardForm && guardSnapshot ? validateGuardForm(guardForm) : { ok: false, settings: null, errors: {} }
+      const canSaveGuard = !!guardSnapshot && guardSnapshot.canSave === true && guardCheck.ok === true && guardDirty && !guardConflict && !busyKey
       const runBadge = runState.kind === 'applied' ? { text: t('status.applied'), tone: 'good' }
         : runState.kind === 'startup-failed' ? { text: t('status.startupFailed'), tone: 'warn' }
         : runState.kind === 'old-running' ? { text: t('status.oldRunning'), tone: 'warn' }
@@ -644,6 +1119,9 @@ function createRelayExport(draft, validation, signature, revision) {
       draftRef.current = draft
       dirtyRef.current = dirty
       validationRef.current = validation
+      guardRef.current = guardForm
+      guardDirtyRef.current = guardDirty
+      guardBaseRevisionRef.current = guardBaseRevision
       const report = (text, warn = false) => setMessage({ text, warn })
       const applyValidation = next => { validationRef.current = next; setValidation(next) }
       const errorText = error => error && error.message ? error.message : t('error.unknown')
@@ -657,9 +1135,18 @@ function createRelayExport(draft, validation, signature, revision) {
         finally { lock.current = false; if (mountedRef.current) setBusyKey(null) }
       }
 
-      async function snapshot(reset = false) {
-        const result = await call({ action: 'read', session })
-        if (!result || typeof result.config !== 'object') throw new Error(t('error.loadTitle'))
+      function applyGuardDraft(next) {
+        guardRef.current = next.form
+        guardDirtyRef.current = next.dirty
+        guardBaseRevisionRef.current = next.baseRevision
+        setGuardForm(next.form)
+        setGuardBaseRevision(next.baseRevision)
+      }
+
+      async function snapshot(reset = false, discardGuard = false) {
+        const raw = await call({ action: 'read', session })
+        if (!raw || typeof raw.config !== 'object') throw new Error(t('error.loadTitle'))
+        const result = { ...raw, quotaGuard: guardSnapshotView(raw.quotaGuard) }
         const hadData = !!dataRef.current
         if (!reset && dirtyRef.current && hadData && result.revision !== dataRef.current.revision) throw new Error(t('msg.externalChanged'))
         dataRef.current = result
@@ -673,12 +1160,18 @@ function createRelayExport(draft, validation, signature, revision) {
           setAdding(false)
           if (reset) setImportPreview(null)
         }
+        applyGuardDraft(reconcileGuardForm({
+          localForm: guardDirtyRef.current && !discardGuard ? guardRef.current : null,
+          baseRevision: guardBaseRevisionRef.current,
+          snapshot: result.quotaGuard,
+          discard: discardGuard,
+        }))
         return result
       }
 
       function refreshFromServer(reset = false, noticeKey = null) {
         return run('busy.read', async () => {
-          await snapshot(reset)
+          await snapshot(reset, reset)
           if (noticeKey) report(t(noticeKey), false)
         })
       }
@@ -701,6 +1194,43 @@ function createRelayExport(draft, validation, signature, revision) {
         setImportPreview(null)
       }
 
+      function changeGuard(fn) {
+        if (lock.current || !guardRef.current || !dataRef.current) return
+        const next = { ...guardRef.current }
+        fn(next)
+        const wasDirty = guardDirtyRef.current
+        const baseRevision = wasDirty ? guardBaseRevisionRef.current : (dataRef.current.quotaGuard ? dataRef.current.quotaGuard.revision : null)
+        applyGuardDraft(reconcileGuardForm({ localForm: next, baseRevision, snapshot: dataRef.current.quotaGuard }))
+        setMessage(null)
+        setConfirm(null)
+      }
+
+      function discardGuard() {
+        if (lock.current || !dataRef.current) return
+        applyGuardDraft(reconcileGuardForm({ snapshot: dataRef.current.quotaGuard, discard: true }))
+        report(t('msg.guardDiscarded'), false)
+      }
+
+      function saveGuard() {
+        if (lock.current || !dataRef.current || !dataRef.current.quotaGuard) return
+        const state = reconcileGuardForm({ localForm: guardRef.current, baseRevision: guardBaseRevisionRef.current, snapshot: dataRef.current.quotaGuard })
+        if (state.conflict) { report(t('guard.saveDisabled.conflict'), true); return }
+        const payload = guardSavePayload(guardRef.current, { revision: guardBaseRevisionRef.current })
+        if (!payload) { report(t('guard.error.invalid'), true); return }
+        if (dataRef.current.quotaGuard.canSave !== true) { report(t('guard.saveDisabled.readOnly'), true); return }
+        return run('busy.guardSave', async () => {
+          const outcome = (await call(payload)) || {}
+          const latest = guardSnapshotView(outcome.quotaGuard)
+          if (!latest) throw new Error(t('error.guardSave'))
+          const merged = mergeGuardSnapshot(dataRef.current, latest)
+          dataRef.current = merged
+          setData(merged)
+          applyGuardDraft(reconcileGuardForm({ snapshot: latest }))
+          if (outcome.warn === true) report(outcome.message || t('msg.guardSavedWarn'), true)
+          else report(t('msg.guardSaved'), false)
+        })
+      }
+
       function go(id, part) {
         if (lock.current) return
         if (part) setSection(part)
@@ -714,12 +1244,20 @@ function createRelayExport(draft, validation, signature, revision) {
 
       function requestExit() {
         if (lock.current) return
-        if (dirtyRef.current) setConfirm({ kind: 'exit' }); else exitCenter()
+        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current
+        if (draftEdited && guardEdited) setConfirm({ kind: 'exitBoth' })
+        else if (draftEdited) setConfirm({ kind: 'exit' })
+        else if (guardEdited) setConfirm({ kind: 'guardExit' })
+        else exitCenter()
       }
 
       function requestRefresh() {
         if (lock.current) return
-        if (dirtyRef.current) setConfirm({ kind: 'refresh' }); else refreshFromServer(false)
+        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current
+        if (draftEdited && guardEdited) setConfirm({ kind: 'refreshBoth' })
+        else if (draftEdited) setConfirm({ kind: 'refresh' })
+        else if (guardEdited) setConfirm({ kind: 'guardRefresh' })
+        else refreshFromServer(false)
       }
 
       function discardDraft() {
@@ -752,7 +1290,7 @@ function createRelayExport(draft, validation, signature, revision) {
         if (!canSave || lock.current || !draftRef.current || !dataRef.current) return
         return run('busy.saveDraft', async () => {
           const outcome = (await call({ action: 'save', saveOnly: true, config: draftRef.current, revision: dataRef.current.revision })) || {}
-          const fresh = await snapshot(true)
+          const fresh = await snapshot(true, false)
           const freshKind = relayRunState(fresh).kind
           if (outcome.warn === true) report(outcome.message || (freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied')), true)
           else if (freshKind === 'applied') report(t('msg.draftSavedApplied'), false)
@@ -768,7 +1306,7 @@ function createRelayExport(draft, validation, signature, revision) {
           const ok = validationRef.current && validationRef.current.ok === true && validationRef.current.signature === signature && validationRef.current.revision === dataRef.current.revision
           if (!ok) { report(t('apply.needValidate'), true); return }
           const outcome = (await call({ action: 'save', saveOnly: false, config: draftRef.current, revision: dataRef.current.revision })) || {}
-          const fresh = await snapshot(true)
+          const fresh = await snapshot(true, false)
           const freshKind = relayRunState(fresh).kind
           if (outcome.warn === true) report(outcome.message || (freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied')), true)
           else if (freshKind !== 'applied') report(freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied'), true)
@@ -780,7 +1318,7 @@ function createRelayExport(draft, validation, signature, revision) {
         if (!canUndo || lock.current || !dataRef.current) return
         return run('busy.undo', async () => {
           const outcome = (await call({ action: 'undo', revision: dataRef.current.revision })) || {}
-          const fresh = await snapshot(true)
+          const fresh = await snapshot(true, false)
           const freshKind = relayRunState(fresh).kind
           if (outcome.warn === true) report(outcome.message || (freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied')), true)
           else if (freshKind !== 'applied') report(freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied'), true)
@@ -798,8 +1336,8 @@ function createRelayExport(draft, validation, signature, revision) {
         if (kind === 'apply') applyDraft()
         else if (kind === 'undo') undoChange()
         else if (kind === 'discard') discardDraft()
-        else if (kind === 'refresh') refreshFromServer(true)
-        else if (kind === 'exit') exitCenter()
+        else if (kind === 'refresh' || kind === 'refreshBoth' || kind === 'guardRefresh') refreshFromServer(true)
+        else if (kind === 'exit' || kind === 'exitBoth' || kind === 'guardExit') exitCenter()
         else if (kind === 'import' && fileRef.current) fileRef.current.click()
       }
 
@@ -864,11 +1402,11 @@ function createRelayExport(draft, validation, signature, revision) {
       }, [session])
 
       useEffect(() => {
-        if (!dirty) return undefined
+        if (!dirty && !guardDirty) return undefined
         const handler = event => { event.preventDefault(); event.returnValue = '' }
         window.addEventListener('beforeunload', handler)
         return () => window.removeEventListener('beforeunload', handler)
-      }, [dirty])
+      }, [dirty, guardDirty])
 
       useEffect(() => {
         if (!confirm) return undefined
@@ -933,6 +1471,8 @@ function createRelayExport(draft, validation, signature, revision) {
           )
         }
 
+        if (page === 'guard') return h(Guard, { data, t, form: guardForm, dirty: guardDirty, conflict: guardConflict, check: guardCheck, busy: !!busyKey, canSave: canSaveGuard, change: changeGuard, save: saveGuard, discard: discardGuard })
+
         if (page === 'diagnostics') return h(Diagnostics, { data, t })
 
         if (page === 'models') {
@@ -988,11 +1528,11 @@ function createRelayExport(draft, validation, signature, revision) {
         )
       }
 
-      const tabs = [['overview', t('nav.overview')], ['models', t('nav.models')], ['modes', t('nav.modes')], ['diagnostics', t('nav.diagnostics')]]
+      const tabs = [['overview', t('nav.overview')], ['models', t('nav.models')], ['modes', t('nav.modes')], ['guard', t('nav.guard')], ['diagnostics', t('nav.diagnostics')]]
       let content = null
       if (!draft) content = box('dmr-card dmr-empty dmr-stack', strong(busyKey ? t('busy.read') : t('error.loadTitle')), sub(t('error.loadBody')), busyKey && h('progress', { 'aria-label': busy }), !busyKey && wrap(btn(t('action.retry'), () => refreshFromServer(false), { icon: 'refresh' })))
       else content = pageContent()
-      const footerVisible = !!draft || !!busyKey || !!message || !!confirm
+      const footerVisible = !!busyKey || !!message || !!confirm || (!!draft && page !== 'guard')
       const label = t('action.close')
       return h('section', { className: 'dmr-center', 'aria-label': t('title') },
         h('style', null, css),
@@ -1010,7 +1550,7 @@ function createRelayExport(draft, validation, signature, revision) {
           confirm && !busyKey ? h('div', { className: 'dmr-confirm', role: 'alertdialog', 'aria-label': t('confirm.' + confirm.kind + '.title') },
             box('dmr-description', strong(t('confirm.' + confirm.kind + '.title')), sub(t('confirm.' + confirm.kind + '.body'))),
             wrap(btn(t('action.cancel'), () => setConfirm(null), { autoFocus: true }), btn(t('confirm.' + confirm.kind + '.button'), acceptConfirm, { kind: confirm.kind === 'discard' ? '' : 'primary' }))) :
-          (draft && data && box('dmr-actions',
+          (draft && data && page !== 'guard' && box('dmr-actions',
             box('dmr-actions-status', wrap(
               ...statusBadges,
               dirty && btn(t('action.discard'), requestDiscard, { kind: 'quiet', disabled: !!busyKey })

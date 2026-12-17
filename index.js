@@ -10,6 +10,7 @@
 import { openProfileStore, Notice, CONFLICT_MESSAGE, READ_ONLY_MESSAGE } from './lib/store.js'
 import { runtime } from './lib/runtime.js'
 import { directory, capabilities, probe, validate, logins } from './lib/providers.js'
+import { createQuotaGuard } from './lib/quota-guard.js'
 
 export const inject = ['connection', 'agentPresets', 'agents', 'commands', 'tools', 'llm']
 
@@ -66,7 +67,7 @@ function withoutInstructions(config) {
   return copy
 }
 
-export async function apply(ctx) {
+export async function apply(ctx, options = {}) {
   const store = await openProfileStore(ctx)
   const engine = runtime(ctx)
   const auth = logins(ctx)
@@ -75,6 +76,7 @@ export async function apply(ctx) {
   let testing = false
   let offTool = null
   let offRoute = null
+  let quotaGuard = null
 
   ctx.effect(() => async () => {
     lifetime.abort()
@@ -84,6 +86,7 @@ export async function apply(ctx) {
     try { if (typeof offRoute === 'function') await offRoute() } catch {}
     try { if (typeof offTool === 'function') await offTool() } catch {}
     try { await writing } catch {}
+    try { if (quotaGuard) await quotaGuard.dispose() } catch {}
     try { await store.close() } catch {}
     await engine.dispose()
   }, 'model relay center')
@@ -128,6 +131,7 @@ export async function apply(ctx) {
         issue: status.issue || view.issue,
       },
       diagnostic: withDirectory ? engine.diagnostic(session) : null,
+      quotaGuard: quotaGuard.view(),
     }
   }
 
@@ -199,6 +203,22 @@ export async function apply(ctx) {
     }
   }
 
+  // The optional Magpie Codex quota guard owns a separate profile storage
+  // domain and only acts on relay presets managed by this runtime instance.
+  // It is attached after startup publication so binding listeners registered by
+  // guard.js always run first, then evaluates live sessions once.
+  {
+    const guardOptions = options && typeof options === 'object' && options.quotaGuard && typeof options.quotaGuard === 'object'
+      ? options.quotaGuard
+      : {}
+    quotaGuard = await createQuotaGuard(ctx, { ...guardOptions, runtime: engine })
+    refreshGuard()
+  }
+
+  function refreshGuard() {
+    try { if (quotaGuard) quotaGuard.refresh() } catch {}
+  }
+
   function enqueueWrite(task) {
     const run = writing.then(task, task)
     writing = run.then(() => {}, () => {})
@@ -247,6 +267,7 @@ export async function apply(ctx) {
     const previousResult = source.applied === null ? null : safeBuild(store, source.applied)
     let published = false
     try { published = await engine.publish(saved.result) } catch { published = false }
+    refreshGuard()
     if (!published) {
       return {
         message: (undo ? '已恢复上一版草稿，但新路由未应用；旧应用保持运行。' : '配置草稿已保存。新路由未应用，旧应用保持运行。') + '请查看运行诊断。',
@@ -268,14 +289,30 @@ export async function apply(ctx) {
       } catch {
         try { await engine.retract() } catch {}
       }
+      refreshGuard()
       return { message: '新配置尚未记录为已应用版本，已恢复原运行配置；请检查 DSH 持久化存储后重试。', warn: true }
     }
+    refreshGuard()
     return { message: (undo ? '已撤销并应用' : '已保存并应用') + '。请在新会话中选择接力预设。' }
+  }
+
+  async function handleGuardSave(input) {
+    for (const key of Object.keys(input)) {
+      if (key !== 'action' && key !== 'settings' && key !== 'revision') {
+        throw new Notice('参数无效：配额守卫保存只接受 settings 与 revision。')
+      }
+    }
+    if (typeof input.revision !== 'string' || input.revision.length === 0) {
+      throw new Notice('缺少有效的配额守卫设置版本，请重新载入后再保存。')
+    }
+    const snapshot = await quotaGuard.save(input.settings, input.revision)
+    return { message: '配额守卫设置已保存。', warn: false, quotaGuard: snapshot }
   }
 
   async function handle(input, signal) {
     signal.throwIfAborted()
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Notice('不支持的操作。')
+    if (input.action === 'guardSave') return handleGuardSave(input)
     if (input.action === 'login') return auth.begin(input.provider)
     if (input.action === 'authorization') return auth.update(input)
     if (input.action === 'model' || input.action === 'test') {

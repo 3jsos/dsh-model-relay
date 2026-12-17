@@ -1,12 +1,15 @@
 # 发行指南
 
-适用于 `dsh-model-relay` 的 `v1.0.0-beta.1`：MIT、GitHub 个人公开仓库 [3jsos/dsh-model-relay](https://github.com/3jsos/dsh-model-relay)。本版本是预发布，**不发布 npm**。本指南描述可复现的发行流程；CI 与 Release 的实际状态以仓库的 GitHub Actions 和 Releases 页面为准。
+适用于 `dsh-model-relay` 的 `v1.0.0-beta.2`：MIT、GitHub 个人公开仓库 [3jsos/dsh-model-relay](https://github.com/3jsos/dsh-model-relay)。本版本是预发布，**不发布 npm**。本指南描述可复现的发行流程；CI 与 Release 的实际状态以仓库的 GitHub Actions 和 Releases 页面为准。
+
+> **保留历史版本。** `v1.0.0-beta.1` 的标签、GitHub Release、资产与 CHANGELOG 条目保持原样：不删除、不移动、不改写，也不把 beta.1 的资产名复用为 beta.2。本指南未特别标注为历史的版本号、标签、资产名与命令均对应 `v1.0.0-beta.2`。
 
 ## 版本、标签与资产
 
-- `package.json` 的 `version` 为 `1.0.0-beta.1`，`private: true` 阻止 npm 发布，许可证为 MIT。
-- 发布标签固定为 `v1.0.0-beta.1`；打包预检要求标签等于 `v` 加包版本，`verify.mjs` 要求 `CHANGELOG.md` 包含对应版本条目。
-- 标签 `v1.0.0-beta.1` 的工作流成功后，GitHub Release 应附上 `dsh-model-relay-1.0.0-beta.1.tgz` 与 `dsh-model-relay-1.0.0-beta.1.tgz.sha256`。标签含连字符，发布脚本自动把该 Release 标为预发布。
+- `package.json` 的 `version` 为 `1.0.0-beta.2`，`private: true` 阻止 npm 发布，许可证为 MIT。
+- 发布标签固定为 `v1.0.0-beta.2`；打包预检要求标签等于 `v` 加包版本，`verify.mjs` 要求 `CHANGELOG.md` 包含对应版本条目。
+- 标签 `v1.0.0-beta.2` 的工作流成功后，GitHub Release 应附上 `dsh-model-relay-1.0.0-beta.2.tgz` 与 `dsh-model-relay-1.0.0-beta.2.tgz.sha256`。标签含连字符，发布脚本自动把该 Release 标为预发布。
+- 历史 `v1.0.0-beta.1` 的标签、Release、资产和 CHANGELOG 条目保留，供已有安装与回退使用；不要把新版本的资产写成 beta.1，也不要覆盖 beta.1 的发布。
 - README 安装地址中的 `<40位完整提交哈希>` 是供复制时替换的变量；仓库所有者和标签已写为本项目实际值。
 
 ## CI 与标签发布工作流
@@ -28,15 +31,15 @@ node build.mjs --check
 git diff --exit-code -- client.js
 node verify.mjs
 node cli.mjs check
-node tools/package.mjs --out dist
+node tools/package.mjs --tag v1.0.0-beta.2 --out dist
 npm pack --ignore-scripts --pack-destination dist
-node tools/package.mjs --sha256 --out dist
+node tools/package.mjs --sha256 --tag v1.0.0-beta.2 --out dist
 ```
 
-- `node build.mjs --check` 与 `git diff --exit-code -- client.js` 确认提交的 `client.js` 与 `panel.js`、`panel.css`、`register.mjs` 的确定性构建一致。`verify.mjs` 包含清单、零依赖、隐私/路径扫描和 Node 内置测试；离线、不调用模型、不安装插件、不改 Profile。
-- `tools/package.mjs --out dist` 只做包清单/许可/标签/输入预检；`npm pack --ignore-scripts` 只生成归档，不运行生命周期脚本、不发布；`--sha256` 检查 gzip 完整性并把校验和写入同目录 `.sha256`。归档应只含 `package.json` 的 `files` 所列入口与资源（`index.js`、`lib/`、`client.js`、`locale/`、`icon.svg`、cordis 补丁、README、LICENSE、示例、技能、CLI），不含 `tools/`、`dist/`、`.relay-backups/`、凭据或本机路径。
-- `dist/`、`.relay-backups/` 和本地产物已被忽略，不要提交；不要用 `npm publish`。检查 `git status`/`git diff`，确认待发布提交只包含预期变更。
-- 验证 `.sha256` 与归档一致：Linux 用 `sha256sum -c dsh-model-relay-1.0.0-beta.1.tgz.sha256`；Windows PowerShell 比较 `Get-FileHash .\dsh-model-relay-1.0.0-beta.1.tgz -Algorithm SHA256` 的小写十六进制与 `.sha256` 首列。
+- `node build.mjs --check` 与 `git diff --exit-code -- client.js` 确认提交的 `client.js` 与 `panel.js`、`panel.css`、`register.mjs` 的确定性构建一致。`verify.mjs` 包含清单、零依赖、隐私/路径扫描和 Node 内置测试；它要求 `docs/PROVIDERS.md`、`docs/RELEASE.md`、`SECURITY.md`、`lib/quota-guard.js` 与 `test/quota-guard.test.mjs` 存在，校验 `lib/quota-guard.js` 可进程内加载及默认阈值/回退契约，并在同一进程加载全部 `test/*.test.mjs`（包括使用 `node:test` 的配额守卫测试）。它还要求 README 中链接的本地 Markdown 文档存在并列入打包白名单。离线、不调用模型、不安装插件、不改 Profile。
+- `tools/package.mjs --out dist` 只做包清单/许可/标签/输入预检；它要求 README 链接的本地 Markdown 文档均在 `files` 中，并确认 `lib/quota-guard.js` 等输入存在。`npm pack --ignore-scripts` 只生成归档，不运行生命周期脚本、不发布；`--sha256` 检查 gzip 完整性并把校验和写入同目录 `.sha256`。归档应只含 `package.json` 的 `files` 所列入口与资源（`index.js`、`lib/`（含 `lib/quota-guard.js`）、`client.js`、`locale/`、`icon.svg`、cordis 补丁、`README.md`、`SECURITY.md`、`LICENSE`、`docs/PROVIDERS.md`、`docs/RELEASE.md`、示例、技能、CLI），不含 `tools/`、`dist/`、`.relay-backups/`、测试、凭据或本机路径。
+- `dist/`、`.relay-backups/` 和本地产物已被忽略，不要提交；不要用 `npm publish`。检查 `git status`/`git diff`，确认待发布提交只包含预期变更。隐私/路径扫描对新增的运行时、测试和文档同样生效，不要为通过检查而削弱规则或跳过文件。
+- 验证 `.sha256` 与归档一致：Linux 用 `sha256sum -c dsh-model-relay-1.0.0-beta.2.tgz.sha256`；Windows PowerShell 比较 `Get-FileHash .\dsh-model-relay-1.0.0-beta.2.tgz -Algorithm SHA256` 的小写十六进制与 `.sha256` 首列。
 
 ### 可选的离线本机环境检查
 
@@ -46,7 +49,8 @@ node tools/package.mjs --sha256 --out dist
 pwsh -NoProfile -File tools/check-desktop.ps1 [-Config <relay.json>] [-Json]
 ```
 
-它通过 Desktop 的 Electron-as-Node 与安装包原生解析器，核对仓库的 cordis 补丁、编译后的接力预设和嵌套工具声明，并在隔离的临时存储根上验证 `lib/store.js` 的 `storageDomain` 打开/读写/关闭/重开契约；不联网、不访问真实 Profile、不请求模型、不激活 Host、不启动服务，临时目录用后清理。它只在已准备好的桌面环境提供额外本机证据，不能替代上面的可复现检查、CI 或真实调用验证；缺少该环境时跳过，不写成“已通过”。
+它通过 Desktop 的 Electron-as-Node 与安装包原生解析器，核对仓库的 cordis 补丁、编译后的接力预设和嵌套工具声明，并在隔离的临时存储根上验证 `lib/store.js` 的 `storageDomain` 打开/读写/关闭/重开契约，同时通过 `lib/quota-guard.js` 的 `openGuardStore` 真实打开配额守卫独立的 `_guard` 存储域，核对双域并存、守卫设置保存/重开及缺失存储时的只读降级；不联网、不访问真实 Profile、不请求模型、不激活 Host、不启动服务，临时目录用后清理。该可选检查验证原生双域存储契约，但不执行配额守卫的策略评估、监听、轮询或模型切换（这些由 `test/quota-guard.test.mjs` 的进程内测试覆盖）；`check-desktop.ps1` 的调用方式无需改变。它只在已准备好的桌面环境提供额外本机证据，不能替代上面的可复现检查、CI 或真实调用验证；缺少该环境时跳过，不写成“已通过”。
+
 ### DSH 内手工验收（建议在一次性测试 Profile 中做）
 
 自动检查之外，发布前应由维护者在受支持的 DSH 测试 Profile 中确认关键路径；未实测的项目在发布说明中标注未验证，不写成成功。
@@ -54,35 +58,70 @@ pwsh -NoProfile -File tools/check-desktop.ps1 [-Config <relay.json>] [-Json]
 1. 本地目录安装并启用后，侧栏出现“模型协作中心”；首次打开没有已应用的接力预设，默认示例只是草稿。
 2. 未修正示例提供商/模型前校验会报问题；改为实际可用的提供商、模型 ID 与受支持推理强度后通过校验。“保存草稿”在刷新后保留但不注册预设；“保存并应用”后新会话才可选接力预设，已有会话保留原绑定。
 3. 导入旧 v1 JSON 只生成草稿预览，凭据被拒绝；仅通过校验且未再改动的草稿可导出；历史撤销、运行诊断和 `/relay_status` 与界面结果一致。
-4. 只读角色拒绝写入/执行/派工；`execute` 在沙箱与审批内运行；首次请求的主模型绑定与阻止行为符合提示。实际工具/模型可用性以当前 DSH 注册和权限为准。
-5. 停用/卸载释放本插件注册，但同 Profile 的 `storageDomain` 草稿、已应用和历史保留；重新启用/安装会恢复最后明确应用过的版本。若发生外部 `relay-*` 或 `relay_status` 冲突，插件不覆盖对方。
-6. 只有测试预算明确允许时才点“测试连接”或真实模型请求：测试会发 `Reply OK.`（最多 32 个输出令牌），会计费且不包含会话内容；未执行真实调用时明确写“未做真实模型调用验证”。
+4. 如安装的构建包含配额守卫：打开“配额守卫”页，核对默认启用、5 小时与 7 天阈值均为 5%，保存设置后即时生效且刷新后保持，不改变模型草稿、已应用配置或应用历史。用本地测试快照核对阈值判断与 `held` 账号排除，确认守卫只对由本插件托管、当前 provider 为 `magpie-responses` 或 `magpie` 且所选模型 ID 以 `codex/` 开头的接力会话生效；触发后回退到固定的 `deepseek-account / deepseek-flash / reasoningEffort high`，不自动升回；快照缺失、不可读、无效或无法确认回退目标时 fail-open。手工验证时不要修改真实 Magpie 配额文件、不要使用真实密钥；它不读取、也不控制直接 API 或 Token Plan 的余额。
+5. 只读角色拒绝写入/执行/派工；`execute` 在沙箱与审批内运行；首次请求的主模型绑定与阻止行为符合提示。实际工具/模型可用性以当前 DSH 注册和权限为准。
+6. 停用/卸载释放本插件注册，但同 Profile 的 `storageDomain` 草稿、已应用、历史和独立的配额守卫设置保留；重新启用/安装会恢复最后明确应用过的版本。若发生外部 `relay-*` 或 `relay_status` 冲突，插件不覆盖对方。旧 `dsh-ai-collab` 的守卫保持独立，不由本插件停用；更新后的旧版本为 5/5，早期版本可能 15%。
+7. 只有测试预算明确允许时才点“测试连接”或真实模型请求：测试会发 `Reply OK.`（最多 32 个输出令牌），会计费且不包含会话内容；未执行真实调用时明确写“未做真实模型调用验证”。
 
-## 建仓与执行发布
+## 建仓、首次发布与后续同步
 
-`tools/publish.ps1` 是 Windows 上的 PowerShell 发布助手，下面的命令均用 `pwsh`（PowerShell 7）调用。它默认仅做本地只读预检；`-Publish` 才可能修改远程：仅当目标仓库尚不存在时，才在当前 `gh` 登录的个人账号下创建公开仓库，并推送 `main` 与标签；若已存在，只读检查并仅按允许条件补推。它不替代上面的本地验证，也不使用 npm 发布。
+### 首次发布脚本（仅用于历史性的 beta.1）
 
-**前置条件**：脚本**不**执行 `git init`、提交、打标签，也不调用 `gh repo create`。脚本从自身位置定位仓库根，要求：它是独立 Git 仓库根（不是父仓库子目录）；当前分支为 `main`，且 `main` 指向 HEAD；本地标签 `v1.0.0-beta.1` 已存在、解引用后指向 HEAD；工作区与索引干净（含未跟踪文件）；`package.json` 为 `dsh-model-relay@1.0.0-beta.1`、MIT、`private: true`；`LICENSE` 为 MIT；`release.yml` 在 `v*` 标签推送时触发；`node verify.mjs` 退出码 0 且验证后工作区、HEAD、标签未变。标签推送（而非本地打标签本身）才会触发 Release 工作流。
+`tools/publish.ps1` 是 Windows 上的 PowerShell 发布助手，需要时用 `pwsh`（PowerShell 7）调用。它保留的是首次建仓并发布 `1.0.0-beta.1` 时的流程与硬编码常量（`Version=1.0.0-beta.1`、`Tag=v1.0.0-beta.1`），**仅供首次发布 beta.1 使用，不适用于 beta.2 及后续版本；本次升级不修改该脚本。** 不要求为了 beta.2 绕过它或改写它的判定，后续版本使用下一节的显式 Git 步骤。
 
-| 参数 | 实际行为 |
+它默认仅做本地只读预检；`-Publish` 才可能修改远程：仅当目标仓库尚不存在时，才在当前 `gh` 登录的个人账号下创建公开仓库，并推送 `main` 与标签；若已存在，只读检查并仅按允许条件补推。它不替代本地验证，也不使用 npm 发布。脚本**不**执行 `git init`、提交或打标签；它要求独立 Git 仓库根（不是父仓库子目录）、当前分支为 `main` 且 `main` 指向 HEAD、本地标签 `v1.0.0-beta.1` 已存在且解引用后指向 HEAD、工作区与索引干净（含未跟踪文件）、`package.json` 为 `dsh-model-relay@1.0.0-beta.1` / MIT / `private: true`、`LICENSE` 为 MIT、`release.yml` 在 `v*` 标签推送时触发，以及 `node verify.mjs` 退出码 0 且验证后工作区、HEAD、标签未变。
+
+| 参数 | 实际行为（仅首次 beta.1） |
 | --- | --- |
 | 默认（无参数） | 仅本地只读预检与依赖诊断：不联网、不调用 `gh` 登录/API、不改 Git 或远端；执行仓库/分支/标签/干净度/`node verify.mjs` 等检查。 |
 | `-DryRun` | 严格离线：同一本地只读预检并打印完整发布计划；不调用 `gh` 认证/API、不访问网络、不改 Git 或远端。 |
 | `-InspectRemote` | 先做本地只读预检，再经 `gh` 自身认证只读查询当前登录名、目标仓库状态与远程计划；不创建、不推送、不改本地或远端。 |
-| `-Publish` | 交互确认后发布。先只读预检并显示登录名、公开目标与计划，再要求输入大写 `PUBLISH`；确认后再次只读复核本地仓库、登录账号与远端，通过后才执行。需要 `gh` 在 PATH 中、已登录且 `git` 可用。 |
+| `-Publish` | 交互确认后发布；确认后再次只读复核本地仓库、登录账号与远端。需要 `gh` 在 PATH 中、已登录且 `git` 可用。 |
 | `-Publish -Yes` | 仅与 `-Publish` 联用：表示用户已由调用入口明确确认，跳过脚本内确认；单独 `-Yes` 报错且不发布。 |
-| `-SelfTest` / `-SyntaxCheck` / `-Help` | 分别为临时目录离线夹具自检（真实 git/node，不访问真实 GitHub 或真实仓库）、PowerShell AST 语法检查（不访问仓库/网络）、帮助。 |
+| `-SelfTest` / `-SyntaxCheck` / `-Help` | 分别为临时目录离线夹具自检（不访问真实 GitHub 或真实仓库）、PowerShell AST 语法检查、帮助。 |
 
-发布模式开关 `-DryRun`、`-InspectRemote`、`-Publish`、`-SelfTest`、`-SyntaxCheck` 互斥，一次只能指定一个。
+发布模式开关 `-DryRun`、`-InspectRemote`、`-Publish`、`-SelfTest`、`-SyntaxCheck` 互斥，一次只能指定一个。默认预检和 `-DryRun` 不要求 `gh` 已安装或登录；`-InspectRemote`/`-Publish` 则要求 PATH 中有已登录的 `gh.exe`，缺失时以退出码 3 停止，未登录时提示由本人登录。
 
-默认预检和 `-DryRun` 不要求 `gh` 已安装或登录；缺少 `gh` 只提示，不算本地预检失败。成功退出码 0 只表示本地前置、Git/Node（以及 `verify.mjs`）通过，不代表远程可发布。`-InspectRemote`/`-Publish` 则要求 PATH 中有已登录的 `gh.exe`，缺失时以退出码 3 停止并给出安装指引，未登录时提示由本人登录。
+**首次脚本的远程边界：不适用于 beta.2 更新。** 它只允许远程为空，或只含 `main` 与指定标签且都指向本地 HEAD；其他分支或标签、不同提交、私有仓库、错误或非唯一的 `origin`、本地 Git URL 重写规则等一律拒绝，也不会删除、改名、改可见性或强推。对已经发布 beta.1 的仓库，远程存在历史 `v1.0.0-beta.1` 标签且 `main` 需要快进到 beta.2 提交，因此该脚本会拒绝继续；这是其只读、不覆盖设计的边界。不要为使用它而删除历史标签、改写 beta.1 或强推 `main`。
 
-1. 离线预检：`pwsh -NoProfile -File ./tools/publish.ps1`（或加 `-DryRun` 查看计划）；按输出修正到通过。准备远程操作时，确认 PATH 中有已登录的 `gh.exe`（可用 `gh auth status -h github.com` 核对）；登录只由本人完成，凭据留在 `gh` 的安全存储，不写进仓库或参数。
-2. 需要确认远端现状时运行 `pwsh -NoProfile -File ./tools/publish.ps1 -InspectRemote`；它只读，不创建、不推送，也不修改本地仓库或远端。
-3. 明确要发布时运行 `pwsh -NoProfile -File ./tools/publish.ps1 -Publish`，核对显示的登录名与公开目标并输入大写 `PUBLISH` 确认。若目标尚不存在，助手以当前已认证的个人账号调用 GitHub API 创建**公开**仓库 `dsh-model-relay`（`POST user/repos`，`private=false`），不初始化 README；若已存在，仅按下一段允许条件继续。它用显式规范 HTTPS URL 仅推送 `refs/heads/main` 与 `refs/tags/v1.0.0-beta.1`，不推送其他引用，不使用强推，不设置 upstream。若原有 `origin` 存在，它必须唯一且 fetch/push 都是当前登录名的规范 HTTPS 地址，否则在任何创建或推送前拒绝；仅在最终核对成功后（原本没有 `origin` 时）添加规范 `origin`。
-4. 在 GitHub Actions 查看 Release 工作流成功，确认 Release 为预发布且 `.tgz`、`.sha256` 两个资产齐全并匹配；确认仓库可见性和 MIT 许可证。已运行命令的实际输出与 Release 状态才算发布证据。
+### 后续版本（v1.0.0-beta.2 起）：先 main，再 tag
 
-**已有远程与失败处理（不覆盖）**：已有同名仓库必须是当前已验证登录名所有、公开、非 fork/归档/禁用/镜像，且当前账号有推送权限；引用状态只允许空仓库，或只含 `main` 与指定标签且都指向本地 HEAD（只缺标签时可补推；两者均已存在时不再推送）。其他分支或标签、不同提交、私有仓库、错误或非唯一的 `origin`、本地 Git URL 重写规则等一律拒绝；不能确认时也会拒绝。脚本不删除、不改名、不改可见性、不修改已有 remote、不覆盖远程引用、不提供强推路径；确认后若登录账号或远端状态变化也会再次拒绝。若标签已推送但工作流失败，优先提升版本并发布新的 beta 标签（同步更新版本、CHANGELOG 与资产名），而不是移动旧标签；重跑前先用 `-InspectRemote` 核对状态。已有 `main` 和标签、无需推送时不会产生新的标签推送事件，因此不会重新触发 Release 工作流。删除或改写错误的 GitHub Release/标签只能由维护者人工在 GitHub 处理，不是脚本或重试的自动行为。
+后续 beta 版本**不使用** `tools/publish.ps1`。在改动已由维护者审阅并提交到本地 `main`、本地验证全部通过后，按以下顺序显式同步到 GitHub；不要使用 `--force`、`--force-with-lease`、`--tags` 或 `--mirror`，不要删除、移动或覆盖已有的 `v1.0.0-beta.1` 标签、Release 或资产。所有命令在仓库根目录执行，只使用能验证 TLS 的规范 HTTPS `origin`。
+
+1. **确认本地提交、历史标签与远程地址。**
+
+```sh
+git status --short --branch
+git log --oneline --decorate -5
+git tag --list 'v1.0.0-beta.*'
+git rev-parse HEAD
+git rev-parse 'v1.0.0-beta.1^{commit}'
+git remote get-url origin
+git remote get-url --push origin
+```
+
+`main` 必须是 `v1.0.0-beta.1` 的后续提交（保留历史，不走强推）；`origin` 的 fetch/push 地址必须都是 `https://github.com/3jsos/dsh-model-relay.git`（可带 `.git` 后缀）。如需确认远端现状，可只读运行 `git ls-remote --heads --tags origin`，确认历史 `v1.0.0-beta.1` 仍在且 `main` 可快进；不要为了更新删除旧标签。若本地 `v1.0.0-beta.1` 不指向原发布提交、`main` 与远程分叉或 `origin` 不符合预期，停止并核对。
+
+2. **先推送 `main`。**
+
+```sh
+git push origin refs/heads/main:refs/heads/main
+```
+
+用显式 refspec 仅推送 `main`，不要添加 `--tags` 或 `--follow-tags`。如果远程拒绝（例如 non-fast-forward）、认证失败或出现 TLS 错误，停止并修复原因；不要强推，不要关闭 TLS 校验，也不要改用跳过证书验证的方式重试。推送成功后，在 GitHub Actions 等待 `check.yml` 在该 `main` 提交上成功，再执行下一步。
+
+3. **再创建并推送新标签（仅核对后）。**
+
+```sh
+git tag v1.0.0-beta.2
+git rev-parse 'v1.0.0-beta.2^{commit}'
+git rev-parse HEAD
+git push origin refs/tags/v1.0.0-beta.2:refs/tags/v1.0.0-beta.2
+```
+
+上面的 `git tag v1.0.0-beta.2` 仅在本地尚不存在 `v1.0.0-beta.2` 时执行；若已存在，必须先确认它解引用后指向当前 `HEAD`，否则停止，绝不移动标签。只推送这一个新标签，不推送其他标签，不修改 `v1.0.0-beta.1`。先 `main` 后标签保证主分支检查先行通过；标签推送（而非本地打标签本身）才触发 `release.yml`。
+
+4. **成功后核对，并保留 beta.1。** 按下一节确认 `v1.0.0-beta.2` 为预发布且 `.tgz`/`.sha256` 两个资产齐全、匹配，同时确认历史 `v1.0.0-beta.1` 的 Release、资产与标签仍在。
 
 ## 严格 TLS 校验
 
@@ -90,15 +129,17 @@ pwsh -NoProfile -File tools/check-desktop.ps1 [-Config <relay.json>] [-Json]
 
 - 不得设置 `NODE_TLS_REJECT_UNAUTHORIZED=0`、`GIT_SSL_NO_VERIFY=true`，不得对 `npm`/`pnpm` 设 `strict-ssl=false` 或使用跳过证书校验的参数；也不要通过忽略 `gh` 的 TLS 错误来继续。
 - CI 与常规本机使用系统信任库。必须在企业代理或自签 CA 后工作时，只把已验证的 CA 证书安装到系统信任库，或通过工具支持的显式 CA 配置（如 `NODE_EXTRA_CA_CERTS` 指向 CA 证书、`npm_config_cafile`、Git 的 `http.sslCAInfo`）信任它；保留主机名和有效期校验，不把私钥或客户端证书提交到仓库。
-- 任一步报告证书、主机名或代理 TLS 错误时应停止发布，修复信任链或网络后再试；不要关闭校验，也不要在失败后用另一套跳过校验的命令重试。`publish.ps1` 不关闭 TLS、不修改系统或全局 Git 配置；检测到本地 URL 重写规则即停止，TLS 失败只给修复建议，不提供跳过参数。
+- 任一步报告证书、主机名或代理 TLS 错误时应停止发布，修复信任链或网络后再试；不要关闭校验，也不要在失败后用另一套跳过校验的命令重试。发布脚本不关闭 TLS、不修改系统或全局 Git 配置；检测到本地 URL 重写规则即停止，TLS 失败只给修复建议，不提供跳过参数。
 
 ## 发布后核验与失败处理
 
 ```sh
+gh run list --workflow check.yml --branch main --limit 3
 gh run list --workflow release.yml
-gh release view v1.0.0-beta.1 --json isPrerelease,assets,url
+gh release view v1.0.0-beta.2 --json isPrerelease,assets,url,tagName
+gh release view v1.0.0-beta.1 --json isPrerelease,assets,url,tagName
 ```
 
-确认 Release 标为 prerelease，资产为 `dsh-model-relay-1.0.0-beta.1.tgz` 与 `.sha256`；下载后按上面的方法核对 SHA-256，再在 DSH 中按 README 的压缩包路径安装验证。SHA-256 只用于完整性与该资产一致性的核对，不是独立签名或来源证明。
+确认 beta.2 的 Release 标为 prerelease，资产为 `dsh-model-relay-1.0.0-beta.2.tgz` 与 `dsh-model-relay-1.0.0-beta.2.tgz.sha256`；历史 beta.1 的 Release、资产和标签仍保留。下载 beta.2 资产后按上面的方法核对 SHA-256，再在 DSH 中按 README 的压缩包路径安装验证。SHA-256 只用于完整性与该资产一致性的核对，不是独立签名或来源证明。
 
-若仓库已建立但工作流失败，不要在 GitHub 上强行覆盖：查看失败步骤，修复本地后按“远程失败不覆盖”处理。需要新版本时先修改 `package.json` 版本、`CHANGELOG.md`、重跑本地验证与预检，再用新的标签发布；不要复用或改写已推送标签对应的资产。若维护者判断需要删除错误的 GitHub Release/标签，那属于带审计的人工 GitHub 操作，不是本发布脚本或失败重试的自动行为。
+若 `main` 已推送但新标签推送失败：先只读核对远程标签状态，不要移动、删除或覆盖任何已有标签；若新标签尚未到达远程，可在修复原因后重新只推送该新标签；若标签已存在但指向其他提交，停止并核对。若标签已推送而 Release 工作流失败：不要在 GitHub 上强行覆盖该标签、Release 或资产；查看失败步骤，修复本地后提升版本（例如新的 beta 标签），同步更新 `package.json`、`CHANGELOG.md` 与本指南，重跑本地验证后再按“先 main 再 tag”发布新版本。需要新版本时不要复用或改写已推送标签对应的资产；`v1.0.0-beta.1` 始终作为历史保留。若维护者判断需要删除错误的 GitHub Release/标签，那属于带审计的人工 GitHub 操作，不是发布脚本或失败重试的自动行为。

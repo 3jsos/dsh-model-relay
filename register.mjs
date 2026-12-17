@@ -215,6 +215,192 @@ export function relayRunState(data) {
   return { kind, approved, appliedActive, draftActive, foreign }
 }
 
+export const GUARD_DEFAULTS = Object.freeze({
+  enabled: true,
+  reserve5hPercent: 5,
+  reserve7dPercent: 5,
+  quotasPath: '~/.config/magpie/quotas.json',
+  fallback: Object.freeze({ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }),
+})
+
+const GUARD_STATUSES = new Set(['ok', 'disabled', 'missing', 'invalid', 'unreadable', 'storage-unavailable'])
+const GUARD_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+const GUARD_SECRET_RE = /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\bBearer\s+[A-Za-z0-9._~+\/=-]{8,}/gi
+
+function guardText(value, max = 1000) {
+  return typeof value === 'string' ? value.slice(0, max) : ''
+}
+
+function guardCopy(value, max = 1000) {
+  return guardText(value, max).replace(GUARD_SECRET_RE, '…').replace(GUARD_EMAIL_RE, '…').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+}
+
+function guardPercent(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0 && value <= 100 ? value : fallback
+}
+
+function guardRemaining(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function guardRouteValue(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const provider = guardText(raw.provider, 128)
+  const model = guardText(raw.model, 256)
+  if (!provider && !model) return null
+  const route = { provider, model }
+  const effort = guardText(raw.reasoningEffort, 32)
+  if (effort) route.reasoningEffort = effort
+  return route
+}
+
+/** Project a backend quotaGuard snapshot onto display-safe fields only (never accounts or file text). */
+export function guardSnapshotView(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rawSettings = raw.settings && typeof raw.settings === 'object' && !Array.isArray(raw.settings) ? raw.settings : {}
+  const settings = {
+    enabled: rawSettings.enabled !== false,
+    reserve5hPercent: guardPercent(rawSettings.reserve5hPercent, GUARD_DEFAULTS.reserve5hPercent),
+    reserve7dPercent: guardPercent(rawSettings.reserve7dPercent, GUARD_DEFAULTS.reserve7dPercent),
+    quotasPath: guardText(rawSettings.quotasPath, 4096) || GUARD_DEFAULTS.quotasPath,
+  }
+  const status = GUARD_STATUSES.has(raw.status) ? raw.status : 'unreadable'
+  const pressureRaw = raw.pressure && typeof raw.pressure === 'object' && !Array.isArray(raw.pressure) ? raw.pressure : null
+  const pressure = pressureRaw ? {
+    over: pressureRaw.over === true,
+    accounts: typeof pressureRaw.accounts === 'number' && Number.isFinite(pressureRaw.accounts) && pressureRaw.accounts >= 0 ? Math.floor(pressureRaw.accounts) : null,
+    best5hRemaining: guardRemaining(pressureRaw.best5hRemaining),
+    best7dRemaining: guardRemaining(pressureRaw.best7dRemaining),
+    reason: guardCopy(pressureRaw.reason, 500),
+  } : null
+  const lastRaw = raw.lastSwitch && typeof raw.lastSwitch === 'object' && !Array.isArray(raw.lastSwitch) ? raw.lastSwitch : null
+  const lastSwitch = lastRaw ? {
+    at: guardText(lastRaw.at, 80),
+    from: guardRouteValue(lastRaw.from),
+    to: guardRouteValue(lastRaw.to),
+    reason: guardCopy(lastRaw.reason, 500),
+    forced: lastRaw.forced === true,
+  } : null
+  const providerSet = new Set()
+  if (Array.isArray(raw.guardedProviders)) {
+    for (const item of raw.guardedProviders) {
+      if (providerSet.size >= 32) break
+      if (typeof item === 'string' && item.length > 0 && item.length <= 128) providerSet.add(item)
+    }
+  }
+  return {
+    settings,
+    revision: guardText(raw.revision, 256),
+    canSave: raw.canSave === true,
+    guardedProviders: [...providerSet],
+    fallback: guardRouteValue(raw.fallback) || { provider: GUARD_DEFAULTS.fallback.provider, model: GUARD_DEFAULTS.fallback.model, reasoningEffort: GUARD_DEFAULTS.fallback.reasoningEffort },
+    status,
+    issue: guardCopy(raw.issue, 1000),
+    pressure,
+    lastSwitch,
+  }
+}
+
+/** Convert saved guard settings into editable local form values (numeric inputs stay strings). */
+export function guardFormFromSettings(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null
+  const text = (value, fallback) => typeof value === 'number' && Number.isFinite(value) ? String(value) : String(fallback)
+  return {
+    enabled: settings.enabled !== false,
+    reserve5hPercent: text(settings.reserve5hPercent, GUARD_DEFAULTS.reserve5hPercent),
+    reserve7dPercent: text(settings.reserve7dPercent, GUARD_DEFAULTS.reserve7dPercent),
+    quotasPath: typeof settings.quotasPath === 'string' ? settings.quotasPath : GUARD_DEFAULTS.quotasPath,
+  }
+}
+
+/** Validate the untrusted local guard form; never returns settings unless every field is valid. */
+export function validateGuardForm(form) {
+  if (!form || typeof form !== 'object' || Array.isArray(form)) {
+    return { ok: false, settings: null, errors: { form: 'invalid' } }
+  }
+  const errors = {}
+  const percent = (raw, field) => {
+    const value = typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : typeof raw === 'string' ? raw.trim() : ''
+    if (!/^\d{1,3}$/.test(value)) { errors[field] = 'integer'; return null }
+    const parsed = Number(value)
+    if (parsed < 0 || parsed > 100) { errors[field] = 'range'; return null }
+    return parsed
+  }
+  const reserve5hPercent = percent(form.reserve5hPercent, 'reserve5hPercent')
+  const reserve7dPercent = percent(form.reserve7dPercent, 'reserve7dPercent')
+  const quotasPath = typeof form.quotasPath === 'string' ? form.quotasPath.trim() : ''
+  if (!quotasPath) errors.quotasPath = 'required'
+  else if (/[\u0000-\u001f\u007f]/.test(quotasPath)) errors.quotasPath = 'control'
+  else if (quotasPath.length > 4096) errors.quotasPath = 'limit'
+  else if (quotasPath.startsWith('\\\\') || quotasPath.startsWith('//') || /^\\(?:\?\?|\.|Device(?:\\|$)|GLOBAL\?\?(?:\\|$))/i.test(quotasPath)) errors.quotasPath = 'unsafe'
+  if (Object.keys(errors).length > 0) return { ok: false, settings: null, errors }
+  return {
+    ok: true,
+    settings: {
+      enabled: form.enabled !== false,
+      reserve5hPercent,
+      reserve7dPercent,
+      quotasPath,
+    },
+    errors: {},
+  }
+}
+
+/** Build the guardSave RPC payload from valid local input and the current guard revision. */
+export function guardSavePayload(form, quotaGuard) {
+  const checked = validateGuardForm(form)
+  if (!checked.ok) return null
+  if (!quotaGuard || typeof quotaGuard !== 'object' || typeof quotaGuard.revision !== 'string') return null
+  return { action: 'guardSave', settings: checked.settings, revision: quotaGuard.revision }
+}
+
+/** Merge a fresh guard snapshot into read data without altering config, draft, or other fields. */
+export function mergeGuardSnapshot(data, quotaGuard) {
+  const safe = guardSnapshotView(quotaGuard)
+  if (!data || typeof data !== 'object' || !safe) return data
+  return { ...data, quotaGuard: safe }
+}
+
+/** Derive the rule badge state from a guard snapshot; unavailable data never becomes a trigger. */
+export function guardRuleView(snapshot) {
+  const guard = snapshot && typeof snapshot === 'object' ? snapshot : null
+  if (!guard) return { status: 'unavailable', rule: 'unavailable', tone: 'warn', canTrigger: false }
+  if (guard.status === 'ok') {
+    const pressure = guard.pressure && typeof guard.pressure === 'object' ? guard.pressure : null
+    if (!pressure) return { status: 'ok', rule: 'unknown', tone: '', canTrigger: false }
+    return {
+      status: 'ok',
+      rule: pressure.over === true ? 'trigger' : 'clear',
+      tone: pressure.over === true ? 'warn' : 'good',
+      canTrigger: true,
+    }
+  }
+  if (guard.status === 'disabled') return { status: 'disabled', rule: 'disabled', tone: '', canTrigger: false }
+  return { status: guard.status, rule: 'unavailable', tone: 'warn', canTrigger: false }
+}
+
+/**
+ * Reconcile a read/saved guard snapshot with local edits. Unsaved local edits keep
+ * the guard revision they started from, so a concurrent server-side update is shown
+ * as a conflict instead of being overwritten by a stale save.
+ */
+export function reconcileGuardForm({ localForm = null, baseRevision = null, snapshot = null, discard = false } = {}) {
+  const safe = guardSnapshotView(snapshot)
+  const incomingForm = safe ? guardFormFromSettings(safe.settings) : null
+  const incomingRevision = safe ? safe.revision : null
+  if (!localForm || !incomingForm || discard) {
+    return { form: incomingForm, baseRevision: incomingRevision, dirty: false, conflict: false }
+  }
+  const dirty = stableStringify(localForm) !== stableStringify(incomingForm)
+  if (!dirty) return { form: incomingForm, baseRevision: incomingRevision, dirty: false, conflict: false }
+  return {
+    form: { ...localForm },
+    baseRevision,
+    dirty: true,
+    conflict: typeof baseRevision === 'string' && baseRevision !== incomingRevision,
+  }
+}
+
 /** Stable JSON for draft comparison and validation fingerprints. */
 export function stableStringify(value) {
   if (value === undefined) return 'null'

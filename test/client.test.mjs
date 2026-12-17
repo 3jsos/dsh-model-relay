@@ -13,6 +13,14 @@ import {
   RelayFormatError,
   RELAY_IMPORT_LIMIT,
   RELAY_EXPORT_NAME,
+  GUARD_DEFAULTS,
+  guardSnapshotView,
+  guardFormFromSettings,
+  validateGuardForm,
+  guardSavePayload,
+  mergeGuardSnapshot,
+  guardRuleView,
+  reconcileGuardForm,
 } from '../register.mjs'
 import { buildClientSource, checkClient } from '../build.mjs'
 
@@ -191,6 +199,240 @@ assert.equal(client.includes("freshKind !== 'applied'"), true, 'apply/undo succe
 assert.equal(client.includes('outcome.warn === true || relayRunState(fresh)'), false, 'backend success message must not bypass fresh run-state checks')
 pass('approved+inactive is startup-failed, approved+active is applied, old active is old-running; panel consumes the resolver')
 
+
+// 4. Magpie Codex quota guard: defaults, validation, RPC payload, snapshot privacy and trigger states
+const guardDefaultSettings = { enabled: true, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json' }
+const guardEditable = guardFormFromSettings(guardDefaultSettings)
+assert.deepEqual(guardEditable, { enabled: true, reserve5hPercent: '5', reserve7dPercent: '5', quotasPath: '~/.config/magpie/quotas.json' }, 'guard defaults must be enabled 5%/5% at the default Magpie path')
+assert.deepEqual(GUARD_DEFAULTS.fallback, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+assert.equal(GUARD_DEFAULTS.quotasPath, '~/.config/magpie/quotas.json')
+assert.deepEqual(validateGuardForm(guardEditable), { ok: true, settings: guardDefaultSettings, errors: {} })
+for (const value of ['0', '1', '5', '37', '100', ' 42 ']) {
+  const checked = validateGuardForm({ ...guardEditable, reserve5hPercent: value, reserve7dPercent: value })
+  assert.equal(checked.ok, true, 'valid threshold ' + value)
+  assert.equal(checked.settings.reserve5hPercent, Number(value))
+  assert.equal(checked.settings.reserve7dPercent, Number(value))
+}
+assert.equal(validateGuardForm({ ...guardEditable, reserve5hPercent: '0' }).settings.reserve5hPercent, 0, '0 is a real value, not a fallback')
+assert.equal(validateGuardForm({ ...guardEditable, reserve5hPercent: '100' }).settings.reserve5hPercent, 100)
+for (const [field, value, code] of [
+  ['reserve5hPercent', '', 'integer'], ['reserve5hPercent', '-1', 'integer'], ['reserve5hPercent', '5.5', 'integer'],
+  ['reserve5hPercent', 'abc', 'integer'], ['reserve5hPercent', '1e2', 'integer'], ['reserve5hPercent', '5%', 'integer'],
+  ['reserve5hPercent', '101', 'range'], ['reserve7dPercent', '1000', 'integer'], ['reserve7dPercent', '101', 'range'], ['reserve7dPercent', '-0.1', 'integer'],
+]) {
+  const checked = validateGuardForm({ ...guardEditable, [field]: value })
+  assert.equal(checked.ok, false, field + ' must reject ' + JSON.stringify(value))
+  assert.equal(checked.settings, null, 'invalid guard input must never produce settings')
+  assert.equal(checked.errors[field], code)
+}
+for (const [value, code] of [['', 'required'], ['   ', 'required'], ['line1\nline2', 'control'], ['bad\u0000path', 'control'], ['p'.repeat(4097), 'limit']]) {
+  const checked = validateGuardForm({ ...guardEditable, quotasPath: value })
+  assert.equal(checked.ok, false)
+  assert.equal(checked.settings, null)
+  assert.equal(checked.errors.quotasPath, code)
+}
+assert.equal(validateGuardForm({ ...guardEditable, quotasPath: '  /opt/magpie/quotas.json  ' }).settings.quotasPath, '/opt/magpie/quotas.json')
+assert.equal(validateGuardForm({ ...guardEditable, quotasPath: 'D:\\\\magpie\\\\quotas.json' }).ok, true, 'local drive paths are allowed')
+assert.equal(validateGuardForm({ ...guardEditable, quotasPath: './magpie/quotas.json' }).ok, true, 'local relative paths are allowed')
+for (const unsafePath of ['//server/share/quotas.json', '\\\\server\\share\\quotas.json', '\\\\?\\C:\\magpie\\quotas.json', '\\\\.\\pipe\\quotas.json', '\\Device\\HarddiskVolume1\\quotas.json', '\\Device', '\\GLOBAL??\\quotas.json', '\\\\.\\quotas.json', '\\??\\C:\\quotas.json']) {
+  const checked = validateGuardForm({ ...guardEditable, quotasPath: unsafePath })
+  assert.equal(checked.ok, false, 'unsafe path must be rejected: ' + JSON.stringify(unsafePath))
+  assert.equal(checked.settings, null)
+  assert.equal(checked.errors.quotasPath, 'unsafe')
+}
+assert.deepEqual(validateGuardForm({ ...guardEditable, enabled: false }).settings, { ...guardDefaultSettings, enabled: false })
+assert.equal(validateGuardForm(null).ok, false)
+assert.equal(validateGuardForm(null).errors.form, 'invalid')
+assert.equal(guardFormFromSettings(null), null)
+const guardBase = { settings: guardDefaultSettings, revision: 'guard-rev-7', canSave: true, guardedProviders: ['magpie-responses', 'magpie'], fallback: { ...GUARD_DEFAULTS.fallback }, status: 'ok', issue: '', pressure: { over: false, accounts: 2, best5hRemaining: 61.5, best7dRemaining: 23, reason: 'ok' }, lastSwitch: null }
+const guardPayload = guardSavePayload(guardEditable, guardBase)
+assert.deepEqual(guardPayload, { action: 'guardSave', settings: guardDefaultSettings, revision: 'guard-rev-7' })
+assert.deepEqual(Object.keys(guardPayload).sort(), ['action', 'revision', 'settings'])
+assert.deepEqual(Object.keys(guardPayload.settings).sort(), ['enabled', 'quotasPath', 'reserve5hPercent', 'reserve7dPercent'], 'guardSave settings must have exactly the four backend fields')
+assert.equal(guardSavePayload({ ...guardEditable, reserve5hPercent: '101' }, guardBase), null)
+assert.equal(guardSavePayload(guardEditable, { ...guardBase, revision: 7 }), null)
+assert.equal(guardSavePayload(guardEditable, null), null)
+
+
+// Unsaved guard edits keep their base revision: an external guard update is a conflict, never a silent overwrite.
+const guardInitialDraft = reconcileGuardForm({ snapshot: guardBase })
+assert.deepEqual(guardInitialDraft, { form: guardEditable, baseRevision: 'guard-rev-7', dirty: false, conflict: false })
+const guardLocalEdit = { ...guardEditable, reserve5hPercent: '9' }
+const guardSameRevision = reconcileGuardForm({ localForm: guardLocalEdit, baseRevision: 'guard-rev-7', snapshot: guardBase })
+assert.equal(guardSameRevision.dirty, true)
+assert.equal(guardSameRevision.conflict, false)
+assert.deepEqual(guardSameRevision.form, guardLocalEdit)
+assert.equal(guardSameRevision.baseRevision, 'guard-rev-7')
+const guardExternalBase = { ...guardBase, revision: 'guard-rev-8', settings: { ...guardDefaultSettings, reserve5hPercent: 20 }, pressure: { over: true, accounts: 0, best5hRemaining: null, best7dRemaining: null, reason: 'no-usable-codex-account' } }
+const guardConflictDraft = reconcileGuardForm({ localForm: guardLocalEdit, baseRevision: 'guard-rev-7', snapshot: guardExternalBase })
+assert.equal(guardConflictDraft.dirty, true)
+assert.equal(guardConflictDraft.conflict, true, 'external guard update while editing must be reported as a conflict')
+assert.deepEqual(guardConflictDraft.form, guardLocalEdit, 'conflict must preserve local edits')
+assert.equal(guardConflictDraft.baseRevision, 'guard-rev-7', 'conflict must keep the revision the local edits are based on')
+assert.equal(guardSavePayload(guardConflictDraft.form, { revision: guardConflictDraft.baseRevision }).revision, 'guard-rev-7')
+const guardMatchedDraft = reconcileGuardForm({ localForm: { ...guardEditable, reserve5hPercent: '20' }, baseRevision: 'guard-rev-7', snapshot: guardExternalBase })
+assert.deepEqual(guardMatchedDraft, { form: { ...guardEditable, reserve5hPercent: '20' }, baseRevision: 'guard-rev-8', dirty: false, conflict: false }, 'matching incoming settings rebase cleanly')
+const guardDiscardDraft = reconcileGuardForm({ localForm: guardLocalEdit, baseRevision: 'guard-rev-7', snapshot: guardExternalBase, discard: true })
+assert.deepEqual(guardDiscardDraft, { form: guardFormFromSettings(guardExternalBase.settings), baseRevision: 'guard-rev-8', dirty: false, conflict: false })
+assert.deepEqual(reconcileGuardForm({ snapshot: null }), { form: null, baseRevision: null, dirty: false, conflict: false })
+assert.equal(reconcileGuardForm({ localForm: guardLocalEdit, baseRevision: null, snapshot: guardExternalBase }).conflict, false, 'unknown base revision is not a conflict')
+pass('reconcileGuardForm keeps the base revision of unsaved guard edits, flags external updates as conflicts instead of rebasing them, and only adopts incoming revisions when clean or discarded')
+const guardRaw = {
+  ...guardBase,
+  settings: { ...guardDefaultSettings, extraSetting: 'drop' },
+  issue: '提示：账号 user@example.com 无法读取；sk-abcdefghijklmnop',
+  pressure: { over: true, accounts: 1, best5hRemaining: 4, best7dRemaining: 51, reason: '5h-reserve', accountsDetail: [{ email: 'user@example.com' }], raw: 'file text' },
+  lastSwitch: { at: '2026-12-17T01:02:03.000Z', from: { provider: 'magpie-responses', model: 'codex/gpt-5', reasoningEffort: 'high', apiKey: 'sk-abcdefghijklmnop' }, to: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }, reason: 'quota-error', forced: true, email: 'user@example.com' },
+  accounts: [{ email: 'user@example.com' }],
+  apiKey: 'sk-abcdefghijklmnop',
+  fileText: 'raw secret file text',
+}
+const guardView = guardSnapshotView(guardRaw)
+assert.deepEqual(Object.keys(guardView).sort(), ['canSave', 'fallback', 'guardedProviders', 'issue', 'lastSwitch', 'pressure', 'revision', 'settings', 'status'], 'guard snapshot must be projected to allow-listed fields only')
+assert.deepEqual(guardView.settings, guardDefaultSettings)
+assert.deepEqual(guardView.fallback, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+assert.deepEqual(guardView.guardedProviders, ['magpie-responses', 'magpie'])
+assert.deepEqual(Object.keys(guardView.pressure).sort(), ['accounts', 'best5hRemaining', 'best7dRemaining', 'over', 'reason'])
+assert.equal(guardView.pressure.over, true)
+assert.equal(guardView.pressure.accounts, 1)
+assert.equal(guardView.pressure.best5hRemaining, 4)
+assert.equal(guardView.pressure.best7dRemaining, 51)
+assert.equal(guardView.pressure.reason, '5h-reserve')
+assert.equal(guardView.issue.includes('@'), false, 'issue must redact account emails')
+assert.equal(guardView.issue.includes('sk-'), false, 'issue must redact token-like secrets')
+assert.equal(guardView.lastSwitch.forced, true)
+assert.deepEqual(Object.keys(guardView.lastSwitch).sort(), ['at', 'forced', 'from', 'reason', 'to'])
+assert.deepEqual(guardView.lastSwitch.from, { provider: 'magpie-responses', model: 'codex/gpt-5', reasoningEffort: 'high' })
+assert.equal(guardView.lastSwitch.reason, 'quota-error')
+const guardViewText = JSON.stringify(guardView)
+for (const leaked of ['@', 'sk-', 'user@example.com', 'apiKey', 'accountsDetail', 'fileText', 'raw secret', 'extraSetting']) assert.equal(guardViewText.includes(leaked), false, 'guard snapshot leaked ' + leaked)
+assert.equal(JSON.stringify(guardRaw).includes('user@example.com'), true, 'fixture must contain an email so redaction is meaningful')
+assert.equal(guardSnapshotView({ ...guardRaw, status: 'bogus' }).status, 'unreadable')
+assert.equal(guardSnapshotView({ ...guardRaw, guardedProviders: ['magpie', 7, '', 'magpie', 'x'.repeat(200)] }).guardedProviders.join(','), 'magpie')
+assert.equal(guardSnapshotView(null), null)
+const guardNullWindow = guardSnapshotView({ ...guardRaw, pressure: { over: true, accounts: 2, best5hRemaining: null, best7dRemaining: 4, reason: '7d-reserve' } })
+assert.equal(guardNullWindow.pressure.best5hRemaining, null, 'an unknown window must stay null')
+assert.equal(guardNullWindow.pressure.best7dRemaining, 4)
+assert.notEqual(guardNullWindow.pressure.best5hRemaining, 0, 'an unknown window must never become 0')
+assert.equal(guardRuleView(guardNullWindow).rule, 'trigger')
+assert.equal(guardRuleView(guardNullWindow).canTrigger, true)
+
+assert.deepEqual(guardRuleView(guardView), { status: 'ok', rule: 'trigger', tone: 'warn', canTrigger: true })
+const guardClearView = guardSnapshotView({ ...guardRaw, pressure: { ...guardRaw.pressure, over: false, best5hRemaining: 5, reason: 'ok' } })
+assert.deepEqual(guardRuleView(guardClearView), { status: 'ok', rule: 'clear', tone: 'good', canTrigger: true })
+assert.equal(guardRuleView(guardSnapshotView({ ...guardRaw, pressure: null })).rule, 'unknown')
+assert.equal(guardRuleView(guardSnapshotView({ ...guardRaw, pressure: null })).canTrigger, false)
+for (const missingStatus of ['missing', 'unreadable', 'invalid', 'storage-unavailable']) {
+  const state = guardRuleView(guardSnapshotView({ ...guardRaw, status: missingStatus, pressure: null }))
+  assert.equal(state.rule, 'unavailable')
+  assert.equal(state.canTrigger, false, missingStatus + ' must not trigger from missing data')
+  assert.equal(state.tone, 'warn')
+  assert.equal(state.status, missingStatus)
+}
+assert.deepEqual(guardRuleView(guardSnapshotView({ ...guardRaw, status: 'disabled', pressure: null })), { status: 'disabled', rule: 'disabled', tone: '', canTrigger: false })
+assert.equal(guardRuleView(null).canTrigger, false)
+
+const guardDraftBefore = structuredClone(sample)
+const guardDraftSignature = stableStringify(guardDraftBefore)
+const guardReadData = { config: structuredClone(sample), revision: 'rev-config-9', canSave: true, canUndo: true, providers: [], diagnostic: null, runtime: {}, storage: 'profile', quotaGuard: guardRaw }
+const guardMerged = mergeGuardSnapshot(guardReadData, guardRaw)
+assert.notEqual(guardMerged, guardReadData)
+assert.equal(guardMerged.config, guardReadData.config, 'model config reference must be preserved by guard updates')
+assert.equal(guardMerged.revision, 'rev-config-9')
+assert.equal(guardMerged.canSave, true)
+assert.equal(stableStringify(guardMerged.config), guardDraftSignature)
+assert.deepEqual(guardMerged.config, guardDraftBefore)
+assert.equal(JSON.stringify(guardMerged).includes('user@example.com'), false, 'merged read data must not carry account emails')
+assert.equal(JSON.stringify(guardMerged).includes('sk-'), false, 'merged read data must not carry token-like secrets')
+assert.equal(guardReadData.quotaGuard.accounts.length, 1, 'merge must not mutate the caller data')
+assert.deepEqual(guardReadData.config, guardDraftBefore, 'merge must not mutate the model config')
+assert.equal(guardSavePayload(guardFormFromSettings(guardBase.settings), guardMerged.quotaGuard).revision, 'guard-rev-7')
+const guardUpdatedRaw = { ...guardRaw, revision: 'guard-rev-8', settings: { ...guardDefaultSettings, reserve5hPercent: 12, enabled: false }, pressure: null, status: 'disabled', lastSwitch: null }
+const guardAfterSave = mergeGuardSnapshot(guardReadData, guardUpdatedRaw)
+assert.equal(guardAfterSave.revision, guardReadData.revision)
+assert.equal(guardAfterSave.config, guardReadData.config, 'saving guard settings must leave the model draft/config path untouched')
+assert.equal(guardAfterSave.quotaGuard.revision, 'guard-rev-8')
+assert.equal(guardAfterSave.quotaGuard.settings.reserve5hPercent, 12)
+assert.equal(guardAfterSave.quotaGuard.status, 'disabled')
+assert.equal(guardAfterSave.quotaGuard.canSave, true)
+assert.equal(guardAfterSave.quotaGuard.lastSwitch, null)
+assert.equal(stableStringify(guardAfterSave.config), guardDraftSignature)
+assert.deepEqual(guardFormFromSettings(guardAfterSave.quotaGuard.settings), { enabled: false, reserve5hPercent: '12', reserve7dPercent: '5', quotasPath: '~/.config/magpie/quotas.json' })
+assert.equal(mergeGuardSnapshot(null, guardRaw), null)
+assert.equal(mergeGuardSnapshot(guardReadData, null), guardReadData)
+pass('quota guard defaults are enabled 5%/5%, thresholds accept only integers 0..100, payload is exact, snapshots drop accounts/raw data, and draft/config identity is preserved')
+
+// 5. Guard tab wiring and isolation from the model draft workflow
+const guardTabsMatch = client.match(/const tabs = \[[^\n]+\]/)
+assert.ok(guardTabsMatch, 'tab list must exist in the built client')
+const guardTabs = guardTabsMatch[0]
+const guardTabAt = guardTabs.indexOf("['guard', t('nav.guard')]")
+assert.ok(guardTabAt > guardTabs.indexOf("['modes'") && guardTabAt < guardTabs.indexOf("['diagnostics'"), 'guard tab must sit between Modes and Diagnostics')
+for (const wiring of [
+  "if (page === 'guard') return h(Guard, {",
+  "mergeGuardSnapshot(dataRef.current, latest)",
+  "guardSnapshotView(data && data.quotaGuard)",
+  "snapshot(reset, reset)",
+  "snapshot(true, false)",
+  "if (!dirty && !guardDirty) return undefined",
+  "[dirty, guardDirty]",
+  "const guardDraftState = reconcileGuardForm({ localForm: guardForm, baseRevision: guardBaseRevision, snapshot: guardSnapshot })",
+  "const guardConflict = guardDraftState.conflict",
+  "conflict: guardConflict",
+  "guardCheck.ok === true && guardDirty && !guardConflict && !busyKey",
+  "if (state.conflict) { report(t('guard.saveDisabled.conflict'), true); return }",
+  "t('guard.conflictTitle')",
+  "guardSavePayload(guardRef.current, { revision: guardBaseRevisionRef.current })",
+  "applyGuardDraft(reconcileGuardForm({",
+  "t('guard.conflictBody')",
+  "t('action.reloadGuard')",
+  "kind === 'refresh' || kind === 'refreshBoth' || kind === 'guardRefresh'",
+  "kind === 'exit' || kind === 'exitBoth' || kind === 'guardExit'",
+  "setConfirm({ kind: 'guardRefresh' })",
+  "setConfirm({ kind: 'guardExit' })",
+  "setConfirm({ kind: 'refreshBoth' })",
+  "setConfirm({ kind: 'exitBoth' })",
+  "t('guard.accounts')",
+  "t('guard.best5h')",
+  "t('guard.best7d')",
+  "t('guard.ruleClear')",
+  "t('guard.ruleTrigger')",
+  "pressure.best5hRemaining === null ? t('guard.unknown')",
+  "pressure.best7dRemaining === null ? t('guard.unknown')",
+  "t('guard.ruleReason', { reason: triggerReason })",
+  "t('guard.lastSwitchTitle')",
+  "t('guard.lastSwitchNone')",
+  "t('guard.lastSwitchForced')",
+  "t('guard.heldNote')",
+  "t('guard.status.' + statusKey)",
+  "t('guard.error.' + result.errors[name])",
+  "t('guard.saveHint')",
+  "const footerVisible = !!busyKey || !!message || !!confirm || (!!draft && page !== 'guard')",
+  "draft && data && page !== 'guard' && box('dmr-actions'",
+  "t('action.saveGuard')",
+  "action: 'guardSave'",
+]) assert.equal(client.includes(wiring), true, 'missing guard wiring: ' + wiring)
+assert.equal(client.includes('snapshot(true)'), false, 'draft save/apply/undo snapshots must preserve local guard edits')
+assert.equal(client.includes('snapshot(false, false, true)'), false, 'guard saves must not re-read and skip the model draft revision check')
+assert.equal(client.includes('allowDraftRevisionChange'), false, 'no snapshot path may bypass the model draft revision conflict check')
+const guardSaveStart = client.indexOf('function saveGuard()')
+const guardSaveEnd = client.indexOf('function go(', guardSaveStart)
+assert.ok(guardSaveStart > 0 && guardSaveEnd > guardSaveStart, 'saveGuard function should exist')
+const guardSaveSource = client.slice(guardSaveStart, guardSaveEnd)
+assert.equal(guardSaveSource.includes('snapshot('), false, 'guard save never refreshes the model config revision or draft')
+assert.equal(guardSaveSource.includes('await call({ action: \'read\''), false, 'guard save uses only the guardSave response')
+assert.equal(guardSaveSource.includes('setDraft('), false, 'guard save never writes the model draft state')
+assert.equal(guardSaveSource.includes('applyValidation('), false, 'guard save never touches model draft validation')
+assert.equal(guardSaveSource.includes('mergeGuardSnapshot(dataRef.current, latest)'), true, 'guard save merges only the returned quotaGuard into read data')
+assert.equal(guardSaveSource.includes('guardSavePayload(guardRef.current, { revision: guardBaseRevisionRef.current })'), true, 'guard save sends the base revision of local guard edits')
+assert.equal(client.includes("t('guard.saveDisabled.conflict')"), true)
+assert.equal(client.includes('accountsDetail'), false, 'guard UI must not render raw account details')
+assert.equal(client.includes('pressure.accountsDetail'), false)
+assert.equal(client.includes('client.quotaGuard'), false)
+assert.equal(client.includes('guard.footerDraftNote'), false, 'the guard tab hides the model footer instead of leaving a conflicting note')
+const guardFooterActions = client.indexOf('draft && data && page !== \'guard\' && box(\'dmr-actions\'')
+assert.ok(guardFooterActions > 0, 'model draft footer actions must be gated off the guard tab')
+pass('guard tab is wired between Modes and Diagnostics; guard saves use guardSave, preserve guard edits across draft saves, and confirm refresh/exit for unsaved guard edits')
 // 3. Registration, locale binding, teardown scope and no implicit navigation
 const regs = []
 const directCtx = {
@@ -351,4 +593,105 @@ for (const selected of ['other', key]) {
 }
 pass('client factory id/inject/localization complete; scoped apply/dispose leaves unrelated and active navigation untouched')
 
+
+// 6. Bilingual guard copy: defaults, read-only data, held/codex scope, states, validation and draft independence
+const guardLocaleHarness = makeHarness('other')
+const guardDictZh = guardLocaleHarness.localeRegistration.dict.zh
+const guardDictEn = guardLocaleHarness.localeRegistration.dict.en
+assert.deepEqual(Object.keys(guardDictZh).sort(), Object.keys(guardDictEn).sort(), 'zh/en guard dictionary keys differ')
+assert.equal(guardDictZh['nav.guard'], '配额守卫')
+assert.equal(guardDictEn['nav.guard'], 'Quota guard')
+assert.equal(guardDictZh['action.saveGuard'], '保存守卫设置')
+assert.equal(guardDictEn['action.saveGuard'], 'Save guard settings')
+assert.ok(guardDictZh['busy.guardSave'] && guardDictEn['busy.guardSave'])
+for (const keyName of ['guard.enabled', 'guard.reserve5h', 'guard.reserve7d', 'guard.pathLabel', 'guard.settingsTitle', 'guard.statusTitle', 'guard.ruleTitle']) {
+  assert.ok(guardDictZh[keyName], 'missing zh key ' + keyName)
+  assert.ok(guardDictEn[keyName], 'missing en key ' + keyName)
+}
+assert.ok(guardDictZh['guard.reserve5h'].includes('5 小时窗口') && guardDictZh['guard.reserve5h'].includes('剩余阈值 %'))
+assert.ok(guardDictZh['guard.reserve7d'].includes('7 天窗口') && guardDictZh['guard.reserve7d'].includes('剩余阈值 %'))
+assert.ok(guardDictEn['guard.reserve5h'].includes('5-hour window') && guardDictEn['guard.reserve5h'].includes('remaining threshold %'))
+assert.ok(guardDictEn['guard.reserve7d'].includes('7-day window') && guardDictEn['guard.reserve7d'].includes('remaining threshold %'))
+assert.ok(guardDictZh['guard.reserveHint'].includes('整数 0–100') && guardDictZh['guard.reserveHint'].includes('默认 5'))
+assert.ok(guardDictEn['guard.reserveHint'].includes('Integer 0–100') && guardDictEn['guard.reserveHint'].includes('default 5'))
+assert.ok(guardDictZh['guard.pathHint'].includes('~/.config/magpie/quotas.json') && guardDictZh['guard.pathHint'].includes('用户主目录') && guardDictZh['guard.pathHint'].includes('自定义路径') && guardDictZh['guard.pathHint'].includes('只读'))
+assert.ok(guardDictEn['guard.pathHint'].includes('~/.config/magpie/quotas.json') && guardDictEn['guard.pathHint'].includes('home directory') && guardDictEn['guard.pathHint'].includes('custom paths') && guardDictEn['guard.pathHint'].includes('read-only'))
+for (const phrase of ['可选的 Magpie Codex 配额守卫', '默认启用', '5%', '不读取凭据', '不修改 Magpie', '不会自动升级回 GPT', '只读']) assert.equal(guardDictZh['guard.intro'].includes(phrase), true, 'zh intro missing ' + phrase)
+for (const phrase of ['optional Magpie Codex quota guard', 'enabled by default', '5%', 'does not read credentials', 'modify Magpie', 'automatically upgrade back to GPT', 'read-only']) assert.equal(guardDictEn['guard.intro'].includes(phrase), true, 'en intro missing ' + phrase)
+for (const phrase of ['仅对此插件管理的 relay 预设', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', 'deepseek-account / deepseek-flash high']) assert.equal(guardDictZh['guard.scope'].includes(phrase), true, 'zh scope missing ' + phrase)
+for (const phrase of ['relay presets managed by this plugin', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', 'deepseek-account / deepseek-flash high']) assert.equal(guardDictEn['guard.scope'].includes(phrase), true, 'en scope missing ' + phrase)
+for (const phrase of ['held', 'QUOTA', 'ACCOUNT_QUOTA', '不按阈值回退', '文件缺失或无效']) assert.equal(guardDictZh['guard.edges'].includes(phrase), true, 'zh edges missing ' + phrase)
+for (const phrase of ['all Codex accounts are held', 'QUOTA', 'ACCOUNT_QUOTA', 'does not trigger threshold fallback', 'missing or invalid']) assert.equal(guardDictEn['guard.edges'].includes(phrase), true, 'en edges missing ' + phrase)
+for (const phrase of ['立即生效', '保存并应用', '模型草稿']) assert.equal(guardDictZh['guard.immediate'].includes(phrase), true, 'zh immediate missing ' + phrase)
+for (const phrase of ['takes effect immediately', 'Save & apply', 'model draft']) assert.equal(guardDictEn['guard.immediate'].includes(phrase), true, 'en immediate missing ' + phrase)
+for (const phrase of ['手动切回 GPT', '新建会话', '仍会接受守卫检查']) assert.equal(guardDictZh['guard.afterFallback'].includes(phrase), true, 'zh after-fallback missing ' + phrase)
+for (const phrase of ['manually switch back to GPT', 'new session', 'still checked by the guard']) assert.equal(guardDictEn['guard.afterFallback'].includes(phrase), true, 'en after-fallback missing ' + phrase)
+assert.equal(guardDictZh['guard.heldNote'].includes('held 账号已由 Magpie 排除'), true)
+assert.equal(guardDictEn['guard.heldNote'].includes('Held accounts are already excluded by Magpie'), true)
+assert.equal(guardDictZh['guard.formBadge'].includes('独立于模型配置草稿'), true)
+assert.equal(guardDictEn['guard.formBadge'].includes('Separate from model config drafts'), true)
+assert.equal(guardDictZh['guard.footerDraftNote'], undefined)
+assert.equal(guardDictEn['guard.footerDraftNote'], undefined)
+for (const statusKey of ['ok', 'disabled', 'missing', 'invalid', 'unreadable', 'storage-unavailable', 'unavailable']) {
+  assert.ok(guardDictZh['guard.status.' + statusKey], 'missing zh guard status ' + statusKey)
+  assert.ok(guardDictEn['guard.status.' + statusKey], 'missing en guard status ' + statusKey)
+}
+for (const ruleKey of ['guard.ruleClear', 'guard.ruleTrigger', 'guard.ruleDisabled', 'guard.ruleUnavailable', 'guard.ruleUnknown', 'guard.ruleTitle']) {
+  assert.ok(guardDictZh[ruleKey] && guardDictEn[ruleKey], 'missing rule copy ' + ruleKey)
+}
+assert.equal(guardDictZh['guard.ruleClear'], '未触发')
+assert.ok(guardDictZh['guard.ruleTrigger'].includes('将触发回退'))
+assert.ok(guardDictZh['guard.ruleUnavailable'].includes('不会按阈值回退'))
+assert.ok(guardDictEn['guard.ruleUnavailable'].includes('no threshold fallback'))
+assert.ok(guardDictZh['guard.unavailableNote'].includes('不会按阈值自动回退') && guardDictZh['guard.unavailableNote'].includes('0%') && guardDictZh['guard.unavailableNote'].includes('ACCOUNT_QUOTA'))
+assert.ok(guardDictEn['guard.unavailableNote'].includes('no threshold-based fallback') && guardDictEn['guard.unavailableNote'].includes('0%') && guardDictEn['guard.unavailableNote'].includes('ACCOUNT_QUOTA'))
+assert.ok(guardDictZh['guard.disabledNote'].includes('已停用') && guardDictZh['guard.disabledNote'].includes('不会自动回退'))
+assert.ok(guardDictEn['guard.disabledNote'].includes('disabled') && guardDictEn['guard.disabledNote'].includes('will not trigger a fallback'))
+assert.equal(guardDictZh['guard.accounts'], '可用账号')
+assert.equal(guardDictZh['guard.accountsValue'], '{count} 个')
+assert.equal(guardDictZh['guard.best5h'], '5 小时最佳剩余')
+assert.equal(guardDictZh['guard.best7d'], '7 天最佳剩余')
+assert.ok(guardDictZh['guard.percentValue'].includes('{value}%') && guardDictEn['guard.percentValue'].includes('{value}%'))
+assert.equal(guardDictEn['guard.accounts'], 'Usable accounts')
+assert.equal(guardDictEn['guard.best5h'], 'Best 5-hour remaining')
+assert.equal(guardDictEn['guard.best7d'], 'Best 7-day remaining')
+for (const keyName of ['guard.lastSwitchTitle', 'guard.lastSwitchNone', 'guard.lastSwitchAt', 'guard.lastSwitchRoute', 'guard.lastSwitchReason', 'guard.lastSwitchMode', 'guard.lastSwitchForced', 'guard.lastSwitchAuto', 'guard.lastSwitchNote']) {
+  assert.ok(guardDictZh[keyName] && guardDictEn[keyName], 'missing last-switch copy ' + keyName)
+}
+assert.ok(guardDictZh['guard.lastSwitchForced'].includes('QUOTA 强制'))
+assert.equal(guardDictZh['guard.lastSwitchAuto'], '自动')
+assert.equal(guardDictEn['guard.lastSwitchAuto'], 'Automatic')
+for (const reason of ['5h-reserve', '7d-reserve', 'ok', 'no-usable-codex-account', 'quota-error']) {
+  assert.ok(guardDictZh['guard.reason.' + reason], 'missing zh guard reason ' + reason)
+  assert.ok(guardDictEn['guard.reason.' + reason], 'missing en guard reason ' + reason)
+}
+for (const code of ['integer', 'range', 'required', 'control', 'unsafe', 'limit', 'invalid']) {
+  assert.ok(guardDictZh['guard.error.' + code], 'missing zh guard error ' + code)
+  assert.ok(guardDictEn['guard.error.' + code], 'missing en guard error ' + code)
+}
+assert.ok(guardDictZh['guard.error.integer'].includes('整数'))
+assert.ok(guardDictZh['guard.error.range'].includes('0 到 100'))
+assert.ok(guardDictEn['guard.error.range'].includes('0 and 100'))
+assert.ok(guardDictZh['guard.error.unsafe'].includes('UNC') && guardDictZh['guard.error.unsafe'].includes('命名空间'))
+assert.ok(guardDictEn['guard.error.unsafe'].includes('UNC') && guardDictEn['guard.error.unsafe'].includes('namespace'))
+assert.ok(guardDictZh['guard.pathHint'].includes('本机本地路径') && guardDictZh['guard.pathLabel'].includes('Magpie'))
+assert.ok(guardDictEn['guard.pathHint'].includes('local filesystem paths'))
+for (const kind of ['guardRefresh', 'refreshBoth', 'guardExit', 'exitBoth']) for (const part of ['title', 'body', 'button']) {
+  assert.ok(guardDictZh['confirm.' + kind + '.' + part], 'missing zh confirm ' + kind + '.' + part)
+  assert.ok(guardDictEn['confirm.' + kind + '.' + part], 'missing en confirm ' + kind + '.' + part)
+}
+assert.ok(guardDictZh['confirm.guardRefresh.body'].includes('模型配置草稿保持不变'))
+assert.ok(guardDictEn['confirm.guardRefresh.body'].includes('model configuration draft is unchanged'))
+assert.ok(guardDictZh['msg.guardSaved'].includes('立即生效') && guardDictZh['msg.guardSaved'].includes('模型草稿保持不变'))
+assert.ok(guardDictEn['msg.guardSaved'].includes('now in effect') && guardDictEn['msg.guardSaved'].includes('model draft is unchanged'))
+assert.ok(guardDictZh['guard.conflictBody'].includes('不会覆盖外部更新') && guardDictZh['guard.conflictBody'].includes('重新载入已保存设置'))
+assert.ok(guardDictEn['guard.conflictBody'].includes('cannot overwrite the external update') && guardDictEn['guard.conflictBody'].includes('Reload the saved settings'))
+assert.ok(guardDictZh['guard.saveDisabled.conflict'].includes('重新载入') && guardDictEn['guard.saveDisabled.conflict'].includes('Reload'))
+assert.equal(guardDictZh['action.reloadGuard'], '重新载入已保存设置')
+assert.equal(guardDictEn['action.reloadGuard'], 'Reload saved settings')
+const guardCopyAll = Object.keys(guardDictZh).filter(name => name.startsWith('guard.') || name.includes('guard')).map(name => guardDictZh[name] + '\n' + guardDictEn[name]).join('\n')
+assert.equal(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(guardCopyAll), false, 'guard UI copy must not include an email address')
+assert.equal(/sk-[A-Za-z0-9_-]{8,}/.test(guardCopyAll), false, 'guard UI copy must not include a token-like secret')
+await guardLocaleHarness.dispose()
+pass('bilingual guard copy covers optional defaults, read-only scope, codex/held rules, warning states, validation and draft separation without leaking accounts or secrets')
 console.log('PASS  ' + checks + ' test groups passed (offline, Node built-ins only)')

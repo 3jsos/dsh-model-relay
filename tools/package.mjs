@@ -78,6 +78,9 @@ const requiredFiles = [
   'locale/en.json',
   'locale/zh.json',
   'README.md',
+  'SECURITY.md',
+  'docs/PROVIDERS.md',
+  'docs/RELEASE.md',
   'LICENSE',
   'examples/relay.json',
   'skills/model-relay-config/SKILL.md',
@@ -100,12 +103,16 @@ const requiredOnDisk = [
   'package.json',
   'index.js',
   'lib/compile.mjs',
+  'lib/quota-guard.js',
   'client.js',
   'icon.svg',
   'cordis.patch.yml',
   'locale/en.json',
   'locale/zh.json',
   'README.md',
+  'SECURITY.md',
+  'docs/PROVIDERS.md',
+  'docs/RELEASE.md',
   'LICENSE',
   'examples/relay.json',
   'skills/model-relay-config/SKILL.md',
@@ -114,6 +121,17 @@ const requiredOnDisk = [
 for (const relative of requiredOnDisk) {
   const stat = fs.statSync(path.join(root, relative), { throwIfNoEntry: false })
   if (!stat || !stat.isFile() || stat.size === 0) fail(`missing or empty package input: ${relative}`)
+}
+// Every Markdown document linked from README must exist and ship with the package,
+// so installed copies do not contain dead links to security or release guidance.
+const readmeDocs = [...new Set([...fs.readFileSync(path.join(root, 'README.md'), 'utf8')
+  .matchAll(/\]\((?:\.\/)?([^)#\s]+\.md)(?:#[^)]*)?\)/g)].map((match) => match[1]))]
+  .filter((link) => !/^[a-z][a-z0-9+.-]*:/i.test(link))
+for (const relative of readmeDocs) {
+  if (relative.startsWith('/') || relative.split('/').includes('..')) fail(`README-linked document must stay inside the package: ${relative}`)
+  const stat = fs.statSync(path.join(root, relative), { throwIfNoEntry: false })
+  if (!stat || !stat.isFile() || stat.size === 0) fail(`README-linked document is missing or empty: ${relative}`)
+  if (!pkg.files.includes(relative)) fail(`package.json files must include README-linked document ${relative}`)
 }
 const licenseText = fs.readFileSync(path.join(root, 'LICENSE'), 'utf8')
 if (!licenseText.startsWith('MIT License\n') || !licenseText.includes('Copyright (c) 2026 Model Relay contributors')) {
