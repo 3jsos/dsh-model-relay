@@ -104,6 +104,8 @@ const requiredOnDisk = [
   'index.js',
   'lib/compile.mjs',
   'lib/quota-guard.js',
+  'lib/cost-guard.js',
+  'lib/cost-router.js',
   'client.js',
   'icon.svg',
   'cordis.patch.yml',

@@ -2,6 +2,28 @@
 
 本项目的版本号和变更记录遵循 [Semantic Versioning](https://semver.org/) 与 [Keep a Changelog](https://keepachangelog.com/) 的约定。
 
+## [1.0.0-beta.4] - 2026-12-17
+
+### Added
+
+- **受管子代理成本护栏（固定默认，不在 UI 或配置中开放调整）**：本插件托管的子代理每个最多执行 200 个模型步，第 201 步在发送模型请求前以错误码 `MODEL_RELAY_SUBAGENT_STEP_BUDGET` 拒绝；仅统计受管子代理，被下游拒绝的步骤会回滚计数，会话释放时清理。同一父会话对同一 prompt（去除首尾并折叠连续空白，保留大小写）在成功委派后 600000 毫秒（10 分钟）内去重；同一父会话最多同时运行或提交 3 个子代理，覆盖 `relay_execute` / `relay_quick` / `relay_review` 及 PTC 嵌套调用，并同时统计运行中子代理与提交中预留。拒绝、失败或结果不明确的委派不写去重记录；护栏只在进程内保存状态、不改写参数，内部异常 fail-open。
+- **提前压缩、工具结果裁剪与成本纪律（固定默认）**：每个接力预设挂载隔离的 `compaction-basic`、`command-compact` 与 `tool-result-pruner`，不硬编码摘要模型：`thresholdRatio: 0.22`、`headroomTokens: 32768`、`retainRatio: 0.10`、`maxTokens: 8192`、`compactionRetries: 1`、`maxOverflowRetries: 1`；工具结果裁剪 `thresholdChars: 4096`、`headChars: 2048`、`tailChars: 512`。所有接力预设的系统规则加入成本纪律：交办只给自包含简报、不粘贴完整历史或大文件、复用或合并同一路径/同一验证任务、完成后停止且不无目的地重跑。
+- **可选的 `costScheduler` 分时成本调度**：v1 JSON 新增可选顶层 `costScheduler`（未配置的旧配置保持原样），可配置 `enabled`、IANA `timezone`、`roleTiers.executor/helper`（1–3，省略时为 3/1）、候选 `{alias, tier, price, peakAware?}`（最多 32 个，别名须存在且不重复，`tier` 为 1–3，`price` 为有限非负的“有效成本单位/每百万 token”）以及 `peak { weekdays(ISO 1–7), windows([{start, end}], HH:MM 左闭右开、不支持跨午夜), multiplier>0, skipDates? }`。峰时内仅对 `peakAware: true` 的候选乘以倍率；在已注册且档位不低于角色最低档位的候选中取最低有效价，同价按候选声明顺序。配置了 `costScheduler` 但省略部分字段时，默认 `enabled: true`、`Asia/Shanghai`、`roleTiers 3/1`；完全未配置时不调度且保持旧配置形态，没有候选也不调度。
+- 调度范围与生命周期：仅调度本插件托管且 `execute` 角色的主脑（按 `executor` 档）以及可解析父会话的 `relay-worker` 按父模式映射到 `executor` 或 `helper` 的槽位；`lead` / `review` 主代理与 `relay-critic` 不调度。新 agent 首次创建选取最低有效价候选；后续只在当前选择仍等于调度器 `lastManaged` 记录时，才随峰谷或策略变化重选（可跨峰谷双向重选）；手工选择或配额守卫回退使当前模型偏离后不抢回。关闭调度、没有候选或没有可用候选时保持当前模型；调度配置属于模型草稿，需校验、保存并应用。
+- 模型协作中心新增**成本调度**页：可启用/停用并编辑时区、峰时工作日/窗口/倍率/跳过日期、角色最低档位、候选别名/档位/有效单价/是否峰时计价，支持候选上下移动与静态预览（当前本地时间、峰时状态、各角色将选择的有效价最低候选），附中英文校验与“有效成本不是真实货币、不读取真实账单”的说明。首次启用生成默认设置（`Asia/Shanghai`、周一至周五 `09:00–12:00` 与 `14:00–18:00`、倍率 2、无候选、角色最低档位 3/1）。导入、导出、草稿校验、保存应用与脱敏错误诊断同步支持 `costScheduler`（新错误码 `INVALID_COST_SCHEDULER`）。角色备选在界面与导入归一化时也同步剔除与主模型或更早备选解析路由相同的别名，与编译校验保持一致。
+
+### Changed
+
+- 受管子代理的 200 步上限、10 分钟去重窗口、并发 3，以及提前压缩/裁剪参数为固定默认值，不在 UI 或导入 JSON 中提供调整项。
+- 版本升级到 `1.0.0-beta.4`，保留 `1.0.0-beta.1`、`1.0.0-beta.2`、`1.0.0-beta.3` 的 CHANGELOG 历史、标签、Release 与资产；发行资产名与示例命令更新为 beta.4。`docs/RELEASE.md` 增加成本护栏默认与成本调度配置/预览的手工验收，并继续要求先单独推送 `main`、等待 `check.yml` 成功，再单独推送 `v1.0.0-beta.4` 标签，不移动旧标签、Release 或资产；首次发布脚本 `tools/publish.ps1` 仍仅用于历史 beta.1。
+- `verify.mjs` 将 `lib/cost-guard.js`、`lib/cost-router.js`、`test/cost-guard.test.mjs`、`test/cost-router.test.mjs` 列入必需文件，并补充成本护栏固定默认、早压缩/裁剪参数、`costScheduler` 编译/峰时选择契约以及 CHANGELOG、发行指南中的相关说明和 beta.1–beta.3 历史保留检查；原有必需文件、零依赖、无生命周期脚本、标签/权限、隐私/路径扫描和进程内测试检查保留。`tools/package.mjs` 额外确认两个成本运行时输入存在，仍按 `package.json` 版本与动态文件清单预检，不硬编码新文件名。
+- 可选本机检查 `tools/check-desktop.cjs` 现在递归验证新注入的隔离 `cordis:group` 压缩组及其 3 个原生子插件（允许对应原生包并逐个做兼容性/Config 校验），并导入 `lib/cost-guard.js`、`lib/cost-router.js` 校验固定护栏上限与峰时/有效价/同价/未注册过滤探针；`check-desktop.ps1` 调用方式不变，仍不进入 CI/npm/Release，也不执行真实模型调用。
+
+### Security
+
+- 成本护栏与成本调度不读取真实账单、余额、凭据或模型价格，不发起额外网络/模型请求，也不写入 Magpie、Profile 或外部存储；护栏状态、`lastManaged` 与调度槽位记忆仅保存在进程内并在释放时清理，不记录 prompt 正文。有效单价由用户自行填写，只用于本地候选排序。
+- `costScheduler` 只保存策略与已有模型别名引用，不新增凭据字段；表单校验与导入继续拒绝凭据及疑似凭据，错误信息不回显敏感值。
+
 ## [1.0.0-beta.3] - 2026-12-17
 
 ### Added

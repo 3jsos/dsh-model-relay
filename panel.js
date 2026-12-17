@@ -52,7 +52,7 @@ window.__ModuleLoader__.load({
       zh: {
         title: '模型协作中心 · Relay',
         subtitle: '管理当前 DSH Profile 的模型别名、协作模式与运行状态。',
-        'nav.overview': '概览', 'nav.models': '模型与账号', 'nav.modes': '协作模式', 'nav.guard': '配额守卫', 'nav.diagnostics': '运行诊断',
+        'nav.overview': '概览', 'nav.models': '模型与账号', 'nav.modes': '协作模式', 'nav.guard': '配额守卫', 'nav.cost': '成本调度', 'nav.diagnostics': '运行诊断',
         'storage.profile': 'DSH Profile 独立存储', 'storage.unknown': '存储位置未确认', 'storage.readOnly': '当前存储只读',
         'action.refresh': '刷新', 'action.back': '返回会话', 'action.retry': '重试', 'action.close': '关闭', 'action.cancel': '取消',
         'action.undo': '撤销上次更改', 'action.discard': '放弃修改', 'action.validate': '校验草稿', 'action.saveDraft': '保存草稿', 'action.apply': '保存并应用',
@@ -88,7 +88,7 @@ window.__ModuleLoader__.load({
         'flow.backupsHelpTitle': '备选模型如何接替',
         'flow.backupsHelpGuard': '仅当配额守卫启用时，当前模型达到保留阈值或收到明确的 QUOTA / ACCOUNT_QUOTA 错误，才会按备选 1、备选 2 的顺序接替；直接 API 无法在请求前读取余额，只会在明确错误后标记下一轮或后续步骤。',
         'flow.backupsHelpFallback': '角色配置备选后，守卫按备选链接替，不再自动追加默认 DeepSeek 兜底；未配置备选时维持原来的默认兜底。',
-        'flow.backupsHelpLimits': '每个角色最多两个备选，不能与主模型相同或互相重复，且只能为已配置的角色槽设置；主执行与助手的主路由相同时，两者的备选链必须一致。关闭配额守卫后不会自动切换，也不会自动切回原模型。',
+        'flow.backupsHelpLimits': '每个角色最多两个备选，不能与主模型相同或互相重复，且只能为已配置的角色槽设置；备选的路由（provider/model/reasoningEffort）不能与该槽主模型或更早的备选相同，即使别名不同也不行；主执行与助手的主路由相同时，两者的备选链必须一致。关闭配额守卫后不会自动切换，也不会自动切回原模型。',
         'effort.off': '关闭', 'effort.none': '无', 'effort.minimal': '最低', 'effort.low': '低', 'effort.medium': '中', 'effort.high': '高', 'effort.xhigh': '超高', 'effort.max': '最高',
         'route.empty': '暂无记录',
         'mode.role.lead': '主代理只读，必须绑定主执行。只允许向已配置的角色派工。',
@@ -123,7 +123,7 @@ window.__ModuleLoader__.load({
         'confirm.import.title': '导入会替换当前草稿，是否继续？', 'confirm.import.body': '所选旧版 JSON 只作为新的草稿预览，不会自动保存、测试或应用。', 'confirm.import.button': '选择文件',
         'error.connect': '无法连接模型协作中心。请检查当前 DSH 页面与插件状态。', 'error.unknown': '操作失败，请稍后重试。', 'error.loadTitle': '无法读取配置', 'error.loadBody': '请检查插件状态和当前页面权限，然后重试。', 'error.importRead': '无法读取所选文件。',
         'import.error.tooLarge': '文件超过 {max} KB 的导入上限。', 'import.error.invalidJson': '文件不是有效的 JSON。', 'import.error.invalidShape': '文件不是可识别的接力配置草稿。', 'import.error.invalidVersion': '仅支持 version 为 1 的旧版 relay.json。', 'import.error.invalidType': '配置项类型无效：{path}。', 'import.error.missingKey': '缺少必填配置项：{path}。', 'import.error.missingModels': '配置至少需要一个模型别名。', 'import.error.missingModes': '配置至少需要一个协作模式。', 'import.error.limitExceeded': '内容超过允许的长度或数量上限（最多 {max}）。', 'import.error.invalidAlias': '模型别名格式无效：{path}。', 'import.error.invalidModeId': '模式 ID 格式无效或使用了保留名称：{path}。', 'import.error.invalidValue': '配置值无效：{path}。', 'import.error.danglingReference': '存在指向未知模型别名的绑定：{path}。', 'import.error.missingExecutor': '主代理为 lead 的模式必须绑定主执行。', 'import.error.reviewDelegation': '只读审阅模式不能配置派工对象。', 'import.error.credentials': '文件中包含疑似凭据或凭据字段，已拒绝导入。请在 DSH 的模型设置中管理密钥和账号授权。', 'import.error.unknownKey': '包含不支持的字段：{field}。', 'import.error.unverified': '只有通过校验且未再修改的当前草稿可以导出，请重新校验。',
-        'import.error.invalidBackup': '备选模型配置无效：{path}。每槽最多 2 个已存在且互不重复的模型别名，不能与该槽主模型相同，且只能用于已配置的角色槽；主执行与助手主路由相同时，两者备选顺序必须一致。',
+        'import.error.invalidBackup': '备选模型配置无效：{path}。每槽最多 2 个已存在且互不重复的模型别名，不能与该槽主模型相同，且只能用于已配置的角色槽；备选路由不能与该槽主模型或更早的备选相同（即使别名不同），主执行与助手主路由相同时两者备选顺序必须一致。',
         'action.saveGuard': '保存守卫设置',
         'action.reloadGuard': '重新载入已保存设置',
         'action.discardGuard': '放弃守卫修改',
@@ -227,11 +227,125 @@ window.__ModuleLoader__.load({
         'confirm.exitBoth.title': '离开并放弃未保存的修改？',
         'confirm.exitBoth.body': '返回会话会丢弃当前模型配置草稿与尚未保存的守卫修改。',
         'confirm.exitBoth.button': '离开并放弃',
+        'nav.cost': '成本调度',
+        'cost.heading': '成本调度',
+        'cost.badgeEnabled': '已开启',
+        'cost.badgeDisabled': '已关闭',
+        'cost.emptyTitle': '尚未配置成本调度',
+        'cost.emptyBody': '当前不会调度。启用后会生成一份默认设置（时区 Asia/Shanghai、周一至周五 09:00–12:00 与 14:00–18:00、倍率 2、无候选），作为模型草稿的一部分；请随后校验并保存或应用。',
+        'cost.enable': '启用成本调度',
+        'cost.intro': '可选的成本调度：仅在已配置并开启时，根据有效成本为执行角色选择更合适的模型。它不读取真实账单；单价是你自定义的“有效成本单位 / 每百万 token”。',
+        'cost.roleScope': '仅调度执行角色：execute 模式主代理与 executor 目标使用 executor 档，helper 目标使用 helper 档；lead/review 主代理、reviewer 与 critic 不调度。helper 通常较轻量，executor 承担更重任务。',
+        'cost.costExplanation': '候选档位必须不低于该角色的最低档位。处于峰时窗口内（按所选时区、工作日且不在跳过日期中）时，勾选峰时计价的候选乘以峰时倍率，否则按基础单价；取有效成本最低者，同价按候选顺序。',
+        'cost.runtimeNote': '只在新 agent 创建、或该 agent 仍由调度器管理且时段变化时切换；手工选择模型或配额守卫回退后不会抢回。修改属于模型草稿，需校验并保存或应用；关闭时保留配置但不调度。',
+        'cost.settingsTitle': '调度设置',
+        'cost.enabled': '启用成本调度',
+        'cost.enabledOn': '已启用',
+        'cost.enabledOff': '已关闭',
+        'cost.enabledHint': '关闭后保留全部配置，但不会调度。',
+        'cost.timezone': '时区',
+        'cost.timezoneAria': '成本调度时区',
+        'cost.timezoneHint': 'IANA 时区，例如 Asia/Shanghai。',
+        'cost.roleTiers.executor': '执行角色最低档位',
+        'cost.roleTiers.helper': '助手角色最低档位',
+        'cost.roleTierHint': '低于该档位的候选不会用于此角色。',
+        'cost.tier1': '1 · 轻量',
+        'cost.tier2': '2 · 标准',
+        'cost.tier3': '3 · 高能力',
+        'cost.peakTitle': '峰时与倍率',
+        'cost.peakMissing': '未配置峰时设置：所有候选都按基础单价计算，不应用峰时倍率。',
+        'cost.addPeak': '添加峰时设置',
+        'cost.weekdays': '峰值工作日',
+        'cost.weekdaysHint': 'ISO 星期：周一=1 … 周日=7；全部不选表示无峰时。',
+        'cost.weekday.1': '周一',
+        'cost.weekday.2': '周二',
+        'cost.weekday.3': '周三',
+        'cost.weekday.4': '周四',
+        'cost.weekday.5': '周五',
+        'cost.weekday.6': '周六',
+        'cost.weekday.7': '周日',
+        'cost.windows': '峰时窗口',
+        'cost.windowsHint': '左闭右开 [start, end)，start 必须早于 end；不支持跨午夜。空列表表示无峰时。',
+        'cost.windowStart': '开始',
+        'cost.windowEnd': '结束',
+        'cost.windowAriaStart': '峰时窗口 {index} 开始时间',
+        'cost.windowAriaEnd': '峰时窗口 {index} 结束时间',
+        'cost.addWindow': '添加窗口',
+        'cost.removeWindow': '移除此窗口',
+        'cost.remove': '移除',
+        'cost.multiplier': '峰时倍率',
+        'cost.multiplierHint': '有限数且大于 0；仅对勾选峰时计价的候选生效。',
+        'cost.skipDates': '跳过日期',
+        'cost.skipDatesPlaceholder': 'YYYY-MM-DD, YYYY-MM-DD',
+        'cost.skipDatesHint': '可选；用逗号分隔有效 YYYY-MM-DD 日期，这些日期不按峰时计费。',
+        'cost.candidatesTitle': '候选模型',
+        'cost.candidateCount': '{count} / 32',
+        'cost.candidatesHint': '顺序即同价时的优先顺序；开启但没有候选时不会调度。',
+        'cost.candidatesEmpty': '尚未添加候选。',
+        'cost.candidateLabel': '候选 {index}',
+        'cost.candidateAlias': '模型别名',
+        'cost.candidateAliasAria': '候选 {index} 的模型别名',
+        'cost.candidateTier': '档位',
+        'cost.candidateTierAria': '候选 {index} 的档位',
+        'cost.candidatePrice': '有效单价（成本单位 / 每百万 token）',
+        'cost.candidatePriceAria': '候选 {index} 的有效单价',
+        'cost.peakAware': '峰时按倍率计价',
+        'cost.peakAwareOn': '是',
+        'cost.peakAwareOff': '否',
+        'cost.peakAwareHint': '仅当启用峰时设置且当前处于峰时时，有效成本 = 单价 × 倍率。',
+        'cost.chooseAlias': '选择模型别名',
+        'cost.invalidAliasOption': '无效别名：{alias}',
+        'cost.aliasMissingHint': '该别名已不在模型草稿中。请选择其他别名或移除此候选。',
+        'cost.addCandidate': '添加候选',
+        'cost.addLimit': '最多 32 个候选。',
+        'cost.addNoAlias': '没有可添加的模型别名（每个别名只能使用一次）。',
+        'cost.moveUp': '上移',
+        'cost.moveDown': '下移',
+        'cost.previewTitle': '实时预览',
+        'cost.previewNow': '当前：{date}（{weekday}）{time}，时区 {timezone}',
+        'cost.previewPeakActive': '当前处于峰时（倍率 ×{multiplier}）',
+        'cost.previewPeakInactive': '当前不处于峰时（按基础单价）',
+        'cost.peakReason.peak': '峰时窗口内',
+        'cost.peakReason.no-peak': '未配置峰时设置',
+        'cost.peakReason.non-peak-weekday': '当前工作日不在峰时列表',
+        'cost.peakReason.skip-date': '当前日期在跳过日期中',
+        'cost.peakReason.outside-window': '当前不在峰时窗口内',
+        'cost.peakReason.invalid-timezone': '时区无效',
+        'cost.previewDisabled': '成本调度已关闭，不调度任何角色。',
+        'cost.previewRoleExecutor': '执行角色（executor）',
+        'cost.previewRoleHelper': '助手角色（helper）',
+        'cost.previewRoleTier': '最低档位 {tier}',
+        'cost.previewChoice': '将选择 {alias}',
+        'cost.previewEffective': '有效成本 {cost}',
+        'cost.previewDetail': '档位 {tier} · 基础单价 {basePrice} · 倍率 ×{multiplier}',
+        'cost.previewNoCandidate': '没有满足档位要求的候选，不调度。',
+        'cost.previewUnavailable': '修正下方字段错误后显示预览。',
+        'cost.previewDisclaimer': '预览仅基于当前表单与当前时刻，不会自动计时；有效成本单位不是真实货币，也不代表真实账单。',
+        'cost.invalidBeforeSubmit': '成本调度设置存在错误，请先在“成本调度”页修正后再校验、保存或应用。',
+        'cost.fixBeforeSubmit': '请先修正“成本调度”页中的错误。',
+        'cost.error.object': '必须是一个对象。',
+        'cost.error.unknownField': '包含不支持的字段。',
+        'cost.error.boolean': '必须是布尔值。',
+        'cost.error.required': '此项为必填项。',
+        'cost.error.array': '必须是数组。',
+        'cost.error.limit': '最多允许 32 个候选。',
+        'cost.error.alias': '请选择草稿中已有的模型别名。',
+        'cost.error.duplicateAlias': '同一别名不能在候选列表中重复。',
+        'cost.error.tier': '档位必须是 1、2 或 3。',
+        'cost.error.number': '请输入有效数字。',
+        'cost.error.price': '单价必须大于或等于 0。',
+        'cost.error.timezone': '请输入有效的 IANA 时区，例如 Asia/Shanghai。',
+        'cost.error.weekday': '工作日必须是 1 到 7 的整数（周一=1）。',
+        'cost.error.time': '时间格式必须为 HH:MM。',
+        'cost.error.windowOrder': '开始时间必须早于结束时间（不支持跨午夜）。',
+        'cost.error.multiplier': '倍率必须是大于 0 的有限数。',
+        'cost.error.date': '跳过日期必须是有效的 YYYY-MM-DD 日期。',
+        'import.error.invalidCostScheduler': '成本调度配置无效：{path}。请检查时区、峰时工作日/窗口/倍率、跳过日期、角色最低档位与候选（别名、档位、单价）。',
       },
       en: {
         title: 'Model Relay',
         subtitle: 'Manage model aliases, collaboration modes, and runtime status for the current DSH profile.',
-        'nav.overview': 'Overview', 'nav.models': 'Models & accounts', 'nav.modes': 'Modes', 'nav.guard': 'Quota guard', 'nav.diagnostics': 'Diagnostics',
+        'nav.overview': 'Overview', 'nav.models': 'Models & accounts', 'nav.modes': 'Modes', 'nav.guard': 'Quota guard', 'nav.cost': 'Cost routing', 'nav.diagnostics': 'Diagnostics',
         'storage.profile': 'Stored in the DSH profile', 'storage.unknown': 'Storage location not confirmed', 'storage.readOnly': 'Current storage is read-only',
         'action.refresh': 'Refresh', 'action.back': 'Back to chat', 'action.retry': 'Retry', 'action.close': 'Close', 'action.cancel': 'Cancel',
         'action.undo': 'Undo last change', 'action.discard': 'Discard changes', 'action.validate': 'Validate draft', 'action.saveDraft': 'Save draft', 'action.apply': 'Save & apply',
@@ -267,7 +381,7 @@ window.__ModuleLoader__.load({
         'flow.backupsHelpTitle': 'How backups take over',
         'flow.backupsHelpGuard': 'Only while the quota guard is enabled does a role fall back in Backup 1, then Backup 2 order, when its current model reaches the reserve threshold or receives an explicit QUOTA / ACCOUNT_QUOTA error. Direct APIs cannot read balances before a request, so takeover is marked only for the next turn or later steps after that error.',
         'flow.backupsHelpFallback': 'Once a role has backups configured, the guard follows that backup chain instead of appending the default DeepSeek fallback; without backups, the previous default fallback remains.',
-        'flow.backupsHelpLimits': 'Each role allows up to two backups; they must differ from the primary and from each other and require a configured role slot. When executor and helper share the same primary route, their backup lists must match. Turning the quota guard off stops automatic switching, and the original model is never restored automatically.',
+        'flow.backupsHelpLimits': 'Each role allows up to two backups; they must differ from the primary and from each other and require a configured role slot. A backup’s route (provider/model/reasoningEffort) must differ from its slot primary and from earlier backups in that slot, even when the alias differs. When executor and helper share the same primary route, their backup lists must match. Turning the quota guard off stops automatic switching, and the original model is never restored automatically.',
         'effort.off': 'Off', 'effort.none': 'None', 'effort.minimal': 'Minimal', 'effort.low': 'Low', 'effort.medium': 'Medium', 'effort.high': 'High', 'effort.xhigh': 'Extra high', 'effort.max': 'Max',
         'route.empty': 'No record yet',
         'mode.role.lead': 'The lead is read-only and requires an executor. It can delegate only to configured roles.',
@@ -302,7 +416,7 @@ window.__ModuleLoader__.load({
         'confirm.import.title': 'Importing replaces the current draft. Continue?', 'confirm.import.body': 'The selected legacy JSON becomes a new draft preview only; it is not saved, tested, or applied automatically.', 'confirm.import.button': 'Choose file',
         'error.connect': 'Cannot connect to the model relay center. Check the current DSH page and plugin status.', 'error.unknown': 'The operation failed. Please try again.', 'error.loadTitle': 'Cannot read configuration', 'error.loadBody': 'Check the plugin status and page permissions, then retry.', 'error.importRead': 'The selected file could not be read.',
         'import.error.tooLarge': 'The file exceeds the {max} KB import limit.', 'import.error.invalidJson': 'The file is not valid JSON.', 'import.error.invalidShape': 'The file is not a recognizable relay configuration draft.', 'import.error.invalidVersion': 'Only legacy relay.json files with version 1 are supported.', 'import.error.invalidType': 'A setting has the wrong type: {path}.', 'import.error.missingKey': 'A required setting is missing: {path}.', 'import.error.missingModels': 'Configuration needs at least one model alias.', 'import.error.missingModes': 'Configuration needs at least one collaboration mode.', 'import.error.limitExceeded': 'Content exceeds the allowed limit (at most {max}).', 'import.error.invalidAlias': 'Invalid model alias name: {path}.', 'import.error.invalidModeId': 'Invalid or reserved mode ID: {path}.', 'import.error.invalidValue': 'Invalid configuration value: {path}.', 'import.error.danglingReference': 'A binding points to an unknown model alias: {path}.', 'import.error.missingExecutor': 'A mode with the lead role requires an executor.', 'import.error.reviewDelegation': 'Read-only review modes cannot configure delegation targets.', 'import.error.credentials': 'The file contains a credential or credential-like field and was rejected. Manage keys and account authorization in DSH model settings.', 'import.error.unknownKey': 'Unsupported field: {field}.', 'import.error.unverified': 'Only the current validated and unchanged draft can be exported. Validate it again.',
-        'import.error.invalidBackup': 'Invalid backup model configuration: {path}. Each slot allows at most two existing, distinct aliases that differ from the slot primary and only for configured role slots; when executor and helper share the same route, their backup lists must match in order.',
+        'import.error.invalidBackup': 'Invalid backup model configuration: {path}. Each slot allows at most two existing, distinct aliases that differ from the slot primary and only for configured role slots; a backup route must differ from its slot primary and earlier backups in that slot even with a different alias, and when executor and helper share the same route their backup lists must match in order.',
         'action.saveGuard': 'Save guard settings',
         'action.reloadGuard': 'Reload saved settings',
         'action.discardGuard': 'Discard guard edits',
@@ -406,6 +520,120 @@ window.__ModuleLoader__.load({
         'confirm.exitBoth.title': 'Leave and discard unsaved changes?',
         'confirm.exitBoth.body': 'Returning to chat discards the current model configuration draft and unsaved guard edits.',
         'confirm.exitBoth.button': 'Leave and discard',
+        'nav.cost': 'Cost routing',
+        'cost.heading': 'Cost routing',
+        'cost.badgeEnabled': 'On',
+        'cost.badgeDisabled': 'Off',
+        'cost.emptyTitle': 'Cost routing is not configured',
+        'cost.emptyBody': 'Nothing is scheduled yet. Enabling creates default settings (Asia/Shanghai, weekdays 1–5, 09:00–12:00 and 14:00–18:00, multiplier 2, no candidates) as part of the model draft; validate and save or apply afterwards.',
+        'cost.enable': 'Enable cost routing',
+        'cost.intro': 'Optional cost routing: only when configured and enabled, it picks a more suitable model for executor roles by effective cost. It does not read actual billing; prices are configurable effective cost units per million tokens.',
+        'cost.roleScope': 'Only execution roles are scheduled: the primary agent in execute modes and executor targets use the executor tier, while helper targets use the helper tier; lead/review primaries, reviewer, and critic are not scheduled. Helper is typically lighter while executor takes heavier work.',
+        'cost.costExplanation': 'Candidates must meet the role minimum tier. During a peak window (per the chosen timezone, weekday, and not a skip date), peak-aware candidates are multiplied by the peak multiplier; otherwise the base price applies. The lowest effective cost wins, with candidate order breaking ties.',
+        'cost.runtimeNote': 'Switching happens only when a new agent is created or while a scheduler-managed agent crosses a period change; manual model choices and quota guard fallbacks are not taken back. Changes are part of the model draft and require validation and save or apply; turning it off keeps the configuration but schedules nothing.',
+        'cost.settingsTitle': 'Scheduling settings',
+        'cost.enabled': 'Enable cost routing',
+        'cost.enabledOn': 'Enabled',
+        'cost.enabledOff': 'Off',
+        'cost.enabledHint': 'When off, all settings are kept but nothing is scheduled.',
+        'cost.timezone': 'Timezone',
+        'cost.timezoneAria': 'Cost routing timezone',
+        'cost.timezoneHint': 'IANA timezone, for example Asia/Shanghai.',
+        'cost.roleTiers.executor': 'Executor minimum tier',
+        'cost.roleTiers.helper': 'Helper minimum tier',
+        'cost.roleTierHint': 'Candidates below this tier are not used for this role.',
+        'cost.tier1': '1 · Light',
+        'cost.tier2': '2 · Standard',
+        'cost.tier3': '3 · High capability',
+        'cost.peakTitle': 'Peak periods and multiplier',
+        'cost.peakMissing': 'No peak policy: every candidate uses its base price and no peak multiplier applies.',
+        'cost.addPeak': 'Add peak policy',
+        'cost.weekdays': 'Peak weekdays',
+        'cost.weekdaysHint': 'ISO weekdays: Monday=1 … Sunday=7; clearing all means no peak days.',
+        'cost.weekday.1': 'Monday',
+        'cost.weekday.2': 'Tuesday',
+        'cost.weekday.3': 'Wednesday',
+        'cost.weekday.4': 'Thursday',
+        'cost.weekday.5': 'Friday',
+        'cost.weekday.6': 'Saturday',
+        'cost.weekday.7': 'Sunday',
+        'cost.windows': 'Peak windows',
+        'cost.windowsHint': 'Start inclusive, end exclusive [start, end); start must be earlier than end. Overnight windows are not supported. An empty list means no peak windows.',
+        'cost.windowStart': 'Start',
+        'cost.windowEnd': 'End',
+        'cost.windowAriaStart': 'Peak window {index} start time',
+        'cost.windowAriaEnd': 'Peak window {index} end time',
+        'cost.addWindow': 'Add window',
+        'cost.removeWindow': 'Remove this window',
+        'cost.remove': 'Remove',
+        'cost.multiplier': 'Peak multiplier',
+        'cost.multiplierHint': 'A finite number greater than 0; applies only to peak-aware candidates during peak.',
+        'cost.skipDates': 'Skip dates',
+        'cost.skipDatesPlaceholder': 'YYYY-MM-DD, YYYY-MM-DD',
+        'cost.skipDatesHint': 'Optional; comma-separated valid YYYY-MM-DD dates that never use peak pricing.',
+        'cost.candidatesTitle': 'Candidate models',
+        'cost.candidateCount': '{count} / 32',
+        'cost.candidatesHint': 'Order breaks equal-cost ties; an enabled scheduler with no candidates schedules nothing.',
+        'cost.candidatesEmpty': 'No candidates yet.',
+        'cost.candidateLabel': 'Candidate {index}',
+        'cost.candidateAlias': 'Model alias',
+        'cost.candidateAliasAria': 'Model alias for candidate {index}',
+        'cost.candidateTier': 'Tier',
+        'cost.candidateTierAria': 'Tier for candidate {index}',
+        'cost.candidatePrice': 'Effective price (cost units / million tokens)',
+        'cost.candidatePriceAria': 'Effective price for candidate {index}',
+        'cost.peakAware': 'Apply peak multiplier',
+        'cost.peakAwareOn': 'Yes',
+        'cost.peakAwareOff': 'No',
+        'cost.peakAwareHint': 'Effective cost = price × multiplier only when a peak policy is enabled and the current time is in peak.',
+        'cost.chooseAlias': 'Choose a model alias',
+        'cost.invalidAliasOption': 'Missing alias: {alias}',
+        'cost.aliasMissingHint': 'This alias is no longer in the model draft. Choose another alias or remove this candidate.',
+        'cost.addCandidate': 'Add candidate',
+        'cost.addLimit': 'At most 32 candidates.',
+        'cost.addNoAlias': 'No model alias is available to add (each alias can be used once).',
+        'cost.moveUp': 'Move up',
+        'cost.moveDown': 'Move down',
+        'cost.previewTitle': 'Live preview',
+        'cost.previewNow': 'Now: {time} on {date} ({weekday}), timezone {timezone}',
+        'cost.previewPeakActive': 'Currently in peak (×{multiplier} multiplier)',
+        'cost.previewPeakInactive': 'Currently outside peak (base price)',
+        'cost.peakReason.peak': 'Inside a peak window',
+        'cost.peakReason.no-peak': 'No peak policy configured',
+        'cost.peakReason.non-peak-weekday': 'Weekday is not a peak weekday',
+        'cost.peakReason.skip-date': 'Today is a skipped date',
+        'cost.peakReason.outside-window': 'Outside the peak windows',
+        'cost.peakReason.invalid-timezone': 'Invalid timezone',
+        'cost.previewDisabled': 'Cost routing is off; no role is scheduled.',
+        'cost.previewRoleExecutor': 'Executor role',
+        'cost.previewRoleHelper': 'Helper role',
+        'cost.previewRoleTier': 'Minimum tier {tier}',
+        'cost.previewChoice': 'Would choose {alias}',
+        'cost.previewEffective': 'Effective cost {cost}',
+        'cost.previewDetail': 'Tier {tier} · base price {basePrice} · multiplier ×{multiplier}',
+        'cost.previewNoCandidate': 'No candidate meets the tier requirement; not scheduled.',
+        'cost.previewUnavailable': 'Fix the field errors below to show the preview.',
+        'cost.previewDisclaimer': 'The preview reflects the current form at this instant and does not tick automatically; effective cost units are not real currency or actual billing.',
+        'cost.invalidBeforeSubmit': 'Cost routing has invalid settings. Fix them on the Cost routing tab before validating, saving, or applying.',
+        'cost.fixBeforeSubmit': 'Fix the errors on the Cost routing tab first.',
+        'cost.error.object': 'Must be an object.',
+        'cost.error.unknownField': 'This field is not supported.',
+        'cost.error.boolean': 'Must be true or false.',
+        'cost.error.required': 'This field is required.',
+        'cost.error.array': 'Must be a list.',
+        'cost.error.limit': 'At most 32 candidates are allowed.',
+        'cost.error.alias': 'Choose an alias that exists in this draft.',
+        'cost.error.duplicateAlias': 'The same alias cannot appear twice.',
+        'cost.error.tier': 'Tier must be 1, 2, or 3.',
+        'cost.error.number': 'Enter a valid number.',
+        'cost.error.price': 'Price must be greater than or equal to 0.',
+        'cost.error.timezone': 'Enter a valid IANA timezone, such as Asia/Shanghai.',
+        'cost.error.weekday': 'Weekdays must be integers from 1 to 7 (Monday=1).',
+        'cost.error.time': 'Time must use HH:MM.',
+        'cost.error.windowOrder': 'Start must be earlier than end (overnight windows are not supported).',
+        'cost.error.multiplier': 'Multiplier must be a finite number greater than 0.',
+        'cost.error.date': 'Skip dates must be valid YYYY-MM-DD dates.',
+        'import.error.invalidCostScheduler': 'Invalid cost routing configuration: {path}. Check the timezone, peak weekdays/windows/multiplier, skip dates, role minimum tiers, and candidates (alias, tier, price).',
       },
     }
     function relayErrorText(error, t) {
@@ -670,6 +898,131 @@ window.__ModuleLoader__.load({
         )
       )
     }
+    function Cost({ draft, t, change, check }) {
+      const cs = draft && draft.costScheduler
+      const checkResult = check || (cs ? validateCostScheduler(cs, draft.models, { allowNumericText: true }) : { ok: false, settings: null, errors: [] })
+      const errors = checkResult && Array.isArray(checkResult.errors) ? checkResult.errors : []
+      const errorFor = path => { const item = errors.find(entry => entry.path === path); return item ? t('cost.error.' + item.code) : '' }
+      const errorForPrefix = prefix => { const item = errors.find(entry => entry.path === prefix || entry.path.startsWith(prefix + '.') || entry.path.startsWith(prefix + '[')); return item ? t('cost.error.' + item.code) : '' }
+      const errorNode = path => errorFor(path) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorFor(path)) : null
+      const prefixErrorNode = prefix => errorForPrefix(prefix) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorForPrefix(prefix)) : null
+      const models = Object.keys((draft && draft.models) || {})
+      const tierOptions = [['1', t('cost.tier1')], ['2', t('cost.tier2')], ['3', t('cost.tier3')]]
+      const fmt = value => typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value * 10000) / 10000) : '—'
+      const intro = box('dmr-card dmr-stack dmr-guard-intro',
+        h('p', null, t('cost.intro')), h('p', null, t('cost.roleScope')), h('p', null, t('cost.costExplanation')), h('p', null, t('cost.runtimeNote')))
+      if (!cs) {
+        return box('dmr-stack',
+          heading(t('cost.heading')),
+          intro,
+          box('dmr-card dmr-stack', strong(t('cost.emptyTitle')), sub(t('cost.emptyBody')),
+            wrap(btn(t('cost.enable'), () => change(c => { c.costScheduler = defaultCostScheduler() }), { icon: 'plus' }))))
+      }
+      const edit = fn => change(c => { if (c.costScheduler && typeof c.costScheduler === 'object') fn(c.costScheduler, c) })
+      const editCandidate = (index, fn) => edit(cost => { if (Array.isArray(cost.candidates) && cost.candidates[index] && typeof cost.candidates[index] === 'object') fn(cost.candidates[index], cost.candidates) })
+      const setRoleTier = (role, value) => edit(cost => { const next = { executor: costRoleTier(cost, 'executor'), helper: costRoleTier(cost, 'helper') }; next[role] = Number(value); cost.roleTiers = next })
+      const enabled = cs.enabled !== false
+      const settingsCard = box('dmr-card dmr-stack',
+        box('dmr-heading', strong(t('cost.settingsTitle'))),
+        field(t('cost.enabled'), h(Fragment, null, h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: enabled, onChange: e => edit(cost => { cost.enabled = e.target.checked }) }), h('span', null, enabled ? t('cost.enabledOn') : t('cost.enabledOff'))), errorNode('enabled')), t('cost.enabledHint')),
+        box('dmr-cost-grid',
+          field(t('cost.timezone'), h(Fragment, null, input(cs.timezone ?? '', v => edit(cost => { cost.timezone = v }), { placeholder: 'Asia/Shanghai', maxLength: 80, spellCheck: false, 'aria-label': t('cost.timezoneAria') }), errorNode('timezone')), t('cost.timezoneHint')),
+          field(t('cost.roleTiers.executor'), h(Fragment, null, select(String(costRoleTier(cs, 'executor')), tierOptions, v => setRoleTier('executor', v), { 'aria-label': t('cost.roleTiers.executor') }), errorNode('roleTiers.executor')), t('cost.roleTierHint')),
+          field(t('cost.roleTiers.helper'), h(Fragment, null, select(String(costRoleTier(cs, 'helper')), tierOptions, v => setRoleTier('helper', v), { 'aria-label': t('cost.roleTiers.helper') }), errorNode('roleTiers.helper')), t('cost.roleTierHint'))))
+      let peakCard
+      if (!cs.peak || typeof cs.peak !== 'object' || Array.isArray(cs.peak)) {
+        peakCard = box('dmr-card dmr-stack', box('dmr-heading', strong(t('cost.peakTitle'))), box('dmr-callout', t('cost.peakMissing')), wrap(btn(t('cost.addPeak'), () => edit(cost => { cost.peak = defaultCostPeak() }), { icon: 'plus' })))
+      } else {
+        const peak = cs.peak
+        const weekdays = Array.isArray(peak.weekdays) ? peak.weekdays : []
+        const windows = Array.isArray(peak.windows) ? peak.windows : []
+        const weekdayChecks = [1, 2, 3, 4, 5, 6, 7].map(day => h('label', { key: 'cost-weekday-' + day, className: 'dmr-cost-day' },
+          h('input', { type: 'checkbox', checked: weekdays.includes(day), onChange: e => edit(cost => { const current = Array.isArray(cost.peak.weekdays) ? cost.peak.weekdays : []; const next = e.target.checked ? [...new Set([...current, day])] : current.filter(item => item !== day); cost.peak.weekdays = next.sort((a, b) => a - b) }) }),
+          h('span', null, t('cost.weekday.' + day))))
+        const windowRows = windows.map((window, index) => h('div', { key: 'cost-window-' + index, className: 'dmr-cost-window' },
+          field(t('cost.windowStart'), h(Fragment, null, input((window && window.start) || '', v => edit(cost => { cost.peak.windows[index].start = v }), { placeholder: '09:00', maxLength: 5, 'aria-label': t('cost.windowAriaStart', { index: index + 1 }) }), errorNode('peak.windows[' + index + '].start'))),
+          field(t('cost.windowEnd'), h(Fragment, null, input((window && window.end) || '', v => edit(cost => { cost.peak.windows[index].end = v }), { placeholder: '12:00', maxLength: 5, 'aria-label': t('cost.windowAriaEnd', { index: index + 1 }) }), errorNode('peak.windows[' + index + '].end'))),
+          btn(t('cost.remove'), () => edit(cost => { cost.peak.windows.splice(index, 1) }), { kind: 'quiet', title: t('cost.removeWindow') })))
+        const skipDatesValue = Array.isArray(peak.skipDates) ? peak.skipDates.join(', ') : ''
+        peakCard = box('dmr-card dmr-stack',
+          box('dmr-heading', strong(t('cost.peakTitle'))),
+          field(t('cost.weekdays'), h(Fragment, null, box('dmr-cost-weekdays', ...weekdayChecks), prefixErrorNode('peak.weekdays')), t('cost.weekdaysHint')),
+          box('dmr-field', h('span', { className: 'dmr-field-label' }, t('cost.windows')), box('dmr-cost-windows', ...windowRows), wrap(btn(t('cost.addWindow'), () => edit(cost => { if (!Array.isArray(cost.peak.windows)) cost.peak.windows = []; cost.peak.windows.push({ start: '09:00', end: '10:00' }) }), { icon: 'plus' })), prefixErrorNode('peak.windows'), sub(t('cost.windowsHint'))),
+          box('dmr-cost-grid dmr-cost-two',
+            field(t('cost.multiplier'), h(Fragment, null, input(String(peak.multiplier ?? ''), v => edit(cost => { cost.peak.multiplier = v }), { type: 'number', min: 0, step: 'any', inputMode: 'decimal', 'aria-label': t('cost.multiplier') }), errorNode('peak.multiplier')), t('cost.multiplierHint')),
+            field(t('cost.skipDates'), h(Fragment, null, input(skipDatesValue, v => edit(cost => { cost.peak.skipDates = v.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean) }), { placeholder: t('cost.skipDatesPlaceholder'), spellCheck: false, 'aria-label': t('cost.skipDates') }), prefixErrorNode('peak.skipDates')), t('cost.skipDatesHint'))))
+      }
+      const candidatesValid = Array.isArray(cs.candidates)
+      const candidates = candidatesValid ? cs.candidates : []
+      const usedAliases = new Set(candidates.map(item => item && typeof item === 'object' && typeof item.alias === 'string' ? item.alias : '').filter(Boolean))
+      const canAdd = candidatesValid && candidates.length < 32 && models.some(alias => !usedAliases.has(alias))
+      const addTitle = candidates.length >= 32 ? t('cost.addLimit') : !canAdd ? t('cost.addNoAlias') : undefined
+      const addCandidate = () => {
+        const alias = models.find(modelAlias => !candidates.some(item => item && typeof item === 'object' && item.alias === modelAlias))
+        if (!alias || candidates.length >= 32) return
+        edit(cost => { if (!Array.isArray(cost.candidates)) cost.candidates = []; cost.candidates.push({ alias, tier: 1, price: 0, peakAware: false }) })
+      }
+      const candidateCards = candidates.map((rawCandidate, index) => {
+        const candidate = rawCandidate && typeof rawCandidate === 'object' && !Array.isArray(rawCandidate) ? rawCandidate : {}
+        const base = 'candidates[' + index + ']'
+        const alias = typeof candidate.alias === 'string' ? candidate.alias : ''
+        const usedByOthers = new Set(candidates.map((other, at) => at !== index && other && typeof other === 'object' && typeof other.alias === 'string' ? other.alias : '').filter(Boolean))
+        const aliasChoices = []
+        if (!alias) aliasChoices.push(['', t('cost.chooseAlias')])
+        if (alias && !models.includes(alias)) aliasChoices.push([alias, t('cost.invalidAliasOption', { alias })])
+        for (const modelAlias of models) {
+          if (modelAlias === alias || !usedByOthers.has(modelAlias)) aliasChoices.push([modelAlias, modelAlias])
+        }
+        const selectedModel = alias && draft.models ? draft.models[alias] : null
+        const modelHint = selectedModel ? [selectedModel.provider, selectedModel.model, effortsLabel(selectedModel.reasoningEffort, t)].filter(Boolean).join(' · ') : (alias ? t('cost.aliasMissingHint') : undefined)
+        const tier = Number.isInteger(candidate.tier) ? candidate.tier : 1
+        const priceText = candidate.price === undefined || candidate.price === null ? '' : String(candidate.price)
+        const peakAware = candidate.peakAware === true
+        return h('div', { key: 'cost-candidate-' + index, className: 'dmr-cost-candidate dmr-stack' },
+          h('div', { className: 'dmr-cost-candidate-head' },
+            strong(t('cost.candidateLabel', { index: index + 1 })),
+            wrap(
+              btn(t('cost.moveUp'), () => edit(cost => { if (Array.isArray(cost.candidates) && index > 0) { const list = cost.candidates; [list[index - 1], list[index]] = [list[index], list[index - 1]] } }), { kind: 'quiet', disabled: index === 0 }),
+              btn(t('cost.moveDown'), () => edit(cost => { if (Array.isArray(cost.candidates) && index < cost.candidates.length - 1) { const list = cost.candidates; [list[index + 1], list[index]] = [list[index], list[index + 1]] } }), { kind: 'quiet', disabled: index === candidates.length - 1 }),
+              btn(t('cost.remove'), () => edit(cost => { if (Array.isArray(cost.candidates)) cost.candidates.splice(index, 1) }), { kind: 'quiet' }))),
+          box('dmr-cost-candidate-grid',
+            field(t('cost.candidateAlias'), h(Fragment, null, select(alias, aliasChoices, v => editCandidate(index, item => { item.alias = v }), { 'aria-label': t('cost.candidateAliasAria', { index: index + 1 }) }), errorNode(base + '.alias')), modelHint),
+            field(t('cost.candidateTier'), h(Fragment, null, select(String(tier), tierOptions, v => editCandidate(index, item => { item.tier = Number(v) }), { 'aria-label': t('cost.candidateTierAria', { index: index + 1 }) }), errorNode(base + '.tier'))),
+            field(t('cost.candidatePrice'), h(Fragment, null, input(priceText, v => editCandidate(index, item => { item.price = v }), { type: 'number', min: 0, step: 'any', inputMode: 'decimal', 'aria-label': t('cost.candidatePriceAria', { index: index + 1 }) }), errorNode(base + '.price'))),
+            field(t('cost.peakAware'), h(Fragment, null, h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: peakAware, onChange: e => editCandidate(index, item => { item.peakAware = e.target.checked }) }), h('span', null, peakAware ? t('cost.peakAwareOn') : t('cost.peakAwareOff'))), errorNode(base + '.peakAware')), t('cost.peakAwareHint'))))
+      })
+      const candidatesCard = box('dmr-card dmr-stack',
+        box('dmr-heading', wrap(strong(t('cost.candidatesTitle')), badge(t('cost.candidateCount', { count: candidates.length }), 'blue'))),
+        sub(t('cost.candidatesHint')),
+        !candidatesValid ? box('dmr-callout warn', errorForPrefix('candidates') || t('cost.error.array')) : null,
+        candidateCards.length === 0 && candidatesValid ? box('dmr-callout', t('cost.candidatesEmpty')) : null,
+        ...candidateCards,
+        wrap(btn(t('cost.addCandidate'), addCandidate, { icon: 'plus', disabled: !canAdd, title: addTitle })))
+      let previewCard
+      if (!checkResult || !checkResult.ok) {
+        previewCard = box('dmr-card dmr-stack', box('dmr-heading', strong(t('cost.previewTitle'))), box('dmr-callout warn', t('cost.previewUnavailable')))
+      } else {
+        const settings = checkResult.settings
+        const preview = costPreview(settings, Date.now())
+        previewCard = box('dmr-card dmr-stack',
+          box('dmr-heading', strong(t('cost.previewTitle'))),
+          h('div', { className: 'dmr-cost-preview-now' },
+            preview.local ? h('span', null, t('cost.previewNow', { date: preview.local.date, weekday: t('cost.weekday.' + preview.local.weekday), time: preview.local.time, timezone: settings.timezone })) : null,
+            h('span', { className: 'dmr-wrap' }, badge(preview.peak.inPeak ? t('cost.previewPeakActive', { multiplier: fmt(preview.peak.multiplier) }) : t('cost.previewPeakInactive'), preview.peak.inPeak ? 'warn' : ''), sub(t('cost.peakReason.' + preview.peak.reason)))),
+          !preview.enabled ? box('dmr-callout', t('cost.previewDisabled')) : null,
+          ...['executor', 'helper'].map(role => {
+            const pick = preview.roles[role]
+            const roleLabel = t(role === 'executor' ? 'cost.previewRoleExecutor' : 'cost.previewRoleHelper')
+            return box('dmr-cost-preview-role',
+              h('div', { className: 'dmr-cost-preview-role-head' }, wrap(strong(roleLabel), badge(t('cost.previewRoleTier', { tier: costRoleTier(settings, role) }), 'blue'))),
+              pick ? wrap(strong(t('cost.previewChoice', { alias: pick.alias })), badge(t('cost.previewEffective', { cost: fmt(pick.effectiveCost) }), pick.inPeak ? 'warn' : 'good'), sub(t('cost.previewDetail', { tier: pick.tier, basePrice: fmt(pick.basePrice), multiplier: fmt(pick.appliedMultiplier) }))) : sub(t('cost.previewNoCandidate')))
+          }),
+          sub(t('cost.previewDisclaimer')))
+      }
+      return box('dmr-stack',
+        heading(t('cost.heading'), badge(enabled ? t('cost.badgeEnabled') : t('cost.badgeDisabled'), enabled ? 'good' : '')),
+        intro, settingsCard, peakCard, candidatesCard, previewCard)
+    }
     function Center({ ctx, t, props, call }) {
       const selectSession = props.useSessions
       const session = typeof selectSession === 'function' ? selectSession(s => Object.values((s && s.byId) || {}).find(v => v && v.retainedBy && v.retainedBy.mainView > 0)?.id) : undefined
@@ -707,10 +1060,12 @@ window.__ModuleLoader__.load({
       const canSave = !!data && data.canSave === true
       const canUndo = canSave && !!data && (data.canUndo === true || (typeof data.count === 'number' && data.count > 0))
       const canExport = !!draft && validated
-      const canSaveDraft = canSave && dirty && !busyKey
+      const costCheckResult = draft && draft.costScheduler ? validateCostScheduler(draft.costScheduler, draft.models, { allowNumericText: true }) : null
+      const costInvalid = !!(costCheckResult && !costCheckResult.ok)
+      const canSaveDraft = canSave && dirty && !busyKey && !costInvalid
       const runState = relayRunState(data)
       const runtimeForeign = runState.foreign
-      const canApply = canSave && validated && !runtimeForeign && !busyKey && (dirty || runState.kind !== 'applied')
+      const canApply = canSave && validated && !runtimeForeign && !busyKey && (dirty || runState.kind !== 'applied') && !costInvalid
       const guardSnapshot = data ? guardSnapshotView(data.quotaGuard) : null
       const guardDraftState = reconcileGuardForm({ localForm: guardForm, baseRevision: guardBaseRevision, snapshot: guardSnapshot })
       const guardDirty = guardDraftState.dirty
@@ -757,6 +1112,22 @@ window.__ModuleLoader__.load({
         guardBaseRevisionRef.current = next.baseRevision
         setGuardForm(next.form)
         setGuardBaseRevision(next.baseRevision)
+      }
+
+      function normalizeCostDraftForSubmit() {
+        const current = draftRef.current
+        if (!current || !current.costScheduler) return { ok: true }
+        const checked = validateCostScheduler(current.costScheduler, current.models, { allowNumericText: true })
+        if (!checked.ok) return { ok: false, errors: checked.errors }
+        if (stableStringify(current.costScheduler) !== stableStringify(checked.settings)) {
+          const next = structuredClone(current)
+          next.costScheduler = checked.settings
+          draftRef.current = next
+          dirtyRef.current = stableStringify(next) !== (dataRef.current ? stableStringify(dataRef.current.config) : '')
+          setDraft(next)
+          applyValidation(null)
+        }
+        return { ok: true }
       }
 
       async function snapshot(reset = false, discardGuard = false) {
@@ -895,6 +1266,8 @@ window.__ModuleLoader__.load({
 
       function checkDraft() {
         if (!draftRef.current || !dataRef.current) return
+        const costState = normalizeCostDraftForSubmit()
+        if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }
         return run('busy.validate', async () => {
           const signature = stableStringify(draftRef.current)
           const revision = dataRef.current.revision
@@ -909,6 +1282,8 @@ window.__ModuleLoader__.load({
 
       function saveDraft() {
         if (!canSave || lock.current || !draftRef.current || !dataRef.current) return
+        const costState = normalizeCostDraftForSubmit()
+        if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }
         return run('busy.saveDraft', async () => {
           const outcome = (await call({ action: 'save', saveOnly: true, config: draftRef.current, revision: dataRef.current.revision })) || {}
           const fresh = await snapshot(true, false)
@@ -922,6 +1297,8 @@ window.__ModuleLoader__.load({
 
       function applyDraft() {
         if (!canSave || lock.current || !draftRef.current || !dataRef.current) return
+        const costState = normalizeCostDraftForSubmit()
+        if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }
         return run('busy.apply', async () => {
           const signature = stableStringify(draftRef.current)
           const ok = validationRef.current && validationRef.current.ok === true && validationRef.current.signature === signature && validationRef.current.revision === dataRef.current.revision
@@ -1098,6 +1475,8 @@ window.__ModuleLoader__.load({
 
         if (page === 'guard') return h(Guard, { data, t, form: guardForm, dirty: guardDirty, conflict: guardConflict, check: guardCheck, busy: !!busyKey, canSave: canSaveGuard, change: changeGuard, save: saveGuard, discard: discardGuard })
 
+        if (page === 'cost') return h(Cost, { draft, t, change, check: costCheckResult })
+
         if (page === 'diagnostics') return h(Diagnostics, { data, t })
 
         if (page === 'models') {
@@ -1155,7 +1534,7 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const tabs = [['overview', t('nav.overview')], ['models', t('nav.models')], ['modes', t('nav.modes')], ['guard', t('nav.guard')], ['diagnostics', t('nav.diagnostics')]]
+      const tabs = [['overview', t('nav.overview')], ['models', t('nav.models')], ['modes', t('nav.modes')], ['guard', t('nav.guard')], ['cost', t('nav.cost')], ['diagnostics', t('nav.diagnostics')]]
       let content = null
       if (!draft) content = box('dmr-card dmr-empty dmr-stack', strong(busyKey ? t('busy.read') : t('error.loadTitle')), sub(t('error.loadBody')), busyKey && h('progress', { 'aria-label': busy }), !busyKey && wrap(btn(t('action.retry'), () => refreshFromServer(false), { icon: 'refresh' })))
       else content = pageContent()
@@ -1184,9 +1563,9 @@ window.__ModuleLoader__.load({
             ), sub(runtimeForeign ? t('runtime.foreign') : t('footer.persistNote'))),
             wrap(
               btn(t('action.undo'), requestUndo, { icon: 'undo', kind: 'quiet', disabled: !canUndo || !!busyKey, title: !canSave ? t('undo.readOnly') : !canUndo ? t('undo.none') : t('confirm.undo.body') }),
-              btn(t('action.validate'), checkDraft, { icon: 'check', disabled: !!busyKey }),
-              btn(t('action.saveDraft'), saveDraft, { icon: 'save', disabled: !canSaveDraft, title: !canSave ? t('save.readOnly') : !dirty ? t('save.needDirty') : t('footer.persistNote') }),
-              btn(t('action.apply'), requestApply, { kind: 'primary', icon: 'check', disabled: !canApply, title: !canSave ? t('apply.readOnly') : runtimeForeign ? t('runtime.foreign') : !validated ? t('apply.needValidate') : runState.kind === 'applied' && !dirty ? t('apply.noChanges') : t('footer.applyHint') })
+              btn(t('action.validate'), checkDraft, { icon: 'check', disabled: !!busyKey || costInvalid, title: costInvalid ? t('cost.fixBeforeSubmit') : undefined }),
+              btn(t('action.saveDraft'), saveDraft, { icon: 'save', disabled: !canSaveDraft, title: costInvalid ? t('cost.fixBeforeSubmit') : !canSave ? t('save.readOnly') : !dirty ? t('save.needDirty') : t('footer.persistNote') }),
+              btn(t('action.apply'), requestApply, { kind: 'primary', icon: 'check', disabled: !canApply, title: costInvalid ? t('cost.fixBeforeSubmit') : !canSave ? t('apply.readOnly') : runtimeForeign ? t('runtime.foreign') : !validated ? t('apply.needValidate') : runState.kind === 'applied' && !dirty ? t('apply.noChanges') : t('footer.applyHint') })
             )
           ))
         ))

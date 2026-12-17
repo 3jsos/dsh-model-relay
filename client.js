@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
 // The build inlines this file; no runtime imports or platform services live here.
 const RELAY_IMPORT_LIMIT = 512 * 1024
 const RELAY_EXPORT_NAME = 'dsh-model-relay.json'
-const TOP_KEYS = new Set(['version', 'models', 'modes', 'instruction'])
+const TOP_KEYS = new Set(['version', 'models', 'modes', 'instruction', 'costScheduler'])
 const ROUTE_KEYS = new Set(['provider', 'model', 'reasoningEffort'])
 const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups', 'instruction'])
 const ROLES = new Set(['lead', 'execute', 'review'])
@@ -18,6 +18,14 @@ const RESERVED_MODE_IDS = new Set(['worker', 'critic', '__proto__', 'prototype',
 const MODE_BACKUP_LIMIT = 2
 const MODE_BACKUP_FIELDS = Object.freeze({ primary: 'primaryBackups', executor: 'executorBackups', helper: 'helperBackups', reviewer: 'reviewerBackups' })
 const MODE_BACKUP_SLOTS = ['primary', 'executor', 'helper', 'reviewer']
+const COST_DEFAULT_TIMEZONE = 'Asia/Shanghai'
+const COST_DEFAULT_ROLE_TIERS = Object.freeze({ executor: 3, helper: 1 })
+const COST_MAX_CANDIDATES = 32
+const COST_SCHEDULER_KEYS = new Set(['enabled', 'timezone', 'peak', 'candidates', 'roleTiers'])
+const COST_PEAK_KEYS = new Set(['weekdays', 'windows', 'multiplier', 'skipDates'])
+const COST_WINDOW_KEYS = new Set(['start', 'end'])
+const COST_CANDIDATE_KEYS = new Set(['alias', 'tier', 'price', 'peakAware'])
+const COST_ROLE_KEYS = new Set(['executor', 'helper'])
 const ALIAS_RE = /^[A-Za-z][A-Za-z0-9_-]*$/
 const MODE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -154,11 +162,13 @@ function reconcileModeBackups(mode, models = null, preferredSlot = null) {
     const field = MODE_BACKUP_FIELDS[slot]
     if (!allowed.includes(slot) || !Array.isArray(mode[field])) { delete mode[field]; continue }
     const primaryAlias = mode[slot]
-    const seen = new Set()
     const kept = []
     for (const item of mode[field]) {
-      if (typeof item !== 'string' || !item || item === primaryAlias || seen.has(item)) continue
-      seen.add(item)
+      if (typeof item !== 'string' || !item || item === primaryAlias || kept.includes(item)) continue
+      if (models) {
+        if (routesEquivalent(models, item, primaryAlias)) continue
+        if (kept.some(earlier => routesEquivalent(models, item, earlier))) continue
+      }
       if (kept.length < MODE_BACKUP_LIMIT) kept.push(item)
     }
     if (kept.length > 0) mode[field] = kept
@@ -175,6 +185,10 @@ function reconcileModeBackups(mode, models = null, preferredSlot = null) {
     const shared = []
     for (const item of rawList) {
       if (typeof item !== 'string' || !item || item === mode.executor || item === mode.helper || shared.includes(item)) continue
+      if (models) {
+        if (routesEquivalent(models, item, mode.executor) || routesEquivalent(models, item, mode.helper)) continue
+        if (shared.some(earlier => routesEquivalent(models, item, earlier))) continue
+      }
       if (shared.length < MODE_BACKUP_LIMIT) shared.push(item)
     }
     if (shared.length > 0) {
@@ -200,7 +214,9 @@ function assignModeBackup(mode, slot, index, alias, aliases = null, models = nul
   if (value && Array.isArray(aliases) && !aliases.includes(value)) return reconcileModeBackups(mode, models)
   const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
   const siblingCollision = !!value && !!siblingSlot && routesEquivalent(models, mode.executor, mode.helper) && value === mode[siblingSlot]
-  if (value && (value === mode[slot] || siblingCollision || current.some((item, at) => at !== index && item === value))) {
+  const otherAliases = current.filter((item, at) => at !== index && item)
+  const routeCollision = !!value && !!models && (routesEquivalent(models, value, mode[slot]) || otherAliases.some(other => routesEquivalent(models, value, other)))
+  if (value && (value === mode[slot] || siblingCollision || routeCollision || current.some((item, at) => at !== index && item === value))) {
     return reconcileModeBackups(mode, models, syncSlot)
   }
   current[index] = value
@@ -223,7 +239,273 @@ function backupAliasOptions(mode, slot, index, aliases, models = null) {
   const other = list.find((item, at) => at !== index && typeof item === 'string' && item) || null
   const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
   const siblingPrimary = siblingSlot && routesEquivalent(models, mode.executor, mode.helper) ? mode[siblingSlot] : null
-  return aliases.filter(alias => typeof alias === 'string' && alias && alias !== primaryAlias && alias !== other && alias !== siblingPrimary)
+  const earlierAliases = list.filter((item, at) => at !== index && typeof item === 'string' && item)
+  const blockedRouteRefs = models ? [primaryAlias, siblingPrimary, ...earlierAliases].filter(Boolean) : []
+  return aliases.filter(alias => {
+    if (typeof alias !== 'string' || !alias || alias === primaryAlias || alias === other || alias === siblingPrimary) return false
+    if (blockedRouteRefs.some(ref => routesEquivalent(models, alias, ref))) return false
+    return true
+  })
+}
+/** Default peak policy used when the scheduler editor is first enabled. */
+function defaultCostPeak() {
+  return { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }], multiplier: 2, skipDates: [] }
+}
+
+/** Default costScheduler object; candidate-less until the user adds candidates. */
+function defaultCostScheduler() {
+  return { enabled: true, timezone: COST_DEFAULT_TIMEZONE, peak: defaultCostPeak(), candidates: [], roleTiers: { ...COST_DEFAULT_ROLE_TIERS } }
+}
+
+function costIsRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function costParseNumber(value, allowNumericText) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (allowNumericText && typeof value === 'string') {
+    const text = value.trim()
+    if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null
+    const parsed = Number(text)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+function costValidTime(value) {
+  return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)
+}
+
+function costValidDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [year, month, day] = value.split('-').map(Number)
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false
+  const date = new Date(0)
+  date.setUTCHours(0, 0, 0, 0)
+  date.setUTCFullYear(year, month - 1, day)
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
+
+function costValidTimezone(value) {
+  if (typeof value !== 'string' || !value.trim()) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value.trim() }).format(0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Validate and normalize a costScheduler object. Import/export uses strict numeric
+ * types; the editor passes allowNumericText so intermediate input strings can be
+ * shown with local errors and normalized before a draft is submitted.
+ */
+function validateCostScheduler(raw, models, options = {}) {
+  const allowNumericText = options && options.allowNumericText === true
+  const errors = []
+  const add = (path, code) => { errors.push({ path, code }) }
+  const failed = () => ({ ok: false, settings: null, errors })
+  if (!costIsRecord(raw)) { add('', 'object'); return failed() }
+  for (const key of Object.keys(raw)) if (!COST_SCHEDULER_KEYS.has(key)) add(key, 'unknownField')
+  let enabled = true
+  if (own(raw, 'enabled')) {
+    if (typeof raw.enabled !== 'boolean') add('enabled', 'boolean')
+    else enabled = raw.enabled
+  }
+  let timezone = COST_DEFAULT_TIMEZONE
+  if (own(raw, 'timezone')) {
+    if (typeof raw.timezone !== 'string' || !raw.timezone.trim()) add('timezone', 'timezone')
+    else if (!costValidTimezone(raw.timezone)) add('timezone', 'timezone')
+    else timezone = raw.timezone.trim()
+  }
+  let candidates = []
+  if (!own(raw, 'candidates')) add('candidates', 'required')
+  else if (!Array.isArray(raw.candidates)) add('candidates', 'array')
+  else if (raw.candidates.length > COST_MAX_CANDIDATES) add('candidates', 'limit')
+  else {
+    const seen = new Set()
+    raw.candidates.forEach((candidate, index) => {
+      const base = 'candidates[' + index + ']'
+      if (!costIsRecord(candidate)) { add(base, 'object'); return }
+      for (const key of Object.keys(candidate)) if (!COST_CANDIDATE_KEYS.has(key)) add(base + '.' + key, 'unknownField')
+      let alias = ''
+      if (!own(candidate, 'alias')) add(base + '.alias', 'required')
+      else if (typeof candidate.alias !== 'string' || !candidate.alias || !models || !own(models, candidate.alias)) add(base + '.alias', 'alias')
+      else {
+        alias = candidate.alias
+        if (seen.has(alias)) add(base + '.alias', 'duplicateAlias')
+        else seen.add(alias)
+      }
+      let tier = 1
+      if (!own(candidate, 'tier')) add(base + '.tier', 'required')
+      else if (!Number.isInteger(candidate.tier) || candidate.tier < 1 || candidate.tier > 3) add(base + '.tier', 'tier')
+      else tier = candidate.tier
+      let price = 0
+      if (!own(candidate, 'price')) add(base + '.price', 'required')
+      else {
+        const parsed = costParseNumber(candidate.price, allowNumericText)
+        if (parsed === null) add(base + '.price', 'number')
+        else if (parsed < 0) add(base + '.price', 'price')
+        else price = parsed
+      }
+      let peakAware = false
+      if (own(candidate, 'peakAware')) {
+        if (typeof candidate.peakAware !== 'boolean') add(base + '.peakAware', 'boolean')
+        else peakAware = candidate.peakAware
+      }
+      candidates.push({ alias, tier, price, peakAware })
+    })
+  }
+  const roleTiers = { ...COST_DEFAULT_ROLE_TIERS }
+  if (own(raw, 'roleTiers')) {
+    if (!costIsRecord(raw.roleTiers)) add('roleTiers', 'object')
+    else {
+      for (const key of Object.keys(raw.roleTiers)) if (!COST_ROLE_KEYS.has(key)) add('roleTiers.' + key, 'unknownField')
+      for (const role of ['executor', 'helper']) {
+        if (!own(raw.roleTiers, role)) continue
+        const value = raw.roleTiers[role]
+        if (!Number.isInteger(value) || value < 1 || value > 3) add('roleTiers.' + role, 'tier')
+        else roleTiers[role] = value
+      }
+    }
+  }
+  let peak = null
+  if (own(raw, 'peak')) {
+    const rawPeak = raw.peak
+    if (!costIsRecord(rawPeak)) add('peak', 'object')
+    else {
+      for (const key of Object.keys(rawPeak)) if (!COST_PEAK_KEYS.has(key)) add('peak.' + key, 'unknownField')
+      let weekdays = []
+      if (!own(rawPeak, 'weekdays')) add('peak.weekdays', 'required')
+      else if (!Array.isArray(rawPeak.weekdays)) add('peak.weekdays', 'array')
+      else {
+        rawPeak.weekdays.forEach((day, index) => {
+          if (!Number.isInteger(day) || day < 1 || day > 7) add('peak.weekdays[' + index + ']', 'weekday')
+          else weekdays.push(day)
+        })
+      }
+      const windows = []
+      if (!own(rawPeak, 'windows')) add('peak.windows', 'required')
+      else if (!Array.isArray(rawPeak.windows)) add('peak.windows', 'array')
+      else {
+        rawPeak.windows.forEach((window, index) => {
+          const base = 'peak.windows[' + index + ']'
+          if (!costIsRecord(window)) { add(base, 'object'); return }
+          for (const key of Object.keys(window)) if (!COST_WINDOW_KEYS.has(key)) add(base + '.' + key, 'unknownField')
+          let start = null, end = null
+          if (!own(window, 'start')) add(base + '.start', 'required')
+          else if (!costValidTime(window.start)) add(base + '.start', 'time')
+          else start = window.start
+          if (!own(window, 'end')) add(base + '.end', 'required')
+          else if (!costValidTime(window.end)) add(base + '.end', 'time')
+          else end = window.end
+          if (start && end && start >= end) add(base + '.end', 'windowOrder')
+          windows.push({ start: start || '', end: end || '' })
+        })
+      }
+      let multiplier = 2
+      if (!own(rawPeak, 'multiplier')) add('peak.multiplier', 'required')
+      else {
+        const parsed = costParseNumber(rawPeak.multiplier, allowNumericText)
+        if (parsed === null) add('peak.multiplier', 'number')
+        else if (!(parsed > 0)) add('peak.multiplier', 'multiplier')
+        else multiplier = parsed
+      }
+      let skipDates = []
+      const hasSkipDates = own(rawPeak, 'skipDates')
+      if (hasSkipDates) {
+        if (!Array.isArray(rawPeak.skipDates)) add('peak.skipDates', 'array')
+        else {
+          rawPeak.skipDates.forEach((date, index) => {
+            if (!costValidDate(date)) add('peak.skipDates[' + index + ']', 'date')
+            else skipDates.push(date)
+          })
+        }
+      }
+      peak = { weekdays, windows, multiplier }
+      if (hasSkipDates) peak.skipDates = skipDates
+    }
+  }
+  if (errors.length > 0) return failed()
+  const settings = { enabled, timezone, candidates, roleTiers }
+  if (peak) settings.peak = peak
+  return { ok: true, settings, errors: [] }
+}
+
+/** Local weekday/date/time for an instant in an IANA timezone (no external libraries). */
+function costLocalParts(now, timezone) {
+  const zone = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : COST_DEFAULT_TIMEZONE
+  const instant = now instanceof Date ? now : new Date(now)
+  if (!Number.isFinite(instant.getTime())) return null
+  let parts
+  try {
+    parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(instant)
+  } catch {
+    return null
+  }
+  const read = type => { const part = parts.find(item => item.type === type); return part ? part.value : '' }
+  const weekdayNames = { Sun: 7, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+  const weekday = weekdayNames[read('weekday')]
+  const year = read('year'), month = read('month'), day = read('day')
+  let hour = read('hour'), minute = read('minute') || '00'
+  if (hour === '24') hour = '00'
+  if (!weekday || !/^\d{4}$/.test(year) || !/^\d{2}$/.test(month) || !/^\d{2}$/.test(day) || !/^\d{2}$/.test(hour)) return null
+  return { weekday, date: year + '-' + month + '-' + day, time: hour.padStart(2, '0') + ':' + minute.padStart(2, '0') }
+}
+
+/** Current peak state for a scheduler snapshot; start is inclusive and end is exclusive. */
+function costPeakState(settings, now) {
+  const raw = costIsRecord(settings) ? settings : {}
+  const timezone = typeof raw.timezone === 'string' && raw.timezone.trim() ? raw.timezone.trim() : COST_DEFAULT_TIMEZONE
+  const local = costLocalParts(now, timezone)
+  if (!local) return { valid: false, inPeak: false, reason: 'invalid-timezone', local: null, multiplier: 1, timezone }
+  const peak = costIsRecord(raw.peak) ? raw.peak : null
+  if (!peak) return { valid: true, inPeak: false, reason: 'no-peak', local, multiplier: 1, timezone }
+  const multiplier = typeof peak.multiplier === 'number' && Number.isFinite(peak.multiplier) && peak.multiplier > 0 ? peak.multiplier : 1
+  const weekdays = Array.isArray(peak.weekdays) ? peak.weekdays : []
+  if (!weekdays.includes(local.weekday)) return { valid: true, inPeak: false, reason: 'non-peak-weekday', local, multiplier, timezone }
+  const skipDates = Array.isArray(peak.skipDates) ? peak.skipDates : []
+  if (skipDates.includes(local.date)) return { valid: true, inPeak: false, reason: 'skip-date', local, multiplier, timezone }
+  const windows = Array.isArray(peak.windows) ? peak.windows : []
+  const inWindow = windows.some(window => costIsRecord(window) && typeof window.start === 'string' && typeof window.end === 'string' && window.start <= local.time && local.time < window.end)
+  return { valid: true, inPeak: inWindow, reason: inWindow ? 'peak' : 'outside-window', local, multiplier, timezone }
+}
+
+/** Minimum tier a role requires; missing or invalid values fall back to 3/1. */
+function costRoleTier(settings, role) {
+  const raw = costIsRecord(settings) && costIsRecord(settings.roleTiers) ? settings.roleTiers : {}
+  const value = raw[role]
+  if (Number.isInteger(value) && value >= 1 && value <= 3) return value
+  return role === 'helper' ? COST_DEFAULT_ROLE_TIERS.helper : COST_DEFAULT_ROLE_TIERS.executor
+}
+
+/** Static preview: current peak state and the lowest effective-cost eligible candidate per role. */
+function costPreview(settings, now) {
+  const raw = costIsRecord(settings) ? settings : {}
+  const peak = costPeakState(raw, now)
+  const enabled = raw.enabled !== false
+  const roles = { executor: null, helper: null }
+  if (enabled) {
+    const candidates = Array.isArray(raw.candidates) ? raw.candidates : []
+    for (const role of ['executor', 'helper']) {
+      const minTier = costRoleTier(raw, role)
+      let best = null
+      candidates.forEach((candidate, index) => {
+        if (!costIsRecord(candidate) || typeof candidate.alias !== 'string' || !candidate.alias) return
+        if (!Number.isInteger(candidate.tier) || candidate.tier < minTier) return
+        if (typeof candidate.price !== 'number' || !Number.isFinite(candidate.price) || candidate.price < 0) return
+        const peakAware = candidate.peakAware === true
+        const appliedMultiplier = peakAware && peak.inPeak && peak.multiplier > 0 ? peak.multiplier : 1
+        const effectiveCost = candidate.price * appliedMultiplier
+        if (!best || effectiveCost < best.effectiveCost) {
+          best = { alias: candidate.alias, tier: candidate.tier, basePrice: candidate.price, effectiveCost, peakAware, inPeak: peakAware && peak.inPeak, appliedMultiplier, candidateIndex: index }
+        }
+      })
+      roles[role] = best
+    }
+  }
+  return { enabled, local: peak.local, peak: { valid: peak.valid, inPeak: peak.inPeak, reason: peak.reason, multiplier: peak.multiplier }, roles }
 }
 function normalizeDraft(raw) {
   if (!record(raw)) throw new RelayFormatError('invalidShape')
@@ -306,6 +588,10 @@ function normalizeDraft(raw) {
         const itemPath = fieldPath + '[' + index + ']'
         if (typeof item !== 'string' || !own(models, item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
         if (item === primaryAlias || seen.has(item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        if (routesEquivalent(models, item, primaryAlias)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        for (const earlier of kept) {
+          if (routesEquivalent(models, item, earlier)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        }
         seen.add(item)
         kept.push(item)
       }
@@ -329,6 +615,14 @@ function normalizeDraft(raw) {
     normalized.instruction = instruction
   }
   if (instructionTotal > 8000) throw new RelayFormatError('limitExceeded', { path: '$.instruction', max: 8000 })
+  if (own(raw, 'costScheduler')) {
+    const checked = validateCostScheduler(raw.costScheduler, models)
+    if (!checked.ok) {
+      const first = checked.errors[0] || { path: '' }
+      throw new RelayFormatError('invalidCostScheduler', { path: first.path ? '$.costScheduler.' + first.path : '$.costScheduler' })
+    }
+    normalized.costScheduler = checked.settings
+  }
   return normalized
 }
 
@@ -578,7 +872,7 @@ function createRelayExport(draft, validation, signature, revision) {
   }
 }
     const endpoint = 'dsh-model-relay-v1'
-    const css = "/* Model relay center — all colors resolve through DSH theme tokens. */\n.dmr-center {\n  --fg: var(--dsw-alias-label-primary);\n  --muted: var(--dsw-alias-label-secondary);\n  --subtle: var(--dsw-alias-label-tertiary);\n  --base: var(--dsw-alias-bg-base);\n  --card: var(--dsw-alias-bg-layer-1);\n  --line: var(--dsw-alias-border-l1);\n  --edge: var(--dsw-alias-border-l2);\n  --edge-strong: var(--dsw-alias-border-l3);\n  --accent: var(--dsw-alias-brand-primary);\n  --primary: var(--dsw-alias-button-primary-fill);\n  --primary-hover: var(--dsw-alias-button-primary-hover);\n  --on-primary: var(--dsw-alias-label-primary-inverted);\n  --hover: var(--dsw-alias-button-ghost-active-fill);\n  --hover-strong: var(--dsw-alias-button-ghost-active-hover);\n  --good: var(--dsw-alias-state-success-primary);\n  --warn: var(--dsw-alias-state-warn-primary);\n  --danger: var(--dsw-alias-state-error-primary);\n  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--base));\n  --good-soft: color-mix(in srgb, var(--good) 10%, var(--base));\n  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--base));\n  --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--base));\n  container: dmr / inline-size;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  width: 100%;\n  color: var(--fg);\n  background: var(--base);\n  font: inherit;\n  font-size: 14px;\n  line-height: 1.55;\n  overflow-wrap: anywhere;\n}\n.dmr-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }\n.dmr-width { box-sizing: border-box; width: 100%; max-width: 1000px; margin: auto; padding-inline: clamp(20px, 4vw, 44px); }\n.dmr-center h1, .dmr-center h2 { margin: 0; color: var(--fg); font-weight: 600; line-height: 1.4; }\n.dmr-center h1 { font-size: 24px; letter-spacing: 0.01em; }\n.dmr-center h2 { font-size: 16px; }\n.dmr-center strong { font-weight: 600; }\n.dmr-center a { color: var(--accent); }\n.dmr-center p { margin: 0; }\n.dmr-center summary { cursor: pointer; font-weight: 500; }\n.dmr-center pre { box-sizing: border-box; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dmr-center progress { accent-color: var(--accent); }\n.dmr-hidden { display: none !important; }\n.dmr-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-top: max(28px, var(--dsh-frame-top-clearance, 0px)); padding-bottom: 16px; }\n.dmr-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }\n.dmr-brand-mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--dsw-radius-md); color: var(--accent); background: var(--accent-soft); }\n.dmr-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-brand-copy .dmr-sub { font-size: 13px; }\n.dmr-tabs { display: flex; gap: 26px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }\n.dmr-tabs button { appearance: none; flex: none; padding: 8px 0 11px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; white-space: nowrap; transition: color 0.12s, border-color 0.12s; }\n.dmr-tabs button[aria-current='page'] { border-color: var(--accent); color: var(--fg); font-weight: 600; }\n.dmr-tabs button:disabled { opacity: 0.5; cursor: default; }\n.dmr-content { display: block; box-sizing: border-box; min-width: 0; margin: 0; padding: 22px 0 36px; border: 0; }\n.dmr-stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }\n.dmr-stack > .dmr-heading:not(:first-child) { margin-top: 6px; }\n.dmr-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-row, .dmr-wrap, .dmr-btn { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dmr-wrap { flex-wrap: wrap; }\n.dmr-row > svg, .dmr-wrap > svg, .dmr-line > svg, .dmr-btn > svg { flex: none; }\n.dmr-row > svg { color: var(--muted); }\n.dmr-sub { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.55; }\n.dmr-description { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-description > .dmr-sub { font-size: 12px; }\n.dmr-card, .dmr-list { box-sizing: border-box; min-width: 0; padding: 20px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-lg); background: var(--card); }\n.dmr-list { padding: 0; overflow: hidden; }\n.dmr-list:empty { display: none; }\n.dmr-line { appearance: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 14px 18px; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-line + .dmr-line { border-top: 1px solid var(--line); }\n.dmr-line > .dmr-description { flex: 1 1 120px; }\n.dmr-line > strong, .dmr-line > .dmr-sub { flex: 1 1 auto; min-width: 0; }\n.dmr-line > svg { color: var(--muted); }\n.dmr-line > svg:last-child { color: var(--subtle); }\n.dmr-stat { appearance: none; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-stat > .dmr-sub { font-size: 12px; }\n.dmr-stat strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-stats .dmr-row { justify-content: space-between; }\n.dmr-btn { appearance: none; justify-content: center; flex-shrink: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }\n.dmr-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }\n.dmr-btn.quiet, .dmr-btn.link { border-color: transparent; background: transparent; }\n.dmr-btn.quiet { color: var(--muted); }\n.dmr-btn.link { padding: 4px 6px; color: var(--accent); }\n.dmr-btn.quiet, .dmr-btn.link { min-height: 30px; }\n.dmr-btn:disabled, .dmr-segments button:disabled, .dmr-input:disabled, .dmr-line:disabled, .dmr-stat:disabled { opacity: 0.5; cursor: default; }\n.dmr-center :is(.dmr-btn, .dmr-input, .dmr-line, .dmr-stat, .dmr-tabs button, .dmr-segments button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }\n.dmr-callout { box-sizing: border-box; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); color: var(--fg); font-size: 13px; }\n.dmr-callout.info { border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); background: var(--accent-soft); }\n.dmr-callout.good { border-color: color-mix(in srgb, var(--good) 24%, var(--line)); background: var(--good-soft); }\n.dmr-callout.warn { border-color: color-mix(in srgb, var(--warn) 28%, var(--line)); background: var(--warn-soft); }\n.dmr-callout.dmr-stack { gap: 10px; }\n.dmr-badge { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }\n.dmr-badge.good, .dmr-badge.warn, .dmr-badge.blue { color: var(--fg); background: var(--hover); }\n.dmr-badge.good { background: var(--good-soft); }\n.dmr-badge.warn { background: var(--warn-soft); }\n.dmr-badge.blue { background: var(--accent-soft); }\n.dmr-badge.good::before, .dmr-badge.warn::before, .dmr-badge.blue::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }\n.dmr-badge.good::before { background: var(--good); }\n.dmr-badge.warn::before { background: var(--warn); }\n.dmr-badge.blue::before { background: var(--accent); }\n.dmr-summary { display: flex; flex-direction: column; gap: 16px; background: linear-gradient(115deg, var(--accent-soft), var(--card) 72%); }\n.dmr-summary-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-summary-copy { flex: 1 1 280px; gap: 10px; }\n.dmr-summary-copy .dmr-heading { justify-content: flex-start; }\n.dmr-summary-copy strong { font-size: 16px; }\n.dmr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-stats .dmr-sub { font-size: 12px; }\n.dmr-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr); gap: 12px; }\n.dmr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }\n.dmr-field-label { font-weight: 500; }\n.dmr-input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.45; text-overflow: ellipsis; }\n.dmr-input::placeholder { color: var(--subtle); }\ntextarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }\n.dmr-segments { display: flex; gap: 4px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--hover); overflow-x: auto; }\n.dmr-segments button { appearance: none; flex: none; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; transition: background-color 0.12s, color 0.12s; }\n.dmr-segments button[aria-pressed='true'] { border-color: var(--line); background: var(--base); color: var(--fg); font-weight: 600; }\n.dmr-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 64px; padding: 20px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: radial-gradient(var(--line) 0.85px, transparent 0.95px) 0 0 / 15px 15px, var(--base); }\n.dmr-node { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-md); background: var(--card); }\n.dmr-node.primary { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }\n.dmr-node.primary > .dmr-row svg { color: var(--accent); }\n.dmr-node.optional { border-style: dashed; }\n.dmr-node > .dmr-row { flex-wrap: wrap; }\n.dmr-node > strong { font-size: 16px; }\n.dmr-branches { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dmr-branches .dmr-node::before, .dmr-flow:not(.single) .dmr-node.primary::after { content: ''; position: absolute; right: 100%; top: 50%; width: 33px; border-top: 1.5px solid var(--accent); }\n.dmr-flow:not(.single) .dmr-node.primary::after { right: auto; left: 100%; }\n.dmr-branches .dmr-node:not(:only-child)::after { content: ''; position: absolute; right: calc(100% + 32px); top: -8px; bottom: -8px; border-left: 1.5px solid var(--accent); }\n.dmr-branches .dmr-node:first-child::after { top: 50%; }\n.dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n.dmr-fact { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); gap: 16px; align-items: baseline; }\n.dmr-center details > .dmr-stack { margin-top: 14px; }\n.dmr-migration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dmr-migration-row > .dmr-description { flex: 1 1 300px; }\n.dmr-empty { align-items: center; padding: 44px 20px; text-align: center; }\n.dmr-empty progress { width: 240px; max-width: 100%; }\n.dmr-center > .dmr-hidden { display: none; }\n.dmr-footer { flex: none; max-height: 48%; overflow: auto; border-top: 1px solid var(--line); background: var(--base); }\n.dmr-footer .dmr-width { display: flex; flex-direction: column; gap: 10px; padding-block: 12px; }\n.dmr-busy { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }\n.dmr-busy progress { flex: 1; height: 4px; }\n.dmr-feedback { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }\n.dmr-feedback > span { flex: 1; min-width: 0; white-space: pre-line; }\n.dmr-feedback.good { background: var(--good-soft); }\n.dmr-feedback.warn { background: var(--warn-soft); }\n.dmr-feedback .dmr-btn { min-height: 24px; padding-block: 0; }\n.dmr-confirm { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); }\n.dmr-confirm > .dmr-description { flex: 1 1 300px; gap: 4px; }\n.dmr-confirm > .dmr-wrap { justify-content: flex-end; }\n.dmr-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-actions-status { display: flex; flex-direction: column; flex: 1 1 280px; gap: 6px; min-width: 0; }\n.dmr-actions > .dmr-wrap { flex: 1 1 auto; justify-content: flex-end; }\n.dmr-native { min-width: 0; max-width: 100%; }\n.dmr-details-body { gap: 14px; }\n@media (hover: hover) {\n  .dmr-btn:not(:disabled):hover, .dmr-line:hover, .dmr-stat:hover, .dmr-segments button:hover { background-color: var(--hover); }\n  .dmr-btn.primary:not(:disabled):hover { border-color: var(--primary-hover); background-color: var(--primary-hover); }\n  .dmr-btn.quiet:not(:disabled):hover, .dmr-btn.link:not(:disabled):hover { background-color: var(--hover); color: var(--fg); }\n  .dmr-tabs button:hover { color: var(--fg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .dmr-center *, .dmr-center *::before, .dmr-center *::after { transition: none !important; }\n}\n@container dmr (max-width: 700px) {\n  .dmr-width { padding-inline: 16px; }\n  .dmr-center h1 { font-size: 21px; }\n  .dmr-fields { grid-template-columns: 1fr; }\n  .dmr-tabs { gap: 18px; }\n  .dmr-card, .dmr-summary { padding: 14px; }\n  .dmr-list { padding: 0; }\n  .dmr-flow { grid-template-columns: 1fr; gap: 18px; padding: 14px; }\n  .dmr-branches { padding-left: 20px; }\n  .dmr-branches .dmr-node::before { width: 11px; }\n  .dmr-branches .dmr-node:not(:only-child)::after, .dmr-branches .dmr-node:only-child::after { content: ''; position: absolute; right: calc(100% + 10px); border-left: 1.5px solid var(--accent); }\n  .dmr-flow .dmr-branches .dmr-node:first-child::after { top: -20px; }\n  .dmr-flow .dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n  .dmr-flow:not(.single) .dmr-node.primary::after { display: none; }\n  .dmr-stat { padding: 4px; }\n  .dmr-stat svg { display: none; }\n  .dmr-stat strong { font-size: 18px; }\n  .dmr-stats .dmr-sub { font-size: 12px; }\n  .dmr-line { padding: 12px; gap: 8px; }\n  .dmr-line > svg:first-child { display: none; }\n  .dmr-heading { gap: 8px; }\n  .dmr-wrap { gap: 6px; }\n  .dmr-fact { grid-template-columns: 1fr; gap: 4px; }\n  .dmr-actions { align-items: stretch; }\n  .dmr-actions > .dmr-wrap { justify-content: flex-start; }\n  .dmr-confirm { padding: 12px; }\n  .dmr-confirm > .dmr-wrap { justify-content: flex-start; }\n  .dmr-migration-row { align-items: flex-start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-center h1 { font-size: 20px; }\n  .dmr-header { padding-bottom: 8px; }\n  .dmr-content { padding-top: 16px; }\n  .dmr-tabs { gap: 14px; font-size: 13px; }\n  .dmr-btn { padding-inline: 9px; }\n  .dmr-branches { padding-left: 12px; }\n  .dmr-line { flex-wrap: wrap; }\n  .dmr-line > .dmr-description:first-of-type { flex-basis: 100%; }\n  .dmr-stats { gap: 0; }\n  .dmr-stats .dmr-sub { font-size: 11px; }\n  .dmr-stats strong { font-size: 16px; }\n  .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }\n}\n@media (pointer: coarse) { .dmr-input { font-size: 16px; } }\n\n/* Quota guard page — reuses the same DSH theme tokens and card system. */\n.dmr-guard-intro { gap: 12px; }\n.dmr-guard-check { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; color: var(--fg); font-size: 14px; }\n.dmr-guard-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }\n.dmr-guard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }\n.dmr-field-error { color: var(--danger); font-size: 12px; font-weight: 500; line-height: 1.5; }\n.dmr-input[aria-invalid='true'] { border-color: var(--warn); }\n.dmr-guard-path { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 12px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }\n.dmr-guard-route { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }\n.dmr-guard-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }\n.dmr-guard-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-guard-metric strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-guard-metric .dmr-sub { font-size: 12px; }\n.dmr-guard-section { gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }\n@container dmr (max-width: 700px) {\n  .dmr-guard-grid { grid-template-columns: 1fr; }\n  .dmr-guard-metrics { gap: 6px; }\n  .dmr-guard-metric { padding: 8px; }\n  .dmr-guard-metric strong { font-size: 18px; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-guard-metrics { grid-template-columns: 1fr; }\n  .dmr-guard-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }\n  .dmr-guard-metric strong { font-size: 17px; }\n}\n\n/* Role backup slots — compact selects inside Flow nodes. */\n.dmr-backups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; padding-top: 2px; }\n.dmr-backup { min-width: 0; }\n.dmr-backup .dmr-field { gap: 4px; font-size: 12px; }\n.dmr-backup .dmr-field-label { font-weight: 500; }\n.dmr-backup .dmr-input { height: 32px; padding: 4px 8px; font-size: 13px; }\n.dmr-backup .dmr-sub { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }\n.dmr-backups-readonly { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 2px; }\n.dmr-backup-summary { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); }\n.dmr-backup-summary > .dmr-wrap { gap: 6px; }\n.dmr-backup-summary strong { font-size: 13px; }\n.dmr-backup-summary .dmr-sub { font-size: 11px; line-height: 1.45; }\n.dmr-backup-summary .dmr-badge { padding: 1px 6px; font-size: 11px; }\n.dmr-backup-help { gap: 8px; }\n@container dmr (max-width: 470px) { .dmr-backups { grid-template-columns: 1fr; } }\n"
+    const css = "/* Model relay center — all colors resolve through DSH theme tokens. */\n.dmr-center {\n  --fg: var(--dsw-alias-label-primary);\n  --muted: var(--dsw-alias-label-secondary);\n  --subtle: var(--dsw-alias-label-tertiary);\n  --base: var(--dsw-alias-bg-base);\n  --card: var(--dsw-alias-bg-layer-1);\n  --line: var(--dsw-alias-border-l1);\n  --edge: var(--dsw-alias-border-l2);\n  --edge-strong: var(--dsw-alias-border-l3);\n  --accent: var(--dsw-alias-brand-primary);\n  --primary: var(--dsw-alias-button-primary-fill);\n  --primary-hover: var(--dsw-alias-button-primary-hover);\n  --on-primary: var(--dsw-alias-label-primary-inverted);\n  --hover: var(--dsw-alias-button-ghost-active-fill);\n  --hover-strong: var(--dsw-alias-button-ghost-active-hover);\n  --good: var(--dsw-alias-state-success-primary);\n  --warn: var(--dsw-alias-state-warn-primary);\n  --danger: var(--dsw-alias-state-error-primary);\n  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--base));\n  --good-soft: color-mix(in srgb, var(--good) 10%, var(--base));\n  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--base));\n  --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--base));\n  container: dmr / inline-size;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  width: 100%;\n  color: var(--fg);\n  background: var(--base);\n  font: inherit;\n  font-size: 14px;\n  line-height: 1.55;\n  overflow-wrap: anywhere;\n}\n.dmr-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }\n.dmr-width { box-sizing: border-box; width: 100%; max-width: 1000px; margin: auto; padding-inline: clamp(20px, 4vw, 44px); }\n.dmr-center h1, .dmr-center h2 { margin: 0; color: var(--fg); font-weight: 600; line-height: 1.4; }\n.dmr-center h1 { font-size: 24px; letter-spacing: 0.01em; }\n.dmr-center h2 { font-size: 16px; }\n.dmr-center strong { font-weight: 600; }\n.dmr-center a { color: var(--accent); }\n.dmr-center p { margin: 0; }\n.dmr-center summary { cursor: pointer; font-weight: 500; }\n.dmr-center pre { box-sizing: border-box; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dmr-center progress { accent-color: var(--accent); }\n.dmr-hidden { display: none !important; }\n.dmr-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-top: max(28px, var(--dsh-frame-top-clearance, 0px)); padding-bottom: 16px; }\n.dmr-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }\n.dmr-brand-mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--dsw-radius-md); color: var(--accent); background: var(--accent-soft); }\n.dmr-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-brand-copy .dmr-sub { font-size: 13px; }\n.dmr-tabs { display: flex; gap: 26px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }\n.dmr-tabs button { appearance: none; flex: none; padding: 8px 0 11px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; white-space: nowrap; transition: color 0.12s, border-color 0.12s; }\n.dmr-tabs button[aria-current='page'] { border-color: var(--accent); color: var(--fg); font-weight: 600; }\n.dmr-tabs button:disabled { opacity: 0.5; cursor: default; }\n.dmr-content { display: block; box-sizing: border-box; min-width: 0; margin: 0; padding: 22px 0 36px; border: 0; }\n.dmr-stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }\n.dmr-stack > .dmr-heading:not(:first-child) { margin-top: 6px; }\n.dmr-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-row, .dmr-wrap, .dmr-btn { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dmr-wrap { flex-wrap: wrap; }\n.dmr-row > svg, .dmr-wrap > svg, .dmr-line > svg, .dmr-btn > svg { flex: none; }\n.dmr-row > svg { color: var(--muted); }\n.dmr-sub { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.55; }\n.dmr-description { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-description > .dmr-sub { font-size: 12px; }\n.dmr-card, .dmr-list { box-sizing: border-box; min-width: 0; padding: 20px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-lg); background: var(--card); }\n.dmr-list { padding: 0; overflow: hidden; }\n.dmr-list:empty { display: none; }\n.dmr-line { appearance: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 14px 18px; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-line + .dmr-line { border-top: 1px solid var(--line); }\n.dmr-line > .dmr-description { flex: 1 1 120px; }\n.dmr-line > strong, .dmr-line > .dmr-sub { flex: 1 1 auto; min-width: 0; }\n.dmr-line > svg { color: var(--muted); }\n.dmr-line > svg:last-child { color: var(--subtle); }\n.dmr-stat { appearance: none; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-stat > .dmr-sub { font-size: 12px; }\n.dmr-stat strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-stats .dmr-row { justify-content: space-between; }\n.dmr-btn { appearance: none; justify-content: center; flex-shrink: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }\n.dmr-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }\n.dmr-btn.quiet, .dmr-btn.link { border-color: transparent; background: transparent; }\n.dmr-btn.quiet { color: var(--muted); }\n.dmr-btn.link { padding: 4px 6px; color: var(--accent); }\n.dmr-btn.quiet, .dmr-btn.link { min-height: 30px; }\n.dmr-btn:disabled, .dmr-segments button:disabled, .dmr-input:disabled, .dmr-line:disabled, .dmr-stat:disabled { opacity: 0.5; cursor: default; }\n.dmr-center :is(.dmr-btn, .dmr-input, .dmr-line, .dmr-stat, .dmr-tabs button, .dmr-segments button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }\n.dmr-callout { box-sizing: border-box; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); color: var(--fg); font-size: 13px; }\n.dmr-callout.info { border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); background: var(--accent-soft); }\n.dmr-callout.good { border-color: color-mix(in srgb, var(--good) 24%, var(--line)); background: var(--good-soft); }\n.dmr-callout.warn { border-color: color-mix(in srgb, var(--warn) 28%, var(--line)); background: var(--warn-soft); }\n.dmr-callout.dmr-stack { gap: 10px; }\n.dmr-badge { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }\n.dmr-badge.good, .dmr-badge.warn, .dmr-badge.blue { color: var(--fg); background: var(--hover); }\n.dmr-badge.good { background: var(--good-soft); }\n.dmr-badge.warn { background: var(--warn-soft); }\n.dmr-badge.blue { background: var(--accent-soft); }\n.dmr-badge.good::before, .dmr-badge.warn::before, .dmr-badge.blue::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }\n.dmr-badge.good::before { background: var(--good); }\n.dmr-badge.warn::before { background: var(--warn); }\n.dmr-badge.blue::before { background: var(--accent); }\n.dmr-summary { display: flex; flex-direction: column; gap: 16px; background: linear-gradient(115deg, var(--accent-soft), var(--card) 72%); }\n.dmr-summary-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-summary-copy { flex: 1 1 280px; gap: 10px; }\n.dmr-summary-copy .dmr-heading { justify-content: flex-start; }\n.dmr-summary-copy strong { font-size: 16px; }\n.dmr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-stats .dmr-sub { font-size: 12px; }\n.dmr-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr); gap: 12px; }\n.dmr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }\n.dmr-field-label { font-weight: 500; }\n.dmr-input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.45; text-overflow: ellipsis; }\n.dmr-input::placeholder { color: var(--subtle); }\ntextarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }\n.dmr-segments { display: flex; gap: 4px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--hover); overflow-x: auto; }\n.dmr-segments button { appearance: none; flex: none; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; transition: background-color 0.12s, color 0.12s; }\n.dmr-segments button[aria-pressed='true'] { border-color: var(--line); background: var(--base); color: var(--fg); font-weight: 600; }\n.dmr-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 64px; padding: 20px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: radial-gradient(var(--line) 0.85px, transparent 0.95px) 0 0 / 15px 15px, var(--base); }\n.dmr-node { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-md); background: var(--card); }\n.dmr-node.primary { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }\n.dmr-node.primary > .dmr-row svg { color: var(--accent); }\n.dmr-node.optional { border-style: dashed; }\n.dmr-node > .dmr-row { flex-wrap: wrap; }\n.dmr-node > strong { font-size: 16px; }\n.dmr-branches { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dmr-branches .dmr-node::before, .dmr-flow:not(.single) .dmr-node.primary::after { content: ''; position: absolute; right: 100%; top: 50%; width: 33px; border-top: 1.5px solid var(--accent); }\n.dmr-flow:not(.single) .dmr-node.primary::after { right: auto; left: 100%; }\n.dmr-branches .dmr-node:not(:only-child)::after { content: ''; position: absolute; right: calc(100% + 32px); top: -8px; bottom: -8px; border-left: 1.5px solid var(--accent); }\n.dmr-branches .dmr-node:first-child::after { top: 50%; }\n.dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n.dmr-fact { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); gap: 16px; align-items: baseline; }\n.dmr-center details > .dmr-stack { margin-top: 14px; }\n.dmr-migration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dmr-migration-row > .dmr-description { flex: 1 1 300px; }\n.dmr-empty { align-items: center; padding: 44px 20px; text-align: center; }\n.dmr-empty progress { width: 240px; max-width: 100%; }\n.dmr-center > .dmr-hidden { display: none; }\n.dmr-footer { flex: none; max-height: 48%; overflow: auto; border-top: 1px solid var(--line); background: var(--base); }\n.dmr-footer .dmr-width { display: flex; flex-direction: column; gap: 10px; padding-block: 12px; }\n.dmr-busy { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }\n.dmr-busy progress { flex: 1; height: 4px; }\n.dmr-feedback { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }\n.dmr-feedback > span { flex: 1; min-width: 0; white-space: pre-line; }\n.dmr-feedback.good { background: var(--good-soft); }\n.dmr-feedback.warn { background: var(--warn-soft); }\n.dmr-feedback .dmr-btn { min-height: 24px; padding-block: 0; }\n.dmr-confirm { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); }\n.dmr-confirm > .dmr-description { flex: 1 1 300px; gap: 4px; }\n.dmr-confirm > .dmr-wrap { justify-content: flex-end; }\n.dmr-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-actions-status { display: flex; flex-direction: column; flex: 1 1 280px; gap: 6px; min-width: 0; }\n.dmr-actions > .dmr-wrap { flex: 1 1 auto; justify-content: flex-end; }\n.dmr-native { min-width: 0; max-width: 100%; }\n.dmr-details-body { gap: 14px; }\n@media (hover: hover) {\n  .dmr-btn:not(:disabled):hover, .dmr-line:hover, .dmr-stat:hover, .dmr-segments button:hover { background-color: var(--hover); }\n  .dmr-btn.primary:not(:disabled):hover { border-color: var(--primary-hover); background-color: var(--primary-hover); }\n  .dmr-btn.quiet:not(:disabled):hover, .dmr-btn.link:not(:disabled):hover { background-color: var(--hover); color: var(--fg); }\n  .dmr-tabs button:hover { color: var(--fg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .dmr-center *, .dmr-center *::before, .dmr-center *::after { transition: none !important; }\n}\n@container dmr (max-width: 700px) {\n  .dmr-width { padding-inline: 16px; }\n  .dmr-center h1 { font-size: 21px; }\n  .dmr-fields { grid-template-columns: 1fr; }\n  .dmr-tabs { gap: 18px; }\n  .dmr-card, .dmr-summary { padding: 14px; }\n  .dmr-list { padding: 0; }\n  .dmr-flow { grid-template-columns: 1fr; gap: 18px; padding: 14px; }\n  .dmr-branches { padding-left: 20px; }\n  .dmr-branches .dmr-node::before { width: 11px; }\n  .dmr-branches .dmr-node:not(:only-child)::after, .dmr-branches .dmr-node:only-child::after { content: ''; position: absolute; right: calc(100% + 10px); border-left: 1.5px solid var(--accent); }\n  .dmr-flow .dmr-branches .dmr-node:first-child::after { top: -20px; }\n  .dmr-flow .dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n  .dmr-flow:not(.single) .dmr-node.primary::after { display: none; }\n  .dmr-stat { padding: 4px; }\n  .dmr-stat svg { display: none; }\n  .dmr-stat strong { font-size: 18px; }\n  .dmr-stats .dmr-sub { font-size: 12px; }\n  .dmr-line { padding: 12px; gap: 8px; }\n  .dmr-line > svg:first-child { display: none; }\n  .dmr-heading { gap: 8px; }\n  .dmr-wrap { gap: 6px; }\n  .dmr-fact { grid-template-columns: 1fr; gap: 4px; }\n  .dmr-actions { align-items: stretch; }\n  .dmr-actions > .dmr-wrap { justify-content: flex-start; }\n  .dmr-confirm { padding: 12px; }\n  .dmr-confirm > .dmr-wrap { justify-content: flex-start; }\n  .dmr-migration-row { align-items: flex-start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-center h1 { font-size: 20px; }\n  .dmr-header { padding-bottom: 8px; }\n  .dmr-content { padding-top: 16px; }\n  .dmr-tabs { gap: 14px; font-size: 13px; }\n  .dmr-btn { padding-inline: 9px; }\n  .dmr-branches { padding-left: 12px; }\n  .dmr-line { flex-wrap: wrap; }\n  .dmr-line > .dmr-description:first-of-type { flex-basis: 100%; }\n  .dmr-stats { gap: 0; }\n  .dmr-stats .dmr-sub { font-size: 11px; }\n  .dmr-stats strong { font-size: 16px; }\n  .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }\n}\n@media (pointer: coarse) { .dmr-input { font-size: 16px; } }\n\n/* Quota guard page — reuses the same DSH theme tokens and card system. */\n.dmr-guard-intro { gap: 12px; }\n.dmr-guard-check { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; color: var(--fg); font-size: 14px; }\n.dmr-guard-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }\n.dmr-guard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }\n.dmr-field-error { color: var(--danger); font-size: 12px; font-weight: 500; line-height: 1.5; }\n.dmr-input[aria-invalid='true'] { border-color: var(--warn); }\n.dmr-guard-path { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 12px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }\n.dmr-guard-route { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }\n.dmr-guard-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }\n.dmr-guard-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-guard-metric strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-guard-metric .dmr-sub { font-size: 12px; }\n.dmr-guard-section { gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }\n@container dmr (max-width: 700px) {\n  .dmr-guard-grid { grid-template-columns: 1fr; }\n  .dmr-guard-metrics { gap: 6px; }\n  .dmr-guard-metric { padding: 8px; }\n  .dmr-guard-metric strong { font-size: 18px; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-guard-metrics { grid-template-columns: 1fr; }\n  .dmr-guard-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }\n  .dmr-guard-metric strong { font-size: 17px; }\n}\n\n/* Role backup slots — compact selects inside Flow nodes. */\n.dmr-backups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; padding-top: 2px; }\n.dmr-backup { min-width: 0; }\n.dmr-backup .dmr-field { gap: 4px; font-size: 12px; }\n.dmr-backup .dmr-field-label { font-weight: 500; }\n.dmr-backup .dmr-input { height: 32px; padding: 4px 8px; font-size: 13px; }\n.dmr-backup .dmr-sub { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }\n.dmr-backups-readonly { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 2px; }\n.dmr-backup-summary { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); }\n.dmr-backup-summary > .dmr-wrap { gap: 6px; }\n.dmr-backup-summary strong { font-size: 13px; }\n.dmr-backup-summary .dmr-sub { font-size: 11px; line-height: 1.45; }\n.dmr-backup-summary .dmr-badge { padding: 1px 6px; font-size: 11px; }\n.dmr-backup-help { gap: 8px; }\n@container dmr (max-width: 470px) { .dmr-backups { grid-template-columns: 1fr; } }\n\n/* Cost routing page — candidate cards, peak policy controls and static preview. */\n.dmr-cost-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }\n.dmr-cost-grid.dmr-cost-two { grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr); }\n.dmr-cost-weekdays { display: flex; flex-wrap: wrap; gap: 6px; }\n.dmr-cost-day { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font-size: 13px; }\n.dmr-cost-day input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }\n.dmr-cost-windows { display: flex; flex-direction: column; gap: 8px; }\n.dmr-cost-window { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; min-width: 0; }\n.dmr-cost-window .dmr-field { gap: 4px; font-size: 12px; }\n.dmr-cost-window .dmr-input { height: 34px; padding: 5px 8px; }\n.dmr-cost-candidate { padding: 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); gap: 12px; }\n.dmr-cost-candidate-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-cost-candidate-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.55fr) minmax(0, 0.9fr) minmax(0, 0.95fr); gap: 12px; align-items: start; min-width: 0; }\n.dmr-cost-candidate-grid .dmr-guard-check { min-height: 38px; }\n.dmr-cost-preview-now { display: flex; flex-direction: column; gap: 8px; min-width: 0; color: var(--fg); font-size: 13px; }\n.dmr-cost-preview-role { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-cost-preview-role-head { display: flex; flex-direction: column; gap: 6px; }\n.dmr-cost-preview-role .dmr-wrap { gap: 6px; }\n@container dmr (max-width: 700px) {\n  .dmr-cost-grid, .dmr-cost-grid.dmr-cost-two, .dmr-cost-candidate-grid { grid-template-columns: 1fr; }\n  .dmr-cost-window { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }\n  .dmr-cost-window > .dmr-btn { grid-column: 1 / -1; justify-self: start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-cost-day { flex: 1 1 auto; justify-content: center; }\n  .dmr-cost-window { grid-template-columns: 1fr; }\n  .dmr-cost-window > .dmr-btn { justify-self: stretch; }\n}\n"
     const icons = {
       cluster: 'M9 4a3 3 0 1 0 6 0a3 3 0 1 0-6 0M2 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M16 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 7v2q0 3-3 3H7q-2 0-2 2v2m7-7q0 3 3 3h2q2 0 2 2v2',
       back: 'M20 12H4m7-7-7 7 7 7',
@@ -624,7 +918,7 @@ function createRelayExport(draft, validation, signature, revision) {
       zh: {
         title: '模型协作中心 · Relay',
         subtitle: '管理当前 DSH Profile 的模型别名、协作模式与运行状态。',
-        'nav.overview': '概览', 'nav.models': '模型与账号', 'nav.modes': '协作模式', 'nav.guard': '配额守卫', 'nav.diagnostics': '运行诊断',
+        'nav.overview': '概览', 'nav.models': '模型与账号', 'nav.modes': '协作模式', 'nav.guard': '配额守卫', 'nav.cost': '成本调度', 'nav.diagnostics': '运行诊断',
         'storage.profile': 'DSH Profile 独立存储', 'storage.unknown': '存储位置未确认', 'storage.readOnly': '当前存储只读',
         'action.refresh': '刷新', 'action.back': '返回会话', 'action.retry': '重试', 'action.close': '关闭', 'action.cancel': '取消',
         'action.undo': '撤销上次更改', 'action.discard': '放弃修改', 'action.validate': '校验草稿', 'action.saveDraft': '保存草稿', 'action.apply': '保存并应用',
@@ -660,7 +954,7 @@ function createRelayExport(draft, validation, signature, revision) {
         'flow.backupsHelpTitle': '备选模型如何接替',
         'flow.backupsHelpGuard': '仅当配额守卫启用时，当前模型达到保留阈值或收到明确的 QUOTA / ACCOUNT_QUOTA 错误，才会按备选 1、备选 2 的顺序接替；直接 API 无法在请求前读取余额，只会在明确错误后标记下一轮或后续步骤。',
         'flow.backupsHelpFallback': '角色配置备选后，守卫按备选链接替，不再自动追加默认 DeepSeek 兜底；未配置备选时维持原来的默认兜底。',
-        'flow.backupsHelpLimits': '每个角色最多两个备选，不能与主模型相同或互相重复，且只能为已配置的角色槽设置；主执行与助手的主路由相同时，两者的备选链必须一致。关闭配额守卫后不会自动切换，也不会自动切回原模型。',
+        'flow.backupsHelpLimits': '每个角色最多两个备选，不能与主模型相同或互相重复，且只能为已配置的角色槽设置；备选的路由（provider/model/reasoningEffort）不能与该槽主模型或更早的备选相同，即使别名不同也不行；主执行与助手的主路由相同时，两者的备选链必须一致。关闭配额守卫后不会自动切换，也不会自动切回原模型。',
         'effort.off': '关闭', 'effort.none': '无', 'effort.minimal': '最低', 'effort.low': '低', 'effort.medium': '中', 'effort.high': '高', 'effort.xhigh': '超高', 'effort.max': '最高',
         'route.empty': '暂无记录',
         'mode.role.lead': '主代理只读，必须绑定主执行。只允许向已配置的角色派工。',
@@ -695,7 +989,7 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.import.title': '导入会替换当前草稿，是否继续？', 'confirm.import.body': '所选旧版 JSON 只作为新的草稿预览，不会自动保存、测试或应用。', 'confirm.import.button': '选择文件',
         'error.connect': '无法连接模型协作中心。请检查当前 DSH 页面与插件状态。', 'error.unknown': '操作失败，请稍后重试。', 'error.loadTitle': '无法读取配置', 'error.loadBody': '请检查插件状态和当前页面权限，然后重试。', 'error.importRead': '无法读取所选文件。',
         'import.error.tooLarge': '文件超过 {max} KB 的导入上限。', 'import.error.invalidJson': '文件不是有效的 JSON。', 'import.error.invalidShape': '文件不是可识别的接力配置草稿。', 'import.error.invalidVersion': '仅支持 version 为 1 的旧版 relay.json。', 'import.error.invalidType': '配置项类型无效：{path}。', 'import.error.missingKey': '缺少必填配置项：{path}。', 'import.error.missingModels': '配置至少需要一个模型别名。', 'import.error.missingModes': '配置至少需要一个协作模式。', 'import.error.limitExceeded': '内容超过允许的长度或数量上限（最多 {max}）。', 'import.error.invalidAlias': '模型别名格式无效：{path}。', 'import.error.invalidModeId': '模式 ID 格式无效或使用了保留名称：{path}。', 'import.error.invalidValue': '配置值无效：{path}。', 'import.error.danglingReference': '存在指向未知模型别名的绑定：{path}。', 'import.error.missingExecutor': '主代理为 lead 的模式必须绑定主执行。', 'import.error.reviewDelegation': '只读审阅模式不能配置派工对象。', 'import.error.credentials': '文件中包含疑似凭据或凭据字段，已拒绝导入。请在 DSH 的模型设置中管理密钥和账号授权。', 'import.error.unknownKey': '包含不支持的字段：{field}。', 'import.error.unverified': '只有通过校验且未再修改的当前草稿可以导出，请重新校验。',
-        'import.error.invalidBackup': '备选模型配置无效：{path}。每槽最多 2 个已存在且互不重复的模型别名，不能与该槽主模型相同，且只能用于已配置的角色槽；主执行与助手主路由相同时，两者备选顺序必须一致。',
+        'import.error.invalidBackup': '备选模型配置无效：{path}。每槽最多 2 个已存在且互不重复的模型别名，不能与该槽主模型相同，且只能用于已配置的角色槽；备选路由不能与该槽主模型或更早的备选相同（即使别名不同），主执行与助手主路由相同时两者备选顺序必须一致。',
         'action.saveGuard': '保存守卫设置',
         'action.reloadGuard': '重新载入已保存设置',
         'action.discardGuard': '放弃守卫修改',
@@ -799,11 +1093,125 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.exitBoth.title': '离开并放弃未保存的修改？',
         'confirm.exitBoth.body': '返回会话会丢弃当前模型配置草稿与尚未保存的守卫修改。',
         'confirm.exitBoth.button': '离开并放弃',
+        'nav.cost': '成本调度',
+        'cost.heading': '成本调度',
+        'cost.badgeEnabled': '已开启',
+        'cost.badgeDisabled': '已关闭',
+        'cost.emptyTitle': '尚未配置成本调度',
+        'cost.emptyBody': '当前不会调度。启用后会生成一份默认设置（时区 Asia/Shanghai、周一至周五 09:00–12:00 与 14:00–18:00、倍率 2、无候选），作为模型草稿的一部分；请随后校验并保存或应用。',
+        'cost.enable': '启用成本调度',
+        'cost.intro': '可选的成本调度：仅在已配置并开启时，根据有效成本为执行角色选择更合适的模型。它不读取真实账单；单价是你自定义的“有效成本单位 / 每百万 token”。',
+        'cost.roleScope': '仅调度执行角色：execute 模式主代理与 executor 目标使用 executor 档，helper 目标使用 helper 档；lead/review 主代理、reviewer 与 critic 不调度。helper 通常较轻量，executor 承担更重任务。',
+        'cost.costExplanation': '候选档位必须不低于该角色的最低档位。处于峰时窗口内（按所选时区、工作日且不在跳过日期中）时，勾选峰时计价的候选乘以峰时倍率，否则按基础单价；取有效成本最低者，同价按候选顺序。',
+        'cost.runtimeNote': '只在新 agent 创建、或该 agent 仍由调度器管理且时段变化时切换；手工选择模型或配额守卫回退后不会抢回。修改属于模型草稿，需校验并保存或应用；关闭时保留配置但不调度。',
+        'cost.settingsTitle': '调度设置',
+        'cost.enabled': '启用成本调度',
+        'cost.enabledOn': '已启用',
+        'cost.enabledOff': '已关闭',
+        'cost.enabledHint': '关闭后保留全部配置，但不会调度。',
+        'cost.timezone': '时区',
+        'cost.timezoneAria': '成本调度时区',
+        'cost.timezoneHint': 'IANA 时区，例如 Asia/Shanghai。',
+        'cost.roleTiers.executor': '执行角色最低档位',
+        'cost.roleTiers.helper': '助手角色最低档位',
+        'cost.roleTierHint': '低于该档位的候选不会用于此角色。',
+        'cost.tier1': '1 · 轻量',
+        'cost.tier2': '2 · 标准',
+        'cost.tier3': '3 · 高能力',
+        'cost.peakTitle': '峰时与倍率',
+        'cost.peakMissing': '未配置峰时设置：所有候选都按基础单价计算，不应用峰时倍率。',
+        'cost.addPeak': '添加峰时设置',
+        'cost.weekdays': '峰值工作日',
+        'cost.weekdaysHint': 'ISO 星期：周一=1 … 周日=7；全部不选表示无峰时。',
+        'cost.weekday.1': '周一',
+        'cost.weekday.2': '周二',
+        'cost.weekday.3': '周三',
+        'cost.weekday.4': '周四',
+        'cost.weekday.5': '周五',
+        'cost.weekday.6': '周六',
+        'cost.weekday.7': '周日',
+        'cost.windows': '峰时窗口',
+        'cost.windowsHint': '左闭右开 [start, end)，start 必须早于 end；不支持跨午夜。空列表表示无峰时。',
+        'cost.windowStart': '开始',
+        'cost.windowEnd': '结束',
+        'cost.windowAriaStart': '峰时窗口 {index} 开始时间',
+        'cost.windowAriaEnd': '峰时窗口 {index} 结束时间',
+        'cost.addWindow': '添加窗口',
+        'cost.removeWindow': '移除此窗口',
+        'cost.remove': '移除',
+        'cost.multiplier': '峰时倍率',
+        'cost.multiplierHint': '有限数且大于 0；仅对勾选峰时计价的候选生效。',
+        'cost.skipDates': '跳过日期',
+        'cost.skipDatesPlaceholder': 'YYYY-MM-DD, YYYY-MM-DD',
+        'cost.skipDatesHint': '可选；用逗号分隔有效 YYYY-MM-DD 日期，这些日期不按峰时计费。',
+        'cost.candidatesTitle': '候选模型',
+        'cost.candidateCount': '{count} / 32',
+        'cost.candidatesHint': '顺序即同价时的优先顺序；开启但没有候选时不会调度。',
+        'cost.candidatesEmpty': '尚未添加候选。',
+        'cost.candidateLabel': '候选 {index}',
+        'cost.candidateAlias': '模型别名',
+        'cost.candidateAliasAria': '候选 {index} 的模型别名',
+        'cost.candidateTier': '档位',
+        'cost.candidateTierAria': '候选 {index} 的档位',
+        'cost.candidatePrice': '有效单价（成本单位 / 每百万 token）',
+        'cost.candidatePriceAria': '候选 {index} 的有效单价',
+        'cost.peakAware': '峰时按倍率计价',
+        'cost.peakAwareOn': '是',
+        'cost.peakAwareOff': '否',
+        'cost.peakAwareHint': '仅当启用峰时设置且当前处于峰时时，有效成本 = 单价 × 倍率。',
+        'cost.chooseAlias': '选择模型别名',
+        'cost.invalidAliasOption': '无效别名：{alias}',
+        'cost.aliasMissingHint': '该别名已不在模型草稿中。请选择其他别名或移除此候选。',
+        'cost.addCandidate': '添加候选',
+        'cost.addLimit': '最多 32 个候选。',
+        'cost.addNoAlias': '没有可添加的模型别名（每个别名只能使用一次）。',
+        'cost.moveUp': '上移',
+        'cost.moveDown': '下移',
+        'cost.previewTitle': '实时预览',
+        'cost.previewNow': '当前：{date}（{weekday}）{time}，时区 {timezone}',
+        'cost.previewPeakActive': '当前处于峰时（倍率 ×{multiplier}）',
+        'cost.previewPeakInactive': '当前不处于峰时（按基础单价）',
+        'cost.peakReason.peak': '峰时窗口内',
+        'cost.peakReason.no-peak': '未配置峰时设置',
+        'cost.peakReason.non-peak-weekday': '当前工作日不在峰时列表',
+        'cost.peakReason.skip-date': '当前日期在跳过日期中',
+        'cost.peakReason.outside-window': '当前不在峰时窗口内',
+        'cost.peakReason.invalid-timezone': '时区无效',
+        'cost.previewDisabled': '成本调度已关闭，不调度任何角色。',
+        'cost.previewRoleExecutor': '执行角色（executor）',
+        'cost.previewRoleHelper': '助手角色（helper）',
+        'cost.previewRoleTier': '最低档位 {tier}',
+        'cost.previewChoice': '将选择 {alias}',
+        'cost.previewEffective': '有效成本 {cost}',
+        'cost.previewDetail': '档位 {tier} · 基础单价 {basePrice} · 倍率 ×{multiplier}',
+        'cost.previewNoCandidate': '没有满足档位要求的候选，不调度。',
+        'cost.previewUnavailable': '修正下方字段错误后显示预览。',
+        'cost.previewDisclaimer': '预览仅基于当前表单与当前时刻，不会自动计时；有效成本单位不是真实货币，也不代表真实账单。',
+        'cost.invalidBeforeSubmit': '成本调度设置存在错误，请先在“成本调度”页修正后再校验、保存或应用。',
+        'cost.fixBeforeSubmit': '请先修正“成本调度”页中的错误。',
+        'cost.error.object': '必须是一个对象。',
+        'cost.error.unknownField': '包含不支持的字段。',
+        'cost.error.boolean': '必须是布尔值。',
+        'cost.error.required': '此项为必填项。',
+        'cost.error.array': '必须是数组。',
+        'cost.error.limit': '最多允许 32 个候选。',
+        'cost.error.alias': '请选择草稿中已有的模型别名。',
+        'cost.error.duplicateAlias': '同一别名不能在候选列表中重复。',
+        'cost.error.tier': '档位必须是 1、2 或 3。',
+        'cost.error.number': '请输入有效数字。',
+        'cost.error.price': '单价必须大于或等于 0。',
+        'cost.error.timezone': '请输入有效的 IANA 时区，例如 Asia/Shanghai。',
+        'cost.error.weekday': '工作日必须是 1 到 7 的整数（周一=1）。',
+        'cost.error.time': '时间格式必须为 HH:MM。',
+        'cost.error.windowOrder': '开始时间必须早于结束时间（不支持跨午夜）。',
+        'cost.error.multiplier': '倍率必须是大于 0 的有限数。',
+        'cost.error.date': '跳过日期必须是有效的 YYYY-MM-DD 日期。',
+        'import.error.invalidCostScheduler': '成本调度配置无效：{path}。请检查时区、峰时工作日/窗口/倍率、跳过日期、角色最低档位与候选（别名、档位、单价）。',
       },
       en: {
         title: 'Model Relay',
         subtitle: 'Manage model aliases, collaboration modes, and runtime status for the current DSH profile.',
-        'nav.overview': 'Overview', 'nav.models': 'Models & accounts', 'nav.modes': 'Modes', 'nav.guard': 'Quota guard', 'nav.diagnostics': 'Diagnostics',
+        'nav.overview': 'Overview', 'nav.models': 'Models & accounts', 'nav.modes': 'Modes', 'nav.guard': 'Quota guard', 'nav.cost': 'Cost routing', 'nav.diagnostics': 'Diagnostics',
         'storage.profile': 'Stored in the DSH profile', 'storage.unknown': 'Storage location not confirmed', 'storage.readOnly': 'Current storage is read-only',
         'action.refresh': 'Refresh', 'action.back': 'Back to chat', 'action.retry': 'Retry', 'action.close': 'Close', 'action.cancel': 'Cancel',
         'action.undo': 'Undo last change', 'action.discard': 'Discard changes', 'action.validate': 'Validate draft', 'action.saveDraft': 'Save draft', 'action.apply': 'Save & apply',
@@ -839,7 +1247,7 @@ function createRelayExport(draft, validation, signature, revision) {
         'flow.backupsHelpTitle': 'How backups take over',
         'flow.backupsHelpGuard': 'Only while the quota guard is enabled does a role fall back in Backup 1, then Backup 2 order, when its current model reaches the reserve threshold or receives an explicit QUOTA / ACCOUNT_QUOTA error. Direct APIs cannot read balances before a request, so takeover is marked only for the next turn or later steps after that error.',
         'flow.backupsHelpFallback': 'Once a role has backups configured, the guard follows that backup chain instead of appending the default DeepSeek fallback; without backups, the previous default fallback remains.',
-        'flow.backupsHelpLimits': 'Each role allows up to two backups; they must differ from the primary and from each other and require a configured role slot. When executor and helper share the same primary route, their backup lists must match. Turning the quota guard off stops automatic switching, and the original model is never restored automatically.',
+        'flow.backupsHelpLimits': 'Each role allows up to two backups; they must differ from the primary and from each other and require a configured role slot. A backup’s route (provider/model/reasoningEffort) must differ from its slot primary and from earlier backups in that slot, even when the alias differs. When executor and helper share the same primary route, their backup lists must match. Turning the quota guard off stops automatic switching, and the original model is never restored automatically.',
         'effort.off': 'Off', 'effort.none': 'None', 'effort.minimal': 'Minimal', 'effort.low': 'Low', 'effort.medium': 'Medium', 'effort.high': 'High', 'effort.xhigh': 'Extra high', 'effort.max': 'Max',
         'route.empty': 'No record yet',
         'mode.role.lead': 'The lead is read-only and requires an executor. It can delegate only to configured roles.',
@@ -874,7 +1282,7 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.import.title': 'Importing replaces the current draft. Continue?', 'confirm.import.body': 'The selected legacy JSON becomes a new draft preview only; it is not saved, tested, or applied automatically.', 'confirm.import.button': 'Choose file',
         'error.connect': 'Cannot connect to the model relay center. Check the current DSH page and plugin status.', 'error.unknown': 'The operation failed. Please try again.', 'error.loadTitle': 'Cannot read configuration', 'error.loadBody': 'Check the plugin status and page permissions, then retry.', 'error.importRead': 'The selected file could not be read.',
         'import.error.tooLarge': 'The file exceeds the {max} KB import limit.', 'import.error.invalidJson': 'The file is not valid JSON.', 'import.error.invalidShape': 'The file is not a recognizable relay configuration draft.', 'import.error.invalidVersion': 'Only legacy relay.json files with version 1 are supported.', 'import.error.invalidType': 'A setting has the wrong type: {path}.', 'import.error.missingKey': 'A required setting is missing: {path}.', 'import.error.missingModels': 'Configuration needs at least one model alias.', 'import.error.missingModes': 'Configuration needs at least one collaboration mode.', 'import.error.limitExceeded': 'Content exceeds the allowed limit (at most {max}).', 'import.error.invalidAlias': 'Invalid model alias name: {path}.', 'import.error.invalidModeId': 'Invalid or reserved mode ID: {path}.', 'import.error.invalidValue': 'Invalid configuration value: {path}.', 'import.error.danglingReference': 'A binding points to an unknown model alias: {path}.', 'import.error.missingExecutor': 'A mode with the lead role requires an executor.', 'import.error.reviewDelegation': 'Read-only review modes cannot configure delegation targets.', 'import.error.credentials': 'The file contains a credential or credential-like field and was rejected. Manage keys and account authorization in DSH model settings.', 'import.error.unknownKey': 'Unsupported field: {field}.', 'import.error.unverified': 'Only the current validated and unchanged draft can be exported. Validate it again.',
-        'import.error.invalidBackup': 'Invalid backup model configuration: {path}. Each slot allows at most two existing, distinct aliases that differ from the slot primary and only for configured role slots; when executor and helper share the same route, their backup lists must match in order.',
+        'import.error.invalidBackup': 'Invalid backup model configuration: {path}. Each slot allows at most two existing, distinct aliases that differ from the slot primary and only for configured role slots; a backup route must differ from its slot primary and earlier backups in that slot even with a different alias, and when executor and helper share the same route their backup lists must match in order.',
         'action.saveGuard': 'Save guard settings',
         'action.reloadGuard': 'Reload saved settings',
         'action.discardGuard': 'Discard guard edits',
@@ -978,6 +1386,120 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.exitBoth.title': 'Leave and discard unsaved changes?',
         'confirm.exitBoth.body': 'Returning to chat discards the current model configuration draft and unsaved guard edits.',
         'confirm.exitBoth.button': 'Leave and discard',
+        'nav.cost': 'Cost routing',
+        'cost.heading': 'Cost routing',
+        'cost.badgeEnabled': 'On',
+        'cost.badgeDisabled': 'Off',
+        'cost.emptyTitle': 'Cost routing is not configured',
+        'cost.emptyBody': 'Nothing is scheduled yet. Enabling creates default settings (Asia/Shanghai, weekdays 1–5, 09:00–12:00 and 14:00–18:00, multiplier 2, no candidates) as part of the model draft; validate and save or apply afterwards.',
+        'cost.enable': 'Enable cost routing',
+        'cost.intro': 'Optional cost routing: only when configured and enabled, it picks a more suitable model for executor roles by effective cost. It does not read actual billing; prices are configurable effective cost units per million tokens.',
+        'cost.roleScope': 'Only execution roles are scheduled: the primary agent in execute modes and executor targets use the executor tier, while helper targets use the helper tier; lead/review primaries, reviewer, and critic are not scheduled. Helper is typically lighter while executor takes heavier work.',
+        'cost.costExplanation': 'Candidates must meet the role minimum tier. During a peak window (per the chosen timezone, weekday, and not a skip date), peak-aware candidates are multiplied by the peak multiplier; otherwise the base price applies. The lowest effective cost wins, with candidate order breaking ties.',
+        'cost.runtimeNote': 'Switching happens only when a new agent is created or while a scheduler-managed agent crosses a period change; manual model choices and quota guard fallbacks are not taken back. Changes are part of the model draft and require validation and save or apply; turning it off keeps the configuration but schedules nothing.',
+        'cost.settingsTitle': 'Scheduling settings',
+        'cost.enabled': 'Enable cost routing',
+        'cost.enabledOn': 'Enabled',
+        'cost.enabledOff': 'Off',
+        'cost.enabledHint': 'When off, all settings are kept but nothing is scheduled.',
+        'cost.timezone': 'Timezone',
+        'cost.timezoneAria': 'Cost routing timezone',
+        'cost.timezoneHint': 'IANA timezone, for example Asia/Shanghai.',
+        'cost.roleTiers.executor': 'Executor minimum tier',
+        'cost.roleTiers.helper': 'Helper minimum tier',
+        'cost.roleTierHint': 'Candidates below this tier are not used for this role.',
+        'cost.tier1': '1 · Light',
+        'cost.tier2': '2 · Standard',
+        'cost.tier3': '3 · High capability',
+        'cost.peakTitle': 'Peak periods and multiplier',
+        'cost.peakMissing': 'No peak policy: every candidate uses its base price and no peak multiplier applies.',
+        'cost.addPeak': 'Add peak policy',
+        'cost.weekdays': 'Peak weekdays',
+        'cost.weekdaysHint': 'ISO weekdays: Monday=1 … Sunday=7; clearing all means no peak days.',
+        'cost.weekday.1': 'Monday',
+        'cost.weekday.2': 'Tuesday',
+        'cost.weekday.3': 'Wednesday',
+        'cost.weekday.4': 'Thursday',
+        'cost.weekday.5': 'Friday',
+        'cost.weekday.6': 'Saturday',
+        'cost.weekday.7': 'Sunday',
+        'cost.windows': 'Peak windows',
+        'cost.windowsHint': 'Start inclusive, end exclusive [start, end); start must be earlier than end. Overnight windows are not supported. An empty list means no peak windows.',
+        'cost.windowStart': 'Start',
+        'cost.windowEnd': 'End',
+        'cost.windowAriaStart': 'Peak window {index} start time',
+        'cost.windowAriaEnd': 'Peak window {index} end time',
+        'cost.addWindow': 'Add window',
+        'cost.removeWindow': 'Remove this window',
+        'cost.remove': 'Remove',
+        'cost.multiplier': 'Peak multiplier',
+        'cost.multiplierHint': 'A finite number greater than 0; applies only to peak-aware candidates during peak.',
+        'cost.skipDates': 'Skip dates',
+        'cost.skipDatesPlaceholder': 'YYYY-MM-DD, YYYY-MM-DD',
+        'cost.skipDatesHint': 'Optional; comma-separated valid YYYY-MM-DD dates that never use peak pricing.',
+        'cost.candidatesTitle': 'Candidate models',
+        'cost.candidateCount': '{count} / 32',
+        'cost.candidatesHint': 'Order breaks equal-cost ties; an enabled scheduler with no candidates schedules nothing.',
+        'cost.candidatesEmpty': 'No candidates yet.',
+        'cost.candidateLabel': 'Candidate {index}',
+        'cost.candidateAlias': 'Model alias',
+        'cost.candidateAliasAria': 'Model alias for candidate {index}',
+        'cost.candidateTier': 'Tier',
+        'cost.candidateTierAria': 'Tier for candidate {index}',
+        'cost.candidatePrice': 'Effective price (cost units / million tokens)',
+        'cost.candidatePriceAria': 'Effective price for candidate {index}',
+        'cost.peakAware': 'Apply peak multiplier',
+        'cost.peakAwareOn': 'Yes',
+        'cost.peakAwareOff': 'No',
+        'cost.peakAwareHint': 'Effective cost = price × multiplier only when a peak policy is enabled and the current time is in peak.',
+        'cost.chooseAlias': 'Choose a model alias',
+        'cost.invalidAliasOption': 'Missing alias: {alias}',
+        'cost.aliasMissingHint': 'This alias is no longer in the model draft. Choose another alias or remove this candidate.',
+        'cost.addCandidate': 'Add candidate',
+        'cost.addLimit': 'At most 32 candidates.',
+        'cost.addNoAlias': 'No model alias is available to add (each alias can be used once).',
+        'cost.moveUp': 'Move up',
+        'cost.moveDown': 'Move down',
+        'cost.previewTitle': 'Live preview',
+        'cost.previewNow': 'Now: {time} on {date} ({weekday}), timezone {timezone}',
+        'cost.previewPeakActive': 'Currently in peak (×{multiplier} multiplier)',
+        'cost.previewPeakInactive': 'Currently outside peak (base price)',
+        'cost.peakReason.peak': 'Inside a peak window',
+        'cost.peakReason.no-peak': 'No peak policy configured',
+        'cost.peakReason.non-peak-weekday': 'Weekday is not a peak weekday',
+        'cost.peakReason.skip-date': 'Today is a skipped date',
+        'cost.peakReason.outside-window': 'Outside the peak windows',
+        'cost.peakReason.invalid-timezone': 'Invalid timezone',
+        'cost.previewDisabled': 'Cost routing is off; no role is scheduled.',
+        'cost.previewRoleExecutor': 'Executor role',
+        'cost.previewRoleHelper': 'Helper role',
+        'cost.previewRoleTier': 'Minimum tier {tier}',
+        'cost.previewChoice': 'Would choose {alias}',
+        'cost.previewEffective': 'Effective cost {cost}',
+        'cost.previewDetail': 'Tier {tier} · base price {basePrice} · multiplier ×{multiplier}',
+        'cost.previewNoCandidate': 'No candidate meets the tier requirement; not scheduled.',
+        'cost.previewUnavailable': 'Fix the field errors below to show the preview.',
+        'cost.previewDisclaimer': 'The preview reflects the current form at this instant and does not tick automatically; effective cost units are not real currency or actual billing.',
+        'cost.invalidBeforeSubmit': 'Cost routing has invalid settings. Fix them on the Cost routing tab before validating, saving, or applying.',
+        'cost.fixBeforeSubmit': 'Fix the errors on the Cost routing tab first.',
+        'cost.error.object': 'Must be an object.',
+        'cost.error.unknownField': 'This field is not supported.',
+        'cost.error.boolean': 'Must be true or false.',
+        'cost.error.required': 'This field is required.',
+        'cost.error.array': 'Must be a list.',
+        'cost.error.limit': 'At most 32 candidates are allowed.',
+        'cost.error.alias': 'Choose an alias that exists in this draft.',
+        'cost.error.duplicateAlias': 'The same alias cannot appear twice.',
+        'cost.error.tier': 'Tier must be 1, 2, or 3.',
+        'cost.error.number': 'Enter a valid number.',
+        'cost.error.price': 'Price must be greater than or equal to 0.',
+        'cost.error.timezone': 'Enter a valid IANA timezone, such as Asia/Shanghai.',
+        'cost.error.weekday': 'Weekdays must be integers from 1 to 7 (Monday=1).',
+        'cost.error.time': 'Time must use HH:MM.',
+        'cost.error.windowOrder': 'Start must be earlier than end (overnight windows are not supported).',
+        'cost.error.multiplier': 'Multiplier must be a finite number greater than 0.',
+        'cost.error.date': 'Skip dates must be valid YYYY-MM-DD dates.',
+        'import.error.invalidCostScheduler': 'Invalid cost routing configuration: {path}. Check the timezone, peak weekdays/windows/multiplier, skip dates, role minimum tiers, and candidates (alias, tier, price).',
       },
     }
     function relayErrorText(error, t) {
@@ -1242,6 +1764,131 @@ function createRelayExport(draft, validation, signature, revision) {
         )
       )
     }
+    function Cost({ draft, t, change, check }) {
+      const cs = draft && draft.costScheduler
+      const checkResult = check || (cs ? validateCostScheduler(cs, draft.models, { allowNumericText: true }) : { ok: false, settings: null, errors: [] })
+      const errors = checkResult && Array.isArray(checkResult.errors) ? checkResult.errors : []
+      const errorFor = path => { const item = errors.find(entry => entry.path === path); return item ? t('cost.error.' + item.code) : '' }
+      const errorForPrefix = prefix => { const item = errors.find(entry => entry.path === prefix || entry.path.startsWith(prefix + '.') || entry.path.startsWith(prefix + '[')); return item ? t('cost.error.' + item.code) : '' }
+      const errorNode = path => errorFor(path) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorFor(path)) : null
+      const prefixErrorNode = prefix => errorForPrefix(prefix) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorForPrefix(prefix)) : null
+      const models = Object.keys((draft && draft.models) || {})
+      const tierOptions = [['1', t('cost.tier1')], ['2', t('cost.tier2')], ['3', t('cost.tier3')]]
+      const fmt = value => typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value * 10000) / 10000) : '—'
+      const intro = box('dmr-card dmr-stack dmr-guard-intro',
+        h('p', null, t('cost.intro')), h('p', null, t('cost.roleScope')), h('p', null, t('cost.costExplanation')), h('p', null, t('cost.runtimeNote')))
+      if (!cs) {
+        return box('dmr-stack',
+          heading(t('cost.heading')),
+          intro,
+          box('dmr-card dmr-stack', strong(t('cost.emptyTitle')), sub(t('cost.emptyBody')),
+            wrap(btn(t('cost.enable'), () => change(c => { c.costScheduler = defaultCostScheduler() }), { icon: 'plus' }))))
+      }
+      const edit = fn => change(c => { if (c.costScheduler && typeof c.costScheduler === 'object') fn(c.costScheduler, c) })
+      const editCandidate = (index, fn) => edit(cost => { if (Array.isArray(cost.candidates) && cost.candidates[index] && typeof cost.candidates[index] === 'object') fn(cost.candidates[index], cost.candidates) })
+      const setRoleTier = (role, value) => edit(cost => { const next = { executor: costRoleTier(cost, 'executor'), helper: costRoleTier(cost, 'helper') }; next[role] = Number(value); cost.roleTiers = next })
+      const enabled = cs.enabled !== false
+      const settingsCard = box('dmr-card dmr-stack',
+        box('dmr-heading', strong(t('cost.settingsTitle'))),
+        field(t('cost.enabled'), h(Fragment, null, h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: enabled, onChange: e => edit(cost => { cost.enabled = e.target.checked }) }), h('span', null, enabled ? t('cost.enabledOn') : t('cost.enabledOff'))), errorNode('enabled')), t('cost.enabledHint')),
+        box('dmr-cost-grid',
+          field(t('cost.timezone'), h(Fragment, null, input(cs.timezone ?? '', v => edit(cost => { cost.timezone = v }), { placeholder: 'Asia/Shanghai', maxLength: 80, spellCheck: false, 'aria-label': t('cost.timezoneAria') }), errorNode('timezone')), t('cost.timezoneHint')),
+          field(t('cost.roleTiers.executor'), h(Fragment, null, select(String(costRoleTier(cs, 'executor')), tierOptions, v => setRoleTier('executor', v), { 'aria-label': t('cost.roleTiers.executor') }), errorNode('roleTiers.executor')), t('cost.roleTierHint')),
+          field(t('cost.roleTiers.helper'), h(Fragment, null, select(String(costRoleTier(cs, 'helper')), tierOptions, v => setRoleTier('helper', v), { 'aria-label': t('cost.roleTiers.helper') }), errorNode('roleTiers.helper')), t('cost.roleTierHint'))))
+      let peakCard
+      if (!cs.peak || typeof cs.peak !== 'object' || Array.isArray(cs.peak)) {
+        peakCard = box('dmr-card dmr-stack', box('dmr-heading', strong(t('cost.peakTitle'))), box('dmr-callout', t('cost.peakMissing')), wrap(btn(t('cost.addPeak'), () => edit(cost => { cost.peak = defaultCostPeak() }), { icon: 'plus' })))
+      } else {
+        const peak = cs.peak
+        const weekdays = Array.isArray(peak.weekdays) ? peak.weekdays : []
+        const windows = Array.isArray(peak.windows) ? peak.windows : []
+        const weekdayChecks = [1, 2, 3, 4, 5, 6, 7].map(day => h('label', { key: 'cost-weekday-' + day, className: 'dmr-cost-day' },
+          h('input', { type: 'checkbox', checked: weekdays.includes(day), onChange: e => edit(cost => { const current = Array.isArray(cost.peak.weekdays) ? cost.peak.weekdays : []; const next = e.target.checked ? [...new Set([...current, day])] : current.filter(item => item !== day); cost.peak.weekdays = next.sort((a, b) => a - b) }) }),
+          h('span', null, t('cost.weekday.' + day))))
+        const windowRows = windows.map((window, index) => h('div', { key: 'cost-window-' + index, className: 'dmr-cost-window' },
+          field(t('cost.windowStart'), h(Fragment, null, input((window && window.start) || '', v => edit(cost => { cost.peak.windows[index].start = v }), { placeholder: '09:00', maxLength: 5, 'aria-label': t('cost.windowAriaStart', { index: index + 1 }) }), errorNode('peak.windows[' + index + '].start'))),
+          field(t('cost.windowEnd'), h(Fragment, null, input((window && window.end) || '', v => edit(cost => { cost.peak.windows[index].end = v }), { placeholder: '12:00', maxLength: 5, 'aria-label': t('cost.windowAriaEnd', { index: index + 1 }) }), errorNode('peak.windows[' + index + '].end'))),
+          btn(t('cost.remove'), () => edit(cost => { cost.peak.windows.splice(index, 1) }), { kind: 'quiet', title: t('cost.removeWindow') })))
+        const skipDatesValue = Array.isArray(peak.skipDates) ? peak.skipDates.join(', ') : ''
+        peakCard = box('dmr-card dmr-stack',
+          box('dmr-heading', strong(t('cost.peakTitle'))),
+          field(t('cost.weekdays'), h(Fragment, null, box('dmr-cost-weekdays', ...weekdayChecks), prefixErrorNode('peak.weekdays')), t('cost.weekdaysHint')),
+          box('dmr-field', h('span', { className: 'dmr-field-label' }, t('cost.windows')), box('dmr-cost-windows', ...windowRows), wrap(btn(t('cost.addWindow'), () => edit(cost => { if (!Array.isArray(cost.peak.windows)) cost.peak.windows = []; cost.peak.windows.push({ start: '09:00', end: '10:00' }) }), { icon: 'plus' })), prefixErrorNode('peak.windows'), sub(t('cost.windowsHint'))),
+          box('dmr-cost-grid dmr-cost-two',
+            field(t('cost.multiplier'), h(Fragment, null, input(String(peak.multiplier ?? ''), v => edit(cost => { cost.peak.multiplier = v }), { type: 'number', min: 0, step: 'any', inputMode: 'decimal', 'aria-label': t('cost.multiplier') }), errorNode('peak.multiplier')), t('cost.multiplierHint')),
+            field(t('cost.skipDates'), h(Fragment, null, input(skipDatesValue, v => edit(cost => { cost.peak.skipDates = v.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean) }), { placeholder: t('cost.skipDatesPlaceholder'), spellCheck: false, 'aria-label': t('cost.skipDates') }), prefixErrorNode('peak.skipDates')), t('cost.skipDatesHint'))))
+      }
+      const candidatesValid = Array.isArray(cs.candidates)
+      const candidates = candidatesValid ? cs.candidates : []
+      const usedAliases = new Set(candidates.map(item => item && typeof item === 'object' && typeof item.alias === 'string' ? item.alias : '').filter(Boolean))
+      const canAdd = candidatesValid && candidates.length < 32 && models.some(alias => !usedAliases.has(alias))
+      const addTitle = candidates.length >= 32 ? t('cost.addLimit') : !canAdd ? t('cost.addNoAlias') : undefined
+      const addCandidate = () => {
+        const alias = models.find(modelAlias => !candidates.some(item => item && typeof item === 'object' && item.alias === modelAlias))
+        if (!alias || candidates.length >= 32) return
+        edit(cost => { if (!Array.isArray(cost.candidates)) cost.candidates = []; cost.candidates.push({ alias, tier: 1, price: 0, peakAware: false }) })
+      }
+      const candidateCards = candidates.map((rawCandidate, index) => {
+        const candidate = rawCandidate && typeof rawCandidate === 'object' && !Array.isArray(rawCandidate) ? rawCandidate : {}
+        const base = 'candidates[' + index + ']'
+        const alias = typeof candidate.alias === 'string' ? candidate.alias : ''
+        const usedByOthers = new Set(candidates.map((other, at) => at !== index && other && typeof other === 'object' && typeof other.alias === 'string' ? other.alias : '').filter(Boolean))
+        const aliasChoices = []
+        if (!alias) aliasChoices.push(['', t('cost.chooseAlias')])
+        if (alias && !models.includes(alias)) aliasChoices.push([alias, t('cost.invalidAliasOption', { alias })])
+        for (const modelAlias of models) {
+          if (modelAlias === alias || !usedByOthers.has(modelAlias)) aliasChoices.push([modelAlias, modelAlias])
+        }
+        const selectedModel = alias && draft.models ? draft.models[alias] : null
+        const modelHint = selectedModel ? [selectedModel.provider, selectedModel.model, effortsLabel(selectedModel.reasoningEffort, t)].filter(Boolean).join(' · ') : (alias ? t('cost.aliasMissingHint') : undefined)
+        const tier = Number.isInteger(candidate.tier) ? candidate.tier : 1
+        const priceText = candidate.price === undefined || candidate.price === null ? '' : String(candidate.price)
+        const peakAware = candidate.peakAware === true
+        return h('div', { key: 'cost-candidate-' + index, className: 'dmr-cost-candidate dmr-stack' },
+          h('div', { className: 'dmr-cost-candidate-head' },
+            strong(t('cost.candidateLabel', { index: index + 1 })),
+            wrap(
+              btn(t('cost.moveUp'), () => edit(cost => { if (Array.isArray(cost.candidates) && index > 0) { const list = cost.candidates; [list[index - 1], list[index]] = [list[index], list[index - 1]] } }), { kind: 'quiet', disabled: index === 0 }),
+              btn(t('cost.moveDown'), () => edit(cost => { if (Array.isArray(cost.candidates) && index < cost.candidates.length - 1) { const list = cost.candidates; [list[index + 1], list[index]] = [list[index], list[index + 1]] } }), { kind: 'quiet', disabled: index === candidates.length - 1 }),
+              btn(t('cost.remove'), () => edit(cost => { if (Array.isArray(cost.candidates)) cost.candidates.splice(index, 1) }), { kind: 'quiet' }))),
+          box('dmr-cost-candidate-grid',
+            field(t('cost.candidateAlias'), h(Fragment, null, select(alias, aliasChoices, v => editCandidate(index, item => { item.alias = v }), { 'aria-label': t('cost.candidateAliasAria', { index: index + 1 }) }), errorNode(base + '.alias')), modelHint),
+            field(t('cost.candidateTier'), h(Fragment, null, select(String(tier), tierOptions, v => editCandidate(index, item => { item.tier = Number(v) }), { 'aria-label': t('cost.candidateTierAria', { index: index + 1 }) }), errorNode(base + '.tier'))),
+            field(t('cost.candidatePrice'), h(Fragment, null, input(priceText, v => editCandidate(index, item => { item.price = v }), { type: 'number', min: 0, step: 'any', inputMode: 'decimal', 'aria-label': t('cost.candidatePriceAria', { index: index + 1 }) }), errorNode(base + '.price'))),
+            field(t('cost.peakAware'), h(Fragment, null, h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: peakAware, onChange: e => editCandidate(index, item => { item.peakAware = e.target.checked }) }), h('span', null, peakAware ? t('cost.peakAwareOn') : t('cost.peakAwareOff'))), errorNode(base + '.peakAware')), t('cost.peakAwareHint'))))
+      })
+      const candidatesCard = box('dmr-card dmr-stack',
+        box('dmr-heading', wrap(strong(t('cost.candidatesTitle')), badge(t('cost.candidateCount', { count: candidates.length }), 'blue'))),
+        sub(t('cost.candidatesHint')),
+        !candidatesValid ? box('dmr-callout warn', errorForPrefix('candidates') || t('cost.error.array')) : null,
+        candidateCards.length === 0 && candidatesValid ? box('dmr-callout', t('cost.candidatesEmpty')) : null,
+        ...candidateCards,
+        wrap(btn(t('cost.addCandidate'), addCandidate, { icon: 'plus', disabled: !canAdd, title: addTitle })))
+      let previewCard
+      if (!checkResult || !checkResult.ok) {
+        previewCard = box('dmr-card dmr-stack', box('dmr-heading', strong(t('cost.previewTitle'))), box('dmr-callout warn', t('cost.previewUnavailable')))
+      } else {
+        const settings = checkResult.settings
+        const preview = costPreview(settings, Date.now())
+        previewCard = box('dmr-card dmr-stack',
+          box('dmr-heading', strong(t('cost.previewTitle'))),
+          h('div', { className: 'dmr-cost-preview-now' },
+            preview.local ? h('span', null, t('cost.previewNow', { date: preview.local.date, weekday: t('cost.weekday.' + preview.local.weekday), time: preview.local.time, timezone: settings.timezone })) : null,
+            h('span', { className: 'dmr-wrap' }, badge(preview.peak.inPeak ? t('cost.previewPeakActive', { multiplier: fmt(preview.peak.multiplier) }) : t('cost.previewPeakInactive'), preview.peak.inPeak ? 'warn' : ''), sub(t('cost.peakReason.' + preview.peak.reason)))),
+          !preview.enabled ? box('dmr-callout', t('cost.previewDisabled')) : null,
+          ...['executor', 'helper'].map(role => {
+            const pick = preview.roles[role]
+            const roleLabel = t(role === 'executor' ? 'cost.previewRoleExecutor' : 'cost.previewRoleHelper')
+            return box('dmr-cost-preview-role',
+              h('div', { className: 'dmr-cost-preview-role-head' }, wrap(strong(roleLabel), badge(t('cost.previewRoleTier', { tier: costRoleTier(settings, role) }), 'blue'))),
+              pick ? wrap(strong(t('cost.previewChoice', { alias: pick.alias })), badge(t('cost.previewEffective', { cost: fmt(pick.effectiveCost) }), pick.inPeak ? 'warn' : 'good'), sub(t('cost.previewDetail', { tier: pick.tier, basePrice: fmt(pick.basePrice), multiplier: fmt(pick.appliedMultiplier) }))) : sub(t('cost.previewNoCandidate')))
+          }),
+          sub(t('cost.previewDisclaimer')))
+      }
+      return box('dmr-stack',
+        heading(t('cost.heading'), badge(enabled ? t('cost.badgeEnabled') : t('cost.badgeDisabled'), enabled ? 'good' : '')),
+        intro, settingsCard, peakCard, candidatesCard, previewCard)
+    }
     function Center({ ctx, t, props, call }) {
       const selectSession = props.useSessions
       const session = typeof selectSession === 'function' ? selectSession(s => Object.values((s && s.byId) || {}).find(v => v && v.retainedBy && v.retainedBy.mainView > 0)?.id) : undefined
@@ -1279,10 +1926,12 @@ function createRelayExport(draft, validation, signature, revision) {
       const canSave = !!data && data.canSave === true
       const canUndo = canSave && !!data && (data.canUndo === true || (typeof data.count === 'number' && data.count > 0))
       const canExport = !!draft && validated
-      const canSaveDraft = canSave && dirty && !busyKey
+      const costCheckResult = draft && draft.costScheduler ? validateCostScheduler(draft.costScheduler, draft.models, { allowNumericText: true }) : null
+      const costInvalid = !!(costCheckResult && !costCheckResult.ok)
+      const canSaveDraft = canSave && dirty && !busyKey && !costInvalid
       const runState = relayRunState(data)
       const runtimeForeign = runState.foreign
-      const canApply = canSave && validated && !runtimeForeign && !busyKey && (dirty || runState.kind !== 'applied')
+      const canApply = canSave && validated && !runtimeForeign && !busyKey && (dirty || runState.kind !== 'applied') && !costInvalid
       const guardSnapshot = data ? guardSnapshotView(data.quotaGuard) : null
       const guardDraftState = reconcileGuardForm({ localForm: guardForm, baseRevision: guardBaseRevision, snapshot: guardSnapshot })
       const guardDirty = guardDraftState.dirty
@@ -1329,6 +1978,22 @@ function createRelayExport(draft, validation, signature, revision) {
         guardBaseRevisionRef.current = next.baseRevision
         setGuardForm(next.form)
         setGuardBaseRevision(next.baseRevision)
+      }
+
+      function normalizeCostDraftForSubmit() {
+        const current = draftRef.current
+        if (!current || !current.costScheduler) return { ok: true }
+        const checked = validateCostScheduler(current.costScheduler, current.models, { allowNumericText: true })
+        if (!checked.ok) return { ok: false, errors: checked.errors }
+        if (stableStringify(current.costScheduler) !== stableStringify(checked.settings)) {
+          const next = structuredClone(current)
+          next.costScheduler = checked.settings
+          draftRef.current = next
+          dirtyRef.current = stableStringify(next) !== (dataRef.current ? stableStringify(dataRef.current.config) : '')
+          setDraft(next)
+          applyValidation(null)
+        }
+        return { ok: true }
       }
 
       async function snapshot(reset = false, discardGuard = false) {
@@ -1467,6 +2132,8 @@ function createRelayExport(draft, validation, signature, revision) {
 
       function checkDraft() {
         if (!draftRef.current || !dataRef.current) return
+        const costState = normalizeCostDraftForSubmit()
+        if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }
         return run('busy.validate', async () => {
           const signature = stableStringify(draftRef.current)
           const revision = dataRef.current.revision
@@ -1481,6 +2148,8 @@ function createRelayExport(draft, validation, signature, revision) {
 
       function saveDraft() {
         if (!canSave || lock.current || !draftRef.current || !dataRef.current) return
+        const costState = normalizeCostDraftForSubmit()
+        if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }
         return run('busy.saveDraft', async () => {
           const outcome = (await call({ action: 'save', saveOnly: true, config: draftRef.current, revision: dataRef.current.revision })) || {}
           const fresh = await snapshot(true, false)
@@ -1494,6 +2163,8 @@ function createRelayExport(draft, validation, signature, revision) {
 
       function applyDraft() {
         if (!canSave || lock.current || !draftRef.current || !dataRef.current) return
+        const costState = normalizeCostDraftForSubmit()
+        if (!costState.ok) { report(t('cost.invalidBeforeSubmit'), true); return }
         return run('busy.apply', async () => {
           const signature = stableStringify(draftRef.current)
           const ok = validationRef.current && validationRef.current.ok === true && validationRef.current.signature === signature && validationRef.current.revision === dataRef.current.revision
@@ -1670,6 +2341,8 @@ function createRelayExport(draft, validation, signature, revision) {
 
         if (page === 'guard') return h(Guard, { data, t, form: guardForm, dirty: guardDirty, conflict: guardConflict, check: guardCheck, busy: !!busyKey, canSave: canSaveGuard, change: changeGuard, save: saveGuard, discard: discardGuard })
 
+        if (page === 'cost') return h(Cost, { draft, t, change, check: costCheckResult })
+
         if (page === 'diagnostics') return h(Diagnostics, { data, t })
 
         if (page === 'models') {
@@ -1727,7 +2400,7 @@ function createRelayExport(draft, validation, signature, revision) {
         )
       }
 
-      const tabs = [['overview', t('nav.overview')], ['models', t('nav.models')], ['modes', t('nav.modes')], ['guard', t('nav.guard')], ['diagnostics', t('nav.diagnostics')]]
+      const tabs = [['overview', t('nav.overview')], ['models', t('nav.models')], ['modes', t('nav.modes')], ['guard', t('nav.guard')], ['cost', t('nav.cost')], ['diagnostics', t('nav.diagnostics')]]
       let content = null
       if (!draft) content = box('dmr-card dmr-empty dmr-stack', strong(busyKey ? t('busy.read') : t('error.loadTitle')), sub(t('error.loadBody')), busyKey && h('progress', { 'aria-label': busy }), !busyKey && wrap(btn(t('action.retry'), () => refreshFromServer(false), { icon: 'refresh' })))
       else content = pageContent()
@@ -1756,9 +2429,9 @@ function createRelayExport(draft, validation, signature, revision) {
             ), sub(runtimeForeign ? t('runtime.foreign') : t('footer.persistNote'))),
             wrap(
               btn(t('action.undo'), requestUndo, { icon: 'undo', kind: 'quiet', disabled: !canUndo || !!busyKey, title: !canSave ? t('undo.readOnly') : !canUndo ? t('undo.none') : t('confirm.undo.body') }),
-              btn(t('action.validate'), checkDraft, { icon: 'check', disabled: !!busyKey }),
-              btn(t('action.saveDraft'), saveDraft, { icon: 'save', disabled: !canSaveDraft, title: !canSave ? t('save.readOnly') : !dirty ? t('save.needDirty') : t('footer.persistNote') }),
-              btn(t('action.apply'), requestApply, { kind: 'primary', icon: 'check', disabled: !canApply, title: !canSave ? t('apply.readOnly') : runtimeForeign ? t('runtime.foreign') : !validated ? t('apply.needValidate') : runState.kind === 'applied' && !dirty ? t('apply.noChanges') : t('footer.applyHint') })
+              btn(t('action.validate'), checkDraft, { icon: 'check', disabled: !!busyKey || costInvalid, title: costInvalid ? t('cost.fixBeforeSubmit') : undefined }),
+              btn(t('action.saveDraft'), saveDraft, { icon: 'save', disabled: !canSaveDraft, title: costInvalid ? t('cost.fixBeforeSubmit') : !canSave ? t('save.readOnly') : !dirty ? t('save.needDirty') : t('footer.persistNote') }),
+              btn(t('action.apply'), requestApply, { kind: 'primary', icon: 'check', disabled: !canApply, title: costInvalid ? t('cost.fixBeforeSubmit') : !canSave ? t('apply.readOnly') : runtimeForeign ? t('runtime.foreign') : !validated ? t('apply.needValidate') : runState.kind === 'applied' && !dirty ? t('apply.noChanges') : t('footer.applyHint') })
             )
           ))
         ))

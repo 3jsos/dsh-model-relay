@@ -2,7 +2,7 @@
 // The build inlines this file; no runtime imports or platform services live here.
 export const RELAY_IMPORT_LIMIT = 512 * 1024
 export const RELAY_EXPORT_NAME = 'dsh-model-relay.json'
-const TOP_KEYS = new Set(['version', 'models', 'modes', 'instruction'])
+const TOP_KEYS = new Set(['version', 'models', 'modes', 'instruction', 'costScheduler'])
 const ROUTE_KEYS = new Set(['provider', 'model', 'reasoningEffort'])
 const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups', 'instruction'])
 const ROLES = new Set(['lead', 'execute', 'review'])
@@ -12,6 +12,14 @@ const RESERVED_MODE_IDS = new Set(['worker', 'critic', '__proto__', 'prototype',
 const MODE_BACKUP_LIMIT = 2
 const MODE_BACKUP_FIELDS = Object.freeze({ primary: 'primaryBackups', executor: 'executorBackups', helper: 'helperBackups', reviewer: 'reviewerBackups' })
 const MODE_BACKUP_SLOTS = ['primary', 'executor', 'helper', 'reviewer']
+const COST_DEFAULT_TIMEZONE = 'Asia/Shanghai'
+const COST_DEFAULT_ROLE_TIERS = Object.freeze({ executor: 3, helper: 1 })
+const COST_MAX_CANDIDATES = 32
+const COST_SCHEDULER_KEYS = new Set(['enabled', 'timezone', 'peak', 'candidates', 'roleTiers'])
+const COST_PEAK_KEYS = new Set(['weekdays', 'windows', 'multiplier', 'skipDates'])
+const COST_WINDOW_KEYS = new Set(['start', 'end'])
+const COST_CANDIDATE_KEYS = new Set(['alias', 'tier', 'price', 'peakAware'])
+const COST_ROLE_KEYS = new Set(['executor', 'helper'])
 const ALIAS_RE = /^[A-Za-z][A-Za-z0-9_-]*$/
 const MODE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -148,11 +156,13 @@ export function reconcileModeBackups(mode, models = null, preferredSlot = null) 
     const field = MODE_BACKUP_FIELDS[slot]
     if (!allowed.includes(slot) || !Array.isArray(mode[field])) { delete mode[field]; continue }
     const primaryAlias = mode[slot]
-    const seen = new Set()
     const kept = []
     for (const item of mode[field]) {
-      if (typeof item !== 'string' || !item || item === primaryAlias || seen.has(item)) continue
-      seen.add(item)
+      if (typeof item !== 'string' || !item || item === primaryAlias || kept.includes(item)) continue
+      if (models) {
+        if (routesEquivalent(models, item, primaryAlias)) continue
+        if (kept.some(earlier => routesEquivalent(models, item, earlier))) continue
+      }
       if (kept.length < MODE_BACKUP_LIMIT) kept.push(item)
     }
     if (kept.length > 0) mode[field] = kept
@@ -169,6 +179,10 @@ export function reconcileModeBackups(mode, models = null, preferredSlot = null) 
     const shared = []
     for (const item of rawList) {
       if (typeof item !== 'string' || !item || item === mode.executor || item === mode.helper || shared.includes(item)) continue
+      if (models) {
+        if (routesEquivalent(models, item, mode.executor) || routesEquivalent(models, item, mode.helper)) continue
+        if (shared.some(earlier => routesEquivalent(models, item, earlier))) continue
+      }
       if (shared.length < MODE_BACKUP_LIMIT) shared.push(item)
     }
     if (shared.length > 0) {
@@ -194,7 +208,9 @@ export function assignModeBackup(mode, slot, index, alias, aliases = null, model
   if (value && Array.isArray(aliases) && !aliases.includes(value)) return reconcileModeBackups(mode, models)
   const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
   const siblingCollision = !!value && !!siblingSlot && routesEquivalent(models, mode.executor, mode.helper) && value === mode[siblingSlot]
-  if (value && (value === mode[slot] || siblingCollision || current.some((item, at) => at !== index && item === value))) {
+  const otherAliases = current.filter((item, at) => at !== index && item)
+  const routeCollision = !!value && !!models && (routesEquivalent(models, value, mode[slot]) || otherAliases.some(other => routesEquivalent(models, value, other)))
+  if (value && (value === mode[slot] || siblingCollision || routeCollision || current.some((item, at) => at !== index && item === value))) {
     return reconcileModeBackups(mode, models, syncSlot)
   }
   current[index] = value
@@ -217,7 +233,273 @@ export function backupAliasOptions(mode, slot, index, aliases, models = null) {
   const other = list.find((item, at) => at !== index && typeof item === 'string' && item) || null
   const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
   const siblingPrimary = siblingSlot && routesEquivalent(models, mode.executor, mode.helper) ? mode[siblingSlot] : null
-  return aliases.filter(alias => typeof alias === 'string' && alias && alias !== primaryAlias && alias !== other && alias !== siblingPrimary)
+  const earlierAliases = list.filter((item, at) => at !== index && typeof item === 'string' && item)
+  const blockedRouteRefs = models ? [primaryAlias, siblingPrimary, ...earlierAliases].filter(Boolean) : []
+  return aliases.filter(alias => {
+    if (typeof alias !== 'string' || !alias || alias === primaryAlias || alias === other || alias === siblingPrimary) return false
+    if (blockedRouteRefs.some(ref => routesEquivalent(models, alias, ref))) return false
+    return true
+  })
+}
+/** Default peak policy used when the scheduler editor is first enabled. */
+export function defaultCostPeak() {
+  return { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }], multiplier: 2, skipDates: [] }
+}
+
+/** Default costScheduler object; candidate-less until the user adds candidates. */
+export function defaultCostScheduler() {
+  return { enabled: true, timezone: COST_DEFAULT_TIMEZONE, peak: defaultCostPeak(), candidates: [], roleTiers: { ...COST_DEFAULT_ROLE_TIERS } }
+}
+
+function costIsRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function costParseNumber(value, allowNumericText) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (allowNumericText && typeof value === 'string') {
+    const text = value.trim()
+    if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null
+    const parsed = Number(text)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+function costValidTime(value) {
+  return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)
+}
+
+function costValidDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [year, month, day] = value.split('-').map(Number)
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false
+  const date = new Date(0)
+  date.setUTCHours(0, 0, 0, 0)
+  date.setUTCFullYear(year, month - 1, day)
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
+
+function costValidTimezone(value) {
+  if (typeof value !== 'string' || !value.trim()) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value.trim() }).format(0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Validate and normalize a costScheduler object. Import/export uses strict numeric
+ * types; the editor passes allowNumericText so intermediate input strings can be
+ * shown with local errors and normalized before a draft is submitted.
+ */
+export function validateCostScheduler(raw, models, options = {}) {
+  const allowNumericText = options && options.allowNumericText === true
+  const errors = []
+  const add = (path, code) => { errors.push({ path, code }) }
+  const failed = () => ({ ok: false, settings: null, errors })
+  if (!costIsRecord(raw)) { add('', 'object'); return failed() }
+  for (const key of Object.keys(raw)) if (!COST_SCHEDULER_KEYS.has(key)) add(key, 'unknownField')
+  let enabled = true
+  if (own(raw, 'enabled')) {
+    if (typeof raw.enabled !== 'boolean') add('enabled', 'boolean')
+    else enabled = raw.enabled
+  }
+  let timezone = COST_DEFAULT_TIMEZONE
+  if (own(raw, 'timezone')) {
+    if (typeof raw.timezone !== 'string' || !raw.timezone.trim()) add('timezone', 'timezone')
+    else if (!costValidTimezone(raw.timezone)) add('timezone', 'timezone')
+    else timezone = raw.timezone.trim()
+  }
+  let candidates = []
+  if (!own(raw, 'candidates')) add('candidates', 'required')
+  else if (!Array.isArray(raw.candidates)) add('candidates', 'array')
+  else if (raw.candidates.length > COST_MAX_CANDIDATES) add('candidates', 'limit')
+  else {
+    const seen = new Set()
+    raw.candidates.forEach((candidate, index) => {
+      const base = 'candidates[' + index + ']'
+      if (!costIsRecord(candidate)) { add(base, 'object'); return }
+      for (const key of Object.keys(candidate)) if (!COST_CANDIDATE_KEYS.has(key)) add(base + '.' + key, 'unknownField')
+      let alias = ''
+      if (!own(candidate, 'alias')) add(base + '.alias', 'required')
+      else if (typeof candidate.alias !== 'string' || !candidate.alias || !models || !own(models, candidate.alias)) add(base + '.alias', 'alias')
+      else {
+        alias = candidate.alias
+        if (seen.has(alias)) add(base + '.alias', 'duplicateAlias')
+        else seen.add(alias)
+      }
+      let tier = 1
+      if (!own(candidate, 'tier')) add(base + '.tier', 'required')
+      else if (!Number.isInteger(candidate.tier) || candidate.tier < 1 || candidate.tier > 3) add(base + '.tier', 'tier')
+      else tier = candidate.tier
+      let price = 0
+      if (!own(candidate, 'price')) add(base + '.price', 'required')
+      else {
+        const parsed = costParseNumber(candidate.price, allowNumericText)
+        if (parsed === null) add(base + '.price', 'number')
+        else if (parsed < 0) add(base + '.price', 'price')
+        else price = parsed
+      }
+      let peakAware = false
+      if (own(candidate, 'peakAware')) {
+        if (typeof candidate.peakAware !== 'boolean') add(base + '.peakAware', 'boolean')
+        else peakAware = candidate.peakAware
+      }
+      candidates.push({ alias, tier, price, peakAware })
+    })
+  }
+  const roleTiers = { ...COST_DEFAULT_ROLE_TIERS }
+  if (own(raw, 'roleTiers')) {
+    if (!costIsRecord(raw.roleTiers)) add('roleTiers', 'object')
+    else {
+      for (const key of Object.keys(raw.roleTiers)) if (!COST_ROLE_KEYS.has(key)) add('roleTiers.' + key, 'unknownField')
+      for (const role of ['executor', 'helper']) {
+        if (!own(raw.roleTiers, role)) continue
+        const value = raw.roleTiers[role]
+        if (!Number.isInteger(value) || value < 1 || value > 3) add('roleTiers.' + role, 'tier')
+        else roleTiers[role] = value
+      }
+    }
+  }
+  let peak = null
+  if (own(raw, 'peak')) {
+    const rawPeak = raw.peak
+    if (!costIsRecord(rawPeak)) add('peak', 'object')
+    else {
+      for (const key of Object.keys(rawPeak)) if (!COST_PEAK_KEYS.has(key)) add('peak.' + key, 'unknownField')
+      let weekdays = []
+      if (!own(rawPeak, 'weekdays')) add('peak.weekdays', 'required')
+      else if (!Array.isArray(rawPeak.weekdays)) add('peak.weekdays', 'array')
+      else {
+        rawPeak.weekdays.forEach((day, index) => {
+          if (!Number.isInteger(day) || day < 1 || day > 7) add('peak.weekdays[' + index + ']', 'weekday')
+          else weekdays.push(day)
+        })
+      }
+      const windows = []
+      if (!own(rawPeak, 'windows')) add('peak.windows', 'required')
+      else if (!Array.isArray(rawPeak.windows)) add('peak.windows', 'array')
+      else {
+        rawPeak.windows.forEach((window, index) => {
+          const base = 'peak.windows[' + index + ']'
+          if (!costIsRecord(window)) { add(base, 'object'); return }
+          for (const key of Object.keys(window)) if (!COST_WINDOW_KEYS.has(key)) add(base + '.' + key, 'unknownField')
+          let start = null, end = null
+          if (!own(window, 'start')) add(base + '.start', 'required')
+          else if (!costValidTime(window.start)) add(base + '.start', 'time')
+          else start = window.start
+          if (!own(window, 'end')) add(base + '.end', 'required')
+          else if (!costValidTime(window.end)) add(base + '.end', 'time')
+          else end = window.end
+          if (start && end && start >= end) add(base + '.end', 'windowOrder')
+          windows.push({ start: start || '', end: end || '' })
+        })
+      }
+      let multiplier = 2
+      if (!own(rawPeak, 'multiplier')) add('peak.multiplier', 'required')
+      else {
+        const parsed = costParseNumber(rawPeak.multiplier, allowNumericText)
+        if (parsed === null) add('peak.multiplier', 'number')
+        else if (!(parsed > 0)) add('peak.multiplier', 'multiplier')
+        else multiplier = parsed
+      }
+      let skipDates = []
+      const hasSkipDates = own(rawPeak, 'skipDates')
+      if (hasSkipDates) {
+        if (!Array.isArray(rawPeak.skipDates)) add('peak.skipDates', 'array')
+        else {
+          rawPeak.skipDates.forEach((date, index) => {
+            if (!costValidDate(date)) add('peak.skipDates[' + index + ']', 'date')
+            else skipDates.push(date)
+          })
+        }
+      }
+      peak = { weekdays, windows, multiplier }
+      if (hasSkipDates) peak.skipDates = skipDates
+    }
+  }
+  if (errors.length > 0) return failed()
+  const settings = { enabled, timezone, candidates, roleTiers }
+  if (peak) settings.peak = peak
+  return { ok: true, settings, errors: [] }
+}
+
+/** Local weekday/date/time for an instant in an IANA timezone (no external libraries). */
+export function costLocalParts(now, timezone) {
+  const zone = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : COST_DEFAULT_TIMEZONE
+  const instant = now instanceof Date ? now : new Date(now)
+  if (!Number.isFinite(instant.getTime())) return null
+  let parts
+  try {
+    parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(instant)
+  } catch {
+    return null
+  }
+  const read = type => { const part = parts.find(item => item.type === type); return part ? part.value : '' }
+  const weekdayNames = { Sun: 7, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+  const weekday = weekdayNames[read('weekday')]
+  const year = read('year'), month = read('month'), day = read('day')
+  let hour = read('hour'), minute = read('minute') || '00'
+  if (hour === '24') hour = '00'
+  if (!weekday || !/^\d{4}$/.test(year) || !/^\d{2}$/.test(month) || !/^\d{2}$/.test(day) || !/^\d{2}$/.test(hour)) return null
+  return { weekday, date: year + '-' + month + '-' + day, time: hour.padStart(2, '0') + ':' + minute.padStart(2, '0') }
+}
+
+/** Current peak state for a scheduler snapshot; start is inclusive and end is exclusive. */
+export function costPeakState(settings, now) {
+  const raw = costIsRecord(settings) ? settings : {}
+  const timezone = typeof raw.timezone === 'string' && raw.timezone.trim() ? raw.timezone.trim() : COST_DEFAULT_TIMEZONE
+  const local = costLocalParts(now, timezone)
+  if (!local) return { valid: false, inPeak: false, reason: 'invalid-timezone', local: null, multiplier: 1, timezone }
+  const peak = costIsRecord(raw.peak) ? raw.peak : null
+  if (!peak) return { valid: true, inPeak: false, reason: 'no-peak', local, multiplier: 1, timezone }
+  const multiplier = typeof peak.multiplier === 'number' && Number.isFinite(peak.multiplier) && peak.multiplier > 0 ? peak.multiplier : 1
+  const weekdays = Array.isArray(peak.weekdays) ? peak.weekdays : []
+  if (!weekdays.includes(local.weekday)) return { valid: true, inPeak: false, reason: 'non-peak-weekday', local, multiplier, timezone }
+  const skipDates = Array.isArray(peak.skipDates) ? peak.skipDates : []
+  if (skipDates.includes(local.date)) return { valid: true, inPeak: false, reason: 'skip-date', local, multiplier, timezone }
+  const windows = Array.isArray(peak.windows) ? peak.windows : []
+  const inWindow = windows.some(window => costIsRecord(window) && typeof window.start === 'string' && typeof window.end === 'string' && window.start <= local.time && local.time < window.end)
+  return { valid: true, inPeak: inWindow, reason: inWindow ? 'peak' : 'outside-window', local, multiplier, timezone }
+}
+
+/** Minimum tier a role requires; missing or invalid values fall back to 3/1. */
+export function costRoleTier(settings, role) {
+  const raw = costIsRecord(settings) && costIsRecord(settings.roleTiers) ? settings.roleTiers : {}
+  const value = raw[role]
+  if (Number.isInteger(value) && value >= 1 && value <= 3) return value
+  return role === 'helper' ? COST_DEFAULT_ROLE_TIERS.helper : COST_DEFAULT_ROLE_TIERS.executor
+}
+
+/** Static preview: current peak state and the lowest effective-cost eligible candidate per role. */
+export function costPreview(settings, now) {
+  const raw = costIsRecord(settings) ? settings : {}
+  const peak = costPeakState(raw, now)
+  const enabled = raw.enabled !== false
+  const roles = { executor: null, helper: null }
+  if (enabled) {
+    const candidates = Array.isArray(raw.candidates) ? raw.candidates : []
+    for (const role of ['executor', 'helper']) {
+      const minTier = costRoleTier(raw, role)
+      let best = null
+      candidates.forEach((candidate, index) => {
+        if (!costIsRecord(candidate) || typeof candidate.alias !== 'string' || !candidate.alias) return
+        if (!Number.isInteger(candidate.tier) || candidate.tier < minTier) return
+        if (typeof candidate.price !== 'number' || !Number.isFinite(candidate.price) || candidate.price < 0) return
+        const peakAware = candidate.peakAware === true
+        const appliedMultiplier = peakAware && peak.inPeak && peak.multiplier > 0 ? peak.multiplier : 1
+        const effectiveCost = candidate.price * appliedMultiplier
+        if (!best || effectiveCost < best.effectiveCost) {
+          best = { alias: candidate.alias, tier: candidate.tier, basePrice: candidate.price, effectiveCost, peakAware, inPeak: peakAware && peak.inPeak, appliedMultiplier, candidateIndex: index }
+        }
+      })
+      roles[role] = best
+    }
+  }
+  return { enabled, local: peak.local, peak: { valid: peak.valid, inPeak: peak.inPeak, reason: peak.reason, multiplier: peak.multiplier }, roles }
 }
 function normalizeDraft(raw) {
   if (!record(raw)) throw new RelayFormatError('invalidShape')
@@ -300,6 +582,10 @@ function normalizeDraft(raw) {
         const itemPath = fieldPath + '[' + index + ']'
         if (typeof item !== 'string' || !own(models, item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
         if (item === primaryAlias || seen.has(item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        if (routesEquivalent(models, item, primaryAlias)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        for (const earlier of kept) {
+          if (routesEquivalent(models, item, earlier)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        }
         seen.add(item)
         kept.push(item)
       }
@@ -323,6 +609,14 @@ function normalizeDraft(raw) {
     normalized.instruction = instruction
   }
   if (instructionTotal > 8000) throw new RelayFormatError('limitExceeded', { path: '$.instruction', max: 8000 })
+  if (own(raw, 'costScheduler')) {
+    const checked = validateCostScheduler(raw.costScheduler, models)
+    if (!checked.ok) {
+      const first = checked.errors[0] || { path: '' }
+      throw new RelayFormatError('invalidCostScheduler', { path: first.path ? '$.costScheduler.' + first.path : '$.costScheduler' })
+    }
+    normalized.costScheduler = checked.settings
+  }
   return normalized
 }
 

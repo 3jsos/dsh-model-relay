@@ -34,11 +34,15 @@ const requiredFiles = [
   'icon.svg',
   'index.js',
   'lib/quota-guard.js',
+  'lib/cost-guard.js',
+  'lib/cost-router.js',
   'locale/en.json',
   'locale/zh.json',
   'package.json',
   'skills/model-relay-config/SKILL.md',
   'test/quota-guard.test.mjs',
+  'test/cost-guard.test.mjs',
+  'test/cost-router.test.mjs',
   'tools/package.mjs',
   'verify.mjs',
 ]
@@ -50,6 +54,8 @@ const libFiles = fs.readdirSync(absolute('lib'), { withFileTypes: true })
   .filter((entry) => entry.isFile() && /\.(?:js|mjs)$/.test(entry.name))
 assert.ok(libFiles.length > 0, 'lib/ must contain JavaScript runtime modules')
 assert.ok(libFiles.some((entry) => entry.name === 'quota-guard.js'), 'lib/ must include the quota guard runtime')
+assert.ok(libFiles.some((entry) => entry.name === 'cost-guard.js'), 'lib/ must include the cost guard runtime')
+assert.ok(libFiles.some((entry) => entry.name === 'cost-router.js'), 'lib/ must include the cost router runtime')
 pass('required repository and runtime files are present')
 
 // Manifest contract. Keep npm publication disabled and runtime dependencies at zero.
@@ -123,7 +129,8 @@ assert.equal(example.version, 1)
 assert.ok(readText('cli.mjs').trim().length > 0)
 const changelogText = readText('CHANGELOG.md')
 assert.ok(changelogText.includes(`## [${pkg.version}]`), 'CHANGELOG must document the package version')
-for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2']) {
+assert.ok(changelogText.includes('成本护栏') && changelogText.includes('costScheduler'), 'CHANGELOG must document the cost guard and costScheduler')
+for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3']) {
   assert.ok(changelogText.includes(`## [${historical}]`), `CHANGELOG must retain the ${historical} history entry`)
 }
 const releaseGuide = readText('docs/RELEASE.md')
@@ -131,11 +138,13 @@ const releaseTag = `v${pkg.version}`
 assert.ok(releaseGuide.includes('`' + releaseTag + '`'), 'docs/RELEASE.md must document the current tag')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz`), 'docs/RELEASE.md must document the current archive name')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz.sha256`), 'docs/RELEASE.md must document the current checksum name')
-for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2']) {
+for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3']) {
   assert.ok(releaseGuide.includes(historical), `docs/RELEASE.md must preserve historical tag ${historical}`)
 }
 assert.ok(releaseGuide.includes('角色备选'), 'docs/RELEASE.md must cover role backup manual acceptance')
 assert.ok(releaseGuide.includes('RATE_LIMIT') && releaseGuide.includes('ACCOUNT_QUOTA'), 'docs/RELEASE.md must document backup trigger boundaries')
+assert.ok(releaseGuide.includes('成本护栏') && releaseGuide.includes('成本调度'), 'docs/RELEASE.md must cover cost guard and cost scheduler acceptance')
+assert.ok(releaseGuide.includes('costScheduler') && releaseGuide.includes('有效成本'), 'docs/RELEASE.md must describe costScheduler and effective cost')
 const skillText = readText('skills/model-relay-config/SKILL.md')
 for (const field of ['primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups']) {
   assert.ok(skillText.includes(field), `config skill must describe optional ${field}`)
@@ -208,6 +217,95 @@ expectBackupConfigError((config) => {
   config.modes.quality.executorBackups = ['analyst']
 }, 'INVALID_BACKUP')
 pass('role backup fields compile in order and reject invalid aliases, limits, routes, and role boundaries')
+
+// Cost guard fixed limits and cost router selection are shipped contracts.
+const costGuardModule = await import(pathToFileURL(absolute('lib/cost-guard.js')).href)
+assert.equal(typeof costGuardModule.createCostGuard, 'function', 'lib/cost-guard.js must export createCostGuard()')
+assert.deepEqual({ ...costGuardModule.COST_GUARD_LIMITS }, {
+  subagentMaxSteps: 200,
+  maxActiveChildrenPerParent: 3,
+  duplicateWindowMs: 600000,
+  pendingTtlMs: 15000,
+})
+const costRouterModule = await import(pathToFileURL(absolute('lib/cost-router.js')).href)
+for (const name of ['createCostRouter', 'chooseCandidate', 'isPeakAt']) {
+  assert.equal(typeof costRouterModule[name], 'function', `lib/cost-router.js must export ${name}()`)
+}
+const costPolicyProbe = {
+  enabled: true,
+  timezone: 'UTC',
+  roleTiers: { executor: 3, helper: 1 },
+  peak: { weekdays: [3], windows: [{ start: '09:00', end: '12:00' }], multiplier: 2 },
+  candidates: [
+    { alias: 'peakAware', tier: 3, price: 0.3, peakAware: true, route: { provider: 'p', model: 'peak' } },
+    { alias: 'steadyFirst', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p', model: 'steady-1' } },
+    { alias: 'steadySecond', tier: 3, price: 0.4, peakAware: false, route: { provider: 'p', model: 'steady-2' } },
+    { alias: 'lowTier', tier: 1, price: 0, route: { provider: 'p', model: 'low' } },
+  ],
+}
+const costProviders = new Set(['p'])
+const peakAt = Date.UTC(2026, 8, 30, 10, 0)
+const offPeakAt = Date.UTC(2026, 8, 30, 13, 0)
+assert.equal(costRouterModule.isPeakAt(costPolicyProbe, peakAt), true, 'peak window start must be inclusive')
+assert.equal(costRouterModule.isPeakAt(costPolicyProbe, Date.UTC(2026, 8, 30, 12, 0)), false, 'peak window end must be exclusive')
+assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', costProviders, peakAt).alias, 'steadyFirst', 'equal effective prices keep candidate order')
+assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', costProviders, offPeakAt).alias, 'peakAware', 'off-peak uses base effective price')
+assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'helper', costProviders, peakAt).alias, 'lowTier', 'helper accepts tier 1 candidates')
+assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', new Set(['missing']), peakAt), null, 'unregistered providers are skipped')
+pass('cost guard fixed limits and cost router peak/tie/role selection contract')
+
+// Cost-controlled presets carry fixed compaction/pruner defaults; costScheduler compiles and validates.
+const compiledInsert = compileModule.compile(cloneExample())[0].insert
+assert.equal(Object.hasOwn(compiledInsert[0].config, 'costScheduler'), false, 'legacy/default config must not add costScheduler')
+for (const presetId of ['relay-quality', 'relay-fast', 'relay-review', 'relay-worker', 'relay-critic']) {
+  const row = compiledInsert.find(candidate => candidate.config && candidate.config.id === presetId)
+  assert.ok(row, `missing compiled preset ${presetId}`)
+  const group = row.config.plugins.find(entry => entry.id === 'compaction')
+  assert.ok(group && group.name === 'cordis:group', `${presetId} must mount the isolated compaction group`)
+  assert.deepEqual(group.config.find(entry => entry.id === 'compaction-basic')?.config, {
+    thresholdRatio: 0.22,
+    headroomTokens: 32768,
+    retainRatio: 0.1,
+    maxTokens: 8192,
+    compactionRetries: 1,
+    maxOverflowRetries: 1,
+  }, `${presetId} compaction defaults`)
+  assert.deepEqual(group.config.find(entry => entry.id === 'tool-result-pruner')?.config, {
+    thresholdChars: 4096,
+    headChars: 2048,
+    tailChars: 512,
+  }, `${presetId} tool-result pruner defaults`)
+  assert.ok(row.config.plugins.find(entry => entry.id === 'persona')?.config.prefix.includes('成本纪律'), `${presetId} must include cost discipline`)
+}
+const costConfig = cloneExample()
+costConfig.costScheduler = {
+  enabled: true,
+  timezone: 'UTC',
+  roleTiers: { executor: 2 },
+  peak: { weekdays: [3], windows: [{ start: '09:00', end: '12:00' }], multiplier: 2 },
+  candidates: [
+    { alias: 'analyst', tier: 3, price: 0.6, peakAware: true },
+    { alias: 'worker', tier: 2, price: 0.2 },
+    { alias: 'helper', tier: 1, price: 0 },
+  ],
+}
+const compiledCost = compileModule.compile(costConfig)[0].insert[0].config.costScheduler
+assert.equal(compiledCost.enabled, true)
+assert.equal(compiledCost.timezone, 'UTC')
+assert.deepEqual(compiledCost.roleTiers, { executor: 2, helper: 1 })
+assert.deepEqual(compiledCost.candidates.map(({ alias, tier, price, peakAware }) => ({ alias, tier, price, peakAware })), [
+  { alias: 'analyst', tier: 3, price: 0.6, peakAware: true },
+  { alias: 'worker', tier: 2, price: 0.2, peakAware: false },
+  { alias: 'helper', tier: 1, price: 0, peakAware: false },
+])
+assert.deepEqual(compiledCost.candidates[0].route, costConfig.models.analyst, 'cost candidates resolve and clone model routes')
+const invalidCost = cloneExample()
+invalidCost.costScheduler = { candidates: [], timezone: 'Not/AZone' }
+assert.throws(() => compileModule.compile(invalidCost), error => error instanceof compileModule.RelayConfigError && error.code === 'INVALID_COST_SCHEDULER', 'invalid costScheduler timezone must be rejected')
+const invalidCostWindow = cloneExample()
+invalidCostWindow.costScheduler = { candidates: [], peak: { weekdays: [1], windows: [{ start: '12:00', end: '09:00' }], multiplier: 2 } }
+assert.throws(() => compileModule.compile(invalidCostWindow), error => error instanceof compileModule.RelayConfigError && error.code === 'INVALID_COST_SCHEDULER', 'invalid costScheduler window must be rejected')
+pass('cost-controlled presets mount fixed compaction/pruner defaults and costScheduler compiles safely')
 
 // Identity and connection contract shared by Host and Client.
 const client = readText('client.js')

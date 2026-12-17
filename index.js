@@ -11,6 +11,8 @@ import { openProfileStore, Notice, CONFLICT_MESSAGE, READ_ONLY_MESSAGE } from '.
 import { runtime } from './lib/runtime.js'
 import { directory, capabilities, probe, validate, logins } from './lib/providers.js'
 import { createQuotaGuard } from './lib/quota-guard.js'
+import { createCostGuard } from './lib/cost-guard.js'
+import { createCostRouter } from './lib/cost-router.js'
 
 export const inject = ['connection', 'agentPresets', 'agents', 'commands', 'tools', 'llm']
 
@@ -77,6 +79,8 @@ export async function apply(ctx, options = {}) {
   let offTool = null
   let offRoute = null
   let quotaGuard = null
+  let costGuard = null
+  let costRouter = null
 
   ctx.effect(() => async () => {
     lifetime.abort()
@@ -86,6 +90,8 @@ export async function apply(ctx, options = {}) {
     try { if (typeof offRoute === 'function') await offRoute() } catch {}
     try { if (typeof offTool === 'function') await offTool() } catch {}
     try { await writing } catch {}
+    try { if (costRouter) await costRouter.dispose() } catch {}
+    try { if (costGuard) await costGuard.dispose() } catch {}
     try { if (quotaGuard) await quotaGuard.dispose() } catch {}
     try { await store.close() } catch {}
     await engine.dispose()
@@ -201,6 +207,30 @@ export async function apply(ctx, options = {}) {
     if (appliedResult) {
       try { await engine.publish(appliedResult, true) } catch { /* Keep the center available for diagnostics. */ }
     }
+  }
+
+  // Cost guard (managed-subagent step budget + delegation dedupe/concurrency).
+  // It is mounted at plugin startup even when no relay preset is applied and
+  // only acts on agents whose current preset this runtime manages.
+  try {
+    const costOptions = options && typeof options === 'object' && options.costGuard && typeof options.costGuard === 'object'
+      ? options.costGuard
+      : {}
+    costGuard = await createCostGuard(ctx, { ...costOptions, runtime: engine })
+  } catch {
+    costGuard = null
+  }
+
+  // Cost scheduler/router: listens after costGuard and before quotaGuard so
+  // guard.js binding runs first, scheduling picks the cheapest eligible model,
+  // and the quota guard can still fall back when the selected pool is exhausted.
+  try {
+    const routerOptions = options && typeof options === 'object' && options.costRouter && typeof options.costRouter === 'object'
+      ? options.costRouter
+      : {}
+    costRouter = await createCostRouter(ctx, { ...routerOptions, runtime: engine })
+  } catch {
+    costRouter = null
   }
 
   // The optional Magpie Codex quota guard owns a separate profile storage

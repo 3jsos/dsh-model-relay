@@ -249,3 +249,32 @@ textarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }
 .dmr-backup-summary .dmr-badge { padding: 1px 6px; font-size: 11px; }
 .dmr-backup-help { gap: 8px; }
 @container dmr (max-width: 470px) { .dmr-backups { grid-template-columns: 1fr; } }
+
+/* Cost routing page — candidate cards, peak policy controls and static preview. */
+.dmr-cost-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.dmr-cost-grid.dmr-cost-two { grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr); }
+.dmr-cost-weekdays { display: flex; flex-wrap: wrap; gap: 6px; }
+.dmr-cost-day { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font-size: 13px; }
+.dmr-cost-day input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+.dmr-cost-windows { display: flex; flex-direction: column; gap: 8px; }
+.dmr-cost-window { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; min-width: 0; }
+.dmr-cost-window .dmr-field { gap: 4px; font-size: 12px; }
+.dmr-cost-window .dmr-input { height: 34px; padding: 5px 8px; }
+.dmr-cost-candidate { padding: 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); gap: 12px; }
+.dmr-cost-candidate-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
+.dmr-cost-candidate-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.55fr) minmax(0, 0.9fr) minmax(0, 0.95fr); gap: 12px; align-items: start; min-width: 0; }
+.dmr-cost-candidate-grid .dmr-guard-check { min-height: 38px; }
+.dmr-cost-preview-now { display: flex; flex-direction: column; gap: 8px; min-width: 0; color: var(--fg); font-size: 13px; }
+.dmr-cost-preview-role { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }
+.dmr-cost-preview-role-head { display: flex; flex-direction: column; gap: 6px; }
+.dmr-cost-preview-role .dmr-wrap { gap: 6px; }
+@container dmr (max-width: 700px) {
+  .dmr-cost-grid, .dmr-cost-grid.dmr-cost-two, .dmr-cost-candidate-grid { grid-template-columns: 1fr; }
+  .dmr-cost-window { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .dmr-cost-window > .dmr-btn { grid-column: 1 / -1; justify-self: start; }
+}
+@container dmr (max-width: 470px) {
+  .dmr-cost-day { flex: 1 1 auto; justify-content: center; }
+  .dmr-cost-window { grid-template-columns: 1fr; }
+  .dmr-cost-window > .dmr-btn { justify-self: stretch; }
+}

@@ -28,6 +28,7 @@ const TARGET_DSH = '0.3.0-rc.3';
 const BUNDLE_NAME = 'dsh-model-relay';
 const BUNDLE_ROW_ID = 'dsh-model-relay:center';
 const PRESET_PLUGIN = '@deepseek-ai/dsh-agent-preset';
+const GROUP_PLUGIN = 'cordis:group';
 const COMPILED_HOST_ID = 'model-relay';
 const NESTED_ALLOWED = new Set([
   '@deepseek-ai/dsh-persona',
@@ -43,6 +44,9 @@ const NESTED_ALLOWED = new Set([
   '@deepseek-ai/dsh-tool-registry-ptc',
   '@deepseek-ai/dsh-tool-subagent',
   '@deepseek-ai/dsh-tool-subagent-control',
+  '@deepseek-ai/dsh-compaction-basic',
+  '@deepseek-ai/dsh-command-compact',
+  '@deepseek-ai/dsh-compaction-tool-result-pruner',
 ]);
 const PROBE_PACKAGES = new Set([
   '@deepseek-ai/cordis-plugin-include',
@@ -570,6 +574,48 @@ async function run(opts) {
     record('repo.guard-import', missing.length === 0, missing.length ? 'lib/quota-guard.js missing exports: ' + missing.join(', ') : 'imported lib/quota-guard.js (openGuardStore/defaultGuardSettings/GUARD_DOMAIN_SUFFIX present)');
   } catch (error) { record('repo.guard-import', false, error.message); }
 
+  try {
+    const costGuardMod = await import(pathToFileURL(path.join(REPO_ROOT, 'lib', 'cost-guard.js')).href);
+    const missing = [];
+    if (typeof costGuardMod.createCostGuard !== 'function') missing.push('createCostGuard');
+    const limits = costGuardMod.COST_GUARD_LIMITS;
+    if (!isPlainRecord(limits)) missing.push('COST_GUARD_LIMITS');
+    else {
+      if (limits.subagentMaxSteps !== 200) missing.push('subagentMaxSteps=200');
+      if (limits.maxActiveChildrenPerParent !== 3) missing.push('maxActiveChildrenPerParent=3');
+      if (limits.duplicateWindowMs !== 600000) missing.push('duplicateWindowMs=600000');
+      if (limits.pendingTtlMs !== 15000) missing.push('pendingTtlMs=15000');
+    }
+    record('repo.cost-guard-import', missing.length === 0, missing.length ? 'lib/cost-guard.js missing/invalid: ' + missing.join(', ') : 'imported lib/cost-guard.js (createCostGuard and fixed 200/3/600000/15000 limits present)');
+  } catch (error) { record('repo.cost-guard-import', false, error.message); }
+
+  try {
+    const costRouterMod = await import(pathToFileURL(path.join(REPO_ROOT, 'lib', 'cost-router.js')).href);
+    const missing = ['createCostRouter', 'chooseCandidate', 'isPeakAt'].filter((name) => typeof costRouterMod[name] !== 'function');
+    if (missing.length === 0) {
+      const probePolicy = {
+        enabled: true,
+        timezone: 'UTC',
+        roleTiers: { executor: 3, helper: 1 },
+        peak: { weekdays: [3], windows: [{ start: '09:00', end: '12:00' }], multiplier: 2 },
+        candidates: [
+          { alias: 'peakAware', tier: 3, price: 0.3, peakAware: true, route: { provider: 'probe', model: 'peak' } },
+          { alias: 'steadyFirst', tier: 3, price: 0.4, peakAware: false, route: { provider: 'probe', model: 'steady-1' } },
+          { alias: 'steadySecond', tier: 3, price: 0.4, peakAware: false, route: { provider: 'probe', model: 'steady-2' } },
+        ],
+      };
+      const providers = new Set(['probe']);
+      const peakAt = Date.UTC(2026, 8, 30, 10, 0);
+      const offPeakAt = Date.UTC(2026, 8, 30, 13, 0);
+      if (!costRouterMod.isPeakAt(probePolicy, peakAt)) missing.push('peak window start');
+      if (costRouterMod.isPeakAt(probePolicy, Date.UTC(2026, 8, 30, 12, 0))) missing.push('peak window end');
+      if (costRouterMod.chooseCandidate(probePolicy, 'executor', providers, peakAt)?.alias !== 'steadyFirst') missing.push('peak effective price/tie-break');
+      if (costRouterMod.chooseCandidate(probePolicy, 'executor', providers, offPeakAt)?.alias !== 'peakAware') missing.push('off-peak base price');
+      if (costRouterMod.chooseCandidate(probePolicy, 'executor', new Set(['missing']), peakAt) !== null) missing.push('unregistered provider filter');
+    }
+    record('repo.cost-router-import', missing.length === 0, missing.length ? 'lib/cost-router.js missing/invalid: ' + missing.join(', ') : 'imported lib/cost-router.js (createCostRouter, peak/effective-price/tie/unregistered selection probes passed)');
+  } catch (error) { record('repo.cost-router-import', false, error.message); }
+
   if (typeof compile === 'function' && defaults !== null) {
     try {
       if (opts.config) {
@@ -586,7 +632,7 @@ async function run(opts) {
       const presetIds = new Set();
       const presetFailures = [];
       const nestedFailures = [];
-      const stats = { presets: presetRows.length, nestedRows: 0, uniquePlugins: 0, pluginResolved: 0, configValid: 0, configNoSchema: 0, configInvalid: 0, delegationRows: 0 };
+      const stats = { presets: presetRows.length, nestedRows: 0, groupRows: 0, uniquePlugins: 0, pluginResolved: 0, configValid: 0, configNoSchema: 0, configInvalid: 0, delegationRows: 0 };
 
       const hostRow = hostRows.length === 1 ? hostRows[0] : null;
       let hostOk = Boolean(hostRow) && hostRow.name === BUNDLE_NAME;
@@ -630,6 +676,56 @@ async function run(opts) {
         return pluginCache.get(name);
       }
 
+      const seenPluginNames = new Set();
+      async function inspectNestedRows(rows, baseLabel, presetId, depth = 0) {
+        if (!Array.isArray(rows)) { nestedFailures.push(baseLabel + ': rows must be an array'); return; }
+        if (depth > 4) { nestedFailures.push(baseLabel + ': nested group depth exceeds 4'); return; }
+        for (let index = 0; index < rows.length; index++) {
+          const nested = rows[index];
+          const label = baseLabel + '[' + index + ']' + (nested && typeof nested.id === 'string' ? '#' + nested.id : '');
+          stats.nestedRows += 1;
+          if (!isPlainRecord(nested)) { nestedFailures.push(label + ': not a mapping'); continue; }
+          if (typeof nested.name === 'string') seenPluginNames.add(nested.name);
+          for (const issue of rt.loader.validateOptions(nested, '.', false)) {
+            nestedFailures.push(label + ': native validateOptions: ' + issue.message + (Array.isArray(issue.path) && issue.path.length ? ' at ' + issue.path.join('.') : ''));
+          }
+          const isGroup = nested.name === GROUP_PLUGIN;
+          if (!isGroup && !NESTED_ALLOWED.has(nested.name)) { nestedFailures.push(label + ': plugin ' + String(nested.name) + ' is outside the compile.mjs allowlist'); continue; }
+          if (nested.disabled !== undefined) { nestedFailures.push(label + ': compiled nested rows must not be disabled or carry expressions'); continue; }
+          if (isGroup) {
+            if (nested.group !== true) { nestedFailures.push(label + ': cordis:group rows must set group: true'); continue; }
+            if (!Array.isArray(nested.config)) { nestedFailures.push(label + ': cordis:group config must be an array of child plugin rows'); continue; }
+            if (nested.isolate !== undefined && (!isPlainRecord(nested.isolate) || Object.values(nested.isolate).some((value) => typeof value !== 'boolean'))) {
+              nestedFailures.push(label + ': group isolate must map service names to booleans'); continue;
+            }
+            stats.groupRows += 1;
+            await inspectNestedRows(nested.config, label + '.config', presetId, depth + 1);
+            continue;
+          }
+          if (nested.group === true) { nestedFailures.push(label + ': only cordis:group rows may set group: true'); continue; }
+          if (nested.name === '@deepseek-ai/dsh-tool-subagent') { stats.delegationRows += 1; delegation.push({ label, presetId, target: nested.config && nested.config.agentPreset }); }
+          let loaded;
+          try { loaded = await loadPlugin(nested.name); }
+          catch (error) { nestedFailures.push(label + ': ' + error.message); stats.configInvalid += 1; continue; }
+          stats.pluginResolved += 1;
+          if (!compatibility.has(nested.name)) {
+            let unmet = null; let compatError = null;
+            try { unmet = rt.boot.evaluatePluginCompatibility(loaded.manifest, {}, rt.runtimeVersion); }
+            catch (error) { compatError = error; }
+            if (unmet) nestedFailures.push(label + ': plugin ' + nested.name + ' is incompatible with DSH ' + rt.runtimeVersion + ': ' + JSON.stringify(unmet.requirements));
+            if (compatError) nestedFailures.push(label + ': compatibility check for ' + nested.name + ' failed: ' + compatError.message);
+            compatibility.set(nested.name, !unmet && !compatError);
+          } else if (!compatibility.get(nested.name)) {
+            nestedFailures.push(label + ': plugin ' + nested.name + ' failed compatibility');
+          }
+          try {
+            const status = checkSchema(loaded.schema, nested.config, label);
+            if (status === 'valid') stats.configValid += 1;
+            else stats.configNoSchema += 1;
+          } catch (error) { stats.configInvalid += 1; nestedFailures.push(error.message); }
+        }
+      }
+
       // Collect preset identities and validate each preset row with the native AgentPreset Config schema.
       const presetRowsById = new Map();
       let presetSchemaFailures = 0;
@@ -670,54 +766,22 @@ async function run(opts) {
         }
       }
 
-      // Resolve and Config-validate every nested plugin row; check delegation targets.
+      // Resolve and Config-validate every nested plugin row (including isolated groups); check delegation targets.
       const compatibility = new Map();
       const delegation = [];
       for (const [presetId, row] of presetRowsById) {
-        const def = row.config;
-        for (let index = 0; index < def.plugins.length; index++) {
-          const nested = def.plugins[index];
-          const label = presetId + '.plugins[' + index + ']' + (nested && typeof nested.id === 'string' ? '#' + nested.id : '');
-          stats.nestedRows += 1;
-          if (!isPlainRecord(nested)) { nestedFailures.push(label + ': not a mapping'); continue; }
-          for (const issue of rt.loader.validateOptions(nested, '.', false)) {
-            nestedFailures.push(label + ': native validateOptions: ' + issue.message + (Array.isArray(issue.path) && issue.path.length ? ' at ' + issue.path.join('.') : ''));
-          }
-          if (typeof nested.name !== 'string' || !NESTED_ALLOWED.has(nested.name)) { nestedFailures.push(label + ': plugin ' + String(nested.name) + ' is outside the compile.mjs allowlist'); continue; }
-          if (nested.group === true) { nestedFailures.push(label + ': group rows are not expected in compiled presets'); continue; }
-          if (nested.disabled !== undefined) { nestedFailures.push(label + ': compiled nested rows must not be disabled or carry expressions'); continue; }
-          if (nested.name === '@deepseek-ai/dsh-tool-subagent') { stats.delegationRows += 1; delegation.push({ label, presetId, target: nested.config && nested.config.agentPreset }); }
-          let loaded;
-          try { loaded = await loadPlugin(nested.name); }
-          catch (error) { nestedFailures.push(label + ': ' + error.message); stats.configInvalid += 1; continue; }
-          stats.pluginResolved += 1;
-          if (!compatibility.has(nested.name)) {
-            let unmet = null; let compatError = null;
-            try { unmet = rt.boot.evaluatePluginCompatibility(loaded.manifest, {}, rt.runtimeVersion); }
-            catch (error) { compatError = error; }
-            if (unmet) nestedFailures.push(label + ': plugin ' + nested.name + ' is incompatible with DSH ' + rt.runtimeVersion + ': ' + JSON.stringify(unmet.requirements));
-            if (compatError) nestedFailures.push(label + ': compatibility check for ' + nested.name + ' failed: ' + compatError.message);
-            compatibility.set(nested.name, !unmet && !compatError);
-          } else if (!compatibility.get(nested.name)) {
-            nestedFailures.push(label + ': plugin ' + nested.name + ' failed compatibility');
-          }
-          try {
-            const status = checkSchema(loaded.schema, nested.config, label);
-            if (status === 'valid') stats.configValid += 1;
-            else stats.configNoSchema += 1;
-          } catch (error) { stats.configInvalid += 1; nestedFailures.push(error.message); }
-        }
+        await inspectNestedRows(row.config.plugins, presetId + '.plugins', presetId);
       }
-      stats.uniquePlugins = new Set(presetRows.flatMap((row) => Array.isArray(row.config?.plugins) ? row.config.plugins.map((item) => item?.name).filter(Boolean) : [])).size;
+      stats.uniquePlugins = seenPluginNames.size;
       record('compiled.nested-plugins', nestedFailures.length === 0, nestedFailures.length === 0
-        ? stats.nestedRows + ' nested rows across ' + stats.presets + ' presets resolved from the DSH installation anchor (' + stats.uniquePlugins + ' unique allowlisted plugins, ' + stats.pluginResolved + ' row resolutions, native compatibility checked)'
+        ? stats.nestedRows + ' nested rows (' + stats.groupRows + ' group rows, ' + stats.pluginResolved + ' resolved plugin rows) across ' + stats.presets + ' presets resolved from the DSH installation anchor (' + stats.uniquePlugins + ' unique allowlisted plugins, native compatibility checked)'
         : nestedFailures.join('; '));
-      record('compiled.nested-config', nestedFailures.length === 0 && stats.configInvalid === 0, 'native Config validation: valid=' + stats.configValid + ', no-schema=' + stats.configNoSchema + ', invalid=' + stats.configInvalid);
+      record('compiled.nested-config', nestedFailures.length === 0 && stats.configInvalid === 0, 'native Config validation: valid=' + stats.configValid + ', no-schema=' + stats.configNoSchema + ', invalid=' + stats.configInvalid + ', groups=' + stats.groupRows);
       const badDelegation = delegation.filter((item) => typeof item.target !== 'string' || !presetRowsById.has(item.target));
       record('compiled.delegation-targets', badDelegation.length === 0, badDelegation.length === 0
         ? delegation.length + ' nested delegation tool row(s) reference compiled preset ids' + (delegation.length ? ' (' + [...new Set(delegation.map((item) => item.target))].join(', ') + ')' : '')
         : badDelegation.map((item) => item.label + ' references unknown preset ' + JSON.stringify(item.target)).join('; '));
-      report.compiled = { configSource: report.configSource, presets: stats.presets, presetIds: [...presetRowsById.keys()], nestedRows: stats.nestedRows, uniquePlugins: stats.uniquePlugins, config: { valid: stats.configValid, noSchema: stats.configNoSchema, invalid: stats.configInvalid }, delegationRows: stats.delegationRows };
+      report.compiled = { configSource: report.configSource, presets: stats.presets, presetIds: [...presetRowsById.keys()], nestedRows: stats.nestedRows, groupRows: stats.groupRows, uniquePlugins: stats.uniquePlugins, config: { valid: stats.configValid, noSchema: stats.configNoSchema, invalid: stats.configInvalid }, delegationRows: stats.delegationRows };
     } catch (error) { record('compiled.patch-native', false, firstLines(error && error.message || String(error), 12)); }
   }
 

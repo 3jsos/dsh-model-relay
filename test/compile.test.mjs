@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { compile, RelayConfigError, LIMITS, REASONING_EFFORTS } from '../lib/compile.mjs';
 import { defaults as createDefaults } from '../lib/defaults.js';
 import { normalizeRoutes } from '../lib/guard.js';
-import { describeConfigError } from '../lib/store.js';
+import { buildConfig, describeConfigError } from '../lib/store.js';
 import fs from 'node:fs';
 
 // Self-contained fixture: tests must keep passing when the user customizes relay.json.
@@ -369,6 +369,7 @@ test('worker and critic child presets never mount delegation tools and have the 
     '@deepseek-ai/dsh-skill-filesystem',
     '@deepseek-ai/dsh-tool-skill',
     '@deepseek-ai/dsh-tool-registry-ptc',
+    'cordis:group',
   ]);
   assert.deepEqual(plugin(worker, 'tool-fs').config, FULL_FS);
   assert.equal(subagentRows(worker).length, 0, 'worker must not delegate');
@@ -382,7 +383,7 @@ test('worker and critic child presets never mount delegation tools and have the 
     assert.equal(workerText.includes(forbidden), false, 'worker persona must not mention ' + forbidden);
   }
 
-  assert.deepEqual(pluginNames(critic), READ_ONLY_PLUGINS);
+  assert.deepEqual(pluginNames(critic), [...READ_ONLY_PLUGINS, 'cordis:group']);
   assert.deepEqual(plugin(critic, 'tool-fs').config, READ_ONLY_FS);
   assert.equal(subagentRows(critic).length, 0, 'critic must not delegate');
   assert.equal(pluginNames(critic).includes('@deepseek-ai/dsh-tool-subagent-control'), false);
@@ -402,7 +403,7 @@ test('review mode is read-only and cannot delegate even when top-level instructi
   config.instruction = '任何情况下都不要改动文件。';
   const insert = insertOf(config);
   const row = findPreset(insert, 'relay-review');
-  assert.deepEqual(pluginNames(row), READ_ONLY_PLUGINS);
+  assert.deepEqual(pluginNames(row), [...READ_ONLY_PLUGINS, 'cordis:group']);
   assert.deepEqual(plugin(row, 'tool-fs').config, READ_ONLY_FS);
   assert.equal(subagentRows(row).length, 0);
   assert.equal(pluginNames(row).includes('@deepseek-ai/dsh-tool-subagent-control'), false);
@@ -979,6 +980,259 @@ test('normalizeRoutes accepts only controlled target keys and at most two backup
   const invalid = normalizeRoutes({ 'relay-y': { role: 'lead', primary: { provider: 'p', model: 'm' }, targets: {}, primaryBackups: { not: 'array' }, targetBackups: [] } });
   assert.deepEqual(invalid.get('relay-y').primaryBackups, []);
   assert.equal(invalid.get('relay-y').targetBackups.size, 0);
+});
+
+test('all relay presets mount the isolated compaction/pruner group with cost thresholds and cost-discipline prompt', () => {
+  const insert = insertOf(fresh(), { platform: 'win32' });
+  const expected = {
+    id: 'compaction',
+    name: 'cordis:group',
+    group: true,
+    isolate: { compaction: true, toolResultPruner: true },
+    config: [
+      {
+        id: 'compaction-basic',
+        name: '@deepseek-ai/dsh-compaction-basic',
+        config: {
+          thresholdRatio: 0.22,
+          headroomTokens: 32768,
+          retainRatio: 0.1,
+          maxTokens: 8192,
+          compactionRetries: 1,
+          maxOverflowRetries: 1,
+        },
+      },
+      { id: 'command-compact', name: '@deepseek-ai/dsh-command-compact' },
+      {
+        id: 'tool-result-pruner',
+        name: '@deepseek-ai/dsh-compaction-tool-result-pruner',
+        config: { thresholdChars: 4096, headChars: 2048, tailChars: 512 },
+      },
+    ],
+  };
+  const groups = [];
+  for (const presetId of ['relay-quality', 'relay-fast', 'relay-review', 'relay-worker', 'relay-critic']) {
+    const row = findPreset(insert, presetId);
+    const found = row.config.plugins.filter(entry => entry.name === 'cordis:group');
+    assert.equal(found.length, 1, presetId + ' must mount exactly one compaction group');
+    assert.deepEqual(found[0], expected);
+    assert.equal(Object.hasOwn(found[0].config[0].config, 'auto'), false, 'auto uses the default true');
+    assert.equal(Object.hasOwn(found[0].config[0].config, 'summarizationProvider'), false);
+    assert.equal(Object.hasOwn(found[0].config[0].config, 'summarizationModel'), false);
+    assert.ok(found[0].config[0].config.retainRatio < found[0].config[0].config.thresholdRatio);
+    assert.ok(found[0].config[0].config.thresholdRatio < 0.8, 'compaction starts before default long-context pressure');
+    groups.push(found[0]);
+    const text = personaOf(row);
+    for (const token of ['成本纪律', '自包含简报', '不粘贴完整历史', '大文件', '同一路径', '同一验证任务', '完成后停止', '不无目的地重跑']) {
+      assert.ok(text.includes(token), presetId + ' persona must mention ' + token);
+    }
+  }
+  for (let index = 1; index < groups.length; index += 1) {
+    assert.notEqual(groups[index], groups[0], 'each preset owns fresh compaction row objects');
+    assert.notEqual(groups[index].config[0].config, groups[0].config[0].config);
+  }
+  // The group contains only compaction/pruner plugins; it never grants tools or delegation.
+  for (const group of groups) {
+    assert.deepEqual(group.config.map(entry => entry.name), [
+      '@deepseek-ai/dsh-compaction-basic',
+      '@deepseek-ai/dsh-command-compact',
+      '@deepseek-ai/dsh-compaction-tool-result-pruner',
+    ]);
+  }
+});
+
+test('costScheduler compiles resolved candidates, defaults and persists through buildConfig', () => {
+  const plainHost = compile(fresh())[0].insert[0].config;
+  assert.equal(Object.hasOwn(plainHost, 'costScheduler'), false, 'legacy configs keep the old host config shape');
+  assert.equal(Object.hasOwn(buildConfig(fresh()), 'costScheduler'), false);
+  const plainHash = buildConfig(fresh()).hash;
+
+  const config = fresh();
+  config.costScheduler = {
+    peak: {
+      weekdays: [1, 2, 3, 4, 5],
+      windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }],
+      multiplier: 2,
+      skipDates: ['2026-10-01'],
+    },
+    candidates: [
+      { alias: 'analyst', tier: 3, price: 0.9, peakAware: true },
+      { alias: 'worker', tier: 2, price: 0.2 },
+      { alias: 'helper', tier: 1, price: 0 },
+    ],
+  };
+  const policy = compile(config)[0].insert[0].config.costScheduler;
+  assert.equal(policy.enabled, true);
+  assert.equal(policy.timezone, 'Asia/Shanghai');
+  assert.deepEqual(policy.roleTiers, { executor: 3, helper: 1 });
+  assert.deepEqual(policy.peak, {
+    weekdays: [1, 2, 3, 4, 5],
+    windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }],
+    multiplier: 2,
+    skipDates: ['2026-10-01'],
+  });
+  assert.deepEqual(policy.candidates, [
+    { alias: 'analyst', tier: 3, price: 0.9, peakAware: true, route: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' } },
+    { alias: 'worker', tier: 2, price: 0.2, peakAware: false, route: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' } },
+    { alias: 'helper', tier: 1, price: 0, peakAware: false, route: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' } },
+  ]);
+  assert.notEqual(policy.candidates[0].route, config.models.analyst, 'candidate routes are cloned');
+  assert.notEqual(policy.candidates[0].route, policy.candidates[1].route);
+  policy.candidates[0].route.model = 'mutated';
+  assert.equal(config.models.analyst.model, 'codex/gpt-6.3-astra');
+  assert.equal(compile(config)[0].insert[0].config.costScheduler.candidates[0].route.model, 'codex/gpt-6.3-astra');
+
+  const built = buildConfig(config);
+  assert.deepEqual(built.costScheduler, compile(config)[0].insert[0].config.costScheduler);
+  assert.notEqual(built.hash, plainHash, 'the hash includes the resolved costScheduler');
+  assert.ok(built.content.includes('"costScheduler"'));
+  built.costScheduler.candidates[0].route.model = 'built-mutated';
+  const rebuilt = buildConfig(config);
+  assert.equal(rebuilt.costScheduler.candidates[0].route.model, 'codex/gpt-6.3-astra');
+  assert.equal(rebuilt.hash, built.hash);
+  assert.equal(rebuilt.costScheduler.enabled, true);
+
+  const minimal = fresh();
+  minimal.costScheduler = { candidates: [] };
+  const minimalPolicy = compile(minimal)[0].insert[0].config.costScheduler;
+  assert.deepEqual(minimalPolicy, { enabled: true, timezone: 'Asia/Shanghai', candidates: [], roleTiers: { executor: 3, helper: 1 } });
+  assert.equal(Object.hasOwn(minimalPolicy, 'peak'), false);
+
+  const custom = fresh();
+  custom.costScheduler = {
+    enabled: false,
+    timezone: 'UTC',
+    peak: { weekdays: [], windows: [], multiplier: 0.5 },
+    candidates: [],
+    roleTiers: { executor: 2 },
+  };
+  const customPolicy = compile(custom)[0].insert[0].config.costScheduler;
+  assert.deepEqual(customPolicy, {
+    enabled: false,
+    timezone: 'UTC',
+    peak: { weekdays: [], windows: [], multiplier: 0.5 },
+    candidates: [],
+    roleTiers: { executor: 2, helper: 1 },
+  });
+
+  const maxModels = fresh();
+  for (let index = 0; index < 29; index += 1) maxModels.models['extra' + index] = { provider: 'p', model: 'm' };
+  maxModels.costScheduler = {
+    candidates: Object.keys(maxModels.models).map((alias, index) => ({ alias, tier: (index % 3) + 1, price: index / 10 })),
+  };
+  assert.equal(Object.keys(maxModels.models).length, 32);
+  assert.equal(compile(maxModels)[0].insert[0].config.costScheduler.candidates.length, 32);
+});
+
+test('costScheduler validation rejects wrong types, bounds, unknown fields and invalid schedules safely', () => {
+  const valid = () => {
+    const config = fresh();
+    config.costScheduler = {
+      enabled: true,
+      timezone: 'UTC',
+      peak: {
+        weekdays: [1, 2, 3, 4, 5],
+        windows: [{ start: '09:00', end: '12:00' }],
+        multiplier: 2,
+        skipDates: ['2026-10-01'],
+      },
+      candidates: [{ alias: 'worker', tier: 3, price: 1, peakAware: true }, { alias: 'helper', tier: 1, price: 0.5 }],
+      roleTiers: { executor: 3, helper: 1 },
+    };
+    return config;
+  };
+  const expectCost = (mutate, code, pathPart) => {
+    const config = valid();
+    mutate(config);
+    assertRelayError(() => compile(config), code, pathPart);
+  };
+  for (const bad of [null, 'x', 3]) {
+    const config = fresh();
+    config.costScheduler = bad;
+    assertRelayError(() => compile(config), 'INVALID_TYPE', '$.costScheduler');
+  }
+  const arrayPolicy = fresh();
+  arrayPolicy.costScheduler = [];
+  assertRelayError(() => compile(arrayPolicy), 'INVALID_OBJECT', '$.costScheduler');
+  expectCost(c => { c.costScheduler.extra = true; }, 'UNKNOWN_KEY', '$.costScheduler.extra');
+  expectCost(c => { delete c.costScheduler.candidates; }, 'MISSING_KEY', '$.costScheduler.candidates');
+  expectCost(c => { c.costScheduler.candidates = {}; }, 'INVALID_TYPE', '$.costScheduler.candidates');
+  expectCost(c => { c.costScheduler.candidates = Array.from({ length: 33 }, () => ({ alias: 'worker', tier: 1, price: 0 })); }, 'LIMIT_EXCEEDED', '$.costScheduler.candidates');
+  expectCost(c => { c.costScheduler.enabled = 'yes'; }, 'INVALID_TYPE', '$.costScheduler.enabled');
+  expectCost(c => { c.costScheduler.timezone = 'Not/AZone'; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.timezone');
+  expectCost(c => { c.costScheduler.timezone = 8; }, 'INVALID_TYPE', '$.costScheduler.timezone');
+  expectCost(c => { c.costScheduler.roleTiers = []; }, 'INVALID_TYPE', '$.costScheduler.roleTiers');
+  expectCost(c => { c.costScheduler.roleTiers.extra = 1; }, 'UNKNOWN_KEY', '$.costScheduler.roleTiers.extra');
+  for (const badTier of [0, 4, 1.5]) expectCost(c => { c.costScheduler.roleTiers.executor = badTier; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.roleTiers.executor');
+  expectCost(c => { c.costScheduler.roleTiers.helper = '1'; }, 'INVALID_TYPE', '$.costScheduler.roleTiers.helper');
+  expectCost(c => { c.costScheduler.candidates[0] = null; }, 'INVALID_TYPE', '$.costScheduler.candidates[0]');
+  expectCost(c => { c.costScheduler.candidates[0].extra = 1; }, 'UNKNOWN_KEY', '$.costScheduler.candidates[0].extra');
+  for (const missing of ['alias', 'tier', 'price']) {
+    expectCost(c => { delete c.costScheduler.candidates[0][missing]; }, 'MISSING_KEY', '$.costScheduler.candidates[0].' + missing);
+  }
+  expectCost(c => { c.costScheduler.candidates[0].alias = 'missingModel'; }, 'DANGLING_REFERENCE', '$.costScheduler.candidates[0].alias');
+  expectCost(c => { c.costScheduler.candidates[0].alias = 5; }, 'INVALID_TYPE', '$.costScheduler.candidates[0].alias');
+  expectCost(c => { c.costScheduler.candidates[1].alias = 'worker'; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.candidates[1].alias');
+  for (const badTier of [0, 4, 1.5]) expectCost(c => { c.costScheduler.candidates[0].tier = badTier; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.candidates[0].tier');
+  expectCost(c => { c.costScheduler.candidates[0].tier = '3'; }, 'INVALID_TYPE', '$.costScheduler.candidates[0].tier');
+  for (const badPrice of [-0.1, Number.POSITIVE_INFINITY, Number.NaN]) expectCost(c => { c.costScheduler.candidates[0].price = badPrice; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.candidates[0].price');
+  expectCost(c => { c.costScheduler.candidates[0].price = '1'; }, 'INVALID_TYPE', '$.costScheduler.candidates[0].price');
+  expectCost(c => { c.costScheduler.candidates[0].peakAware = 'true'; }, 'INVALID_TYPE', '$.costScheduler.candidates[0].peakAware');
+  expectCost(c => { c.costScheduler.peak = null; }, 'INVALID_TYPE', '$.costScheduler.peak');
+  expectCost(c => { c.costScheduler.peak.extra = true; }, 'UNKNOWN_KEY', '$.costScheduler.peak.extra');
+  for (const missing of ['weekdays', 'windows', 'multiplier']) {
+    expectCost(c => { delete c.costScheduler.peak[missing]; }, 'MISSING_KEY', '$.costScheduler.peak.' + missing);
+  }
+  expectCost(c => { c.costScheduler.peak.weekdays = '1'; }, 'INVALID_TYPE', '$.costScheduler.peak.weekdays');
+  for (const badDay of [0, 8, 1.5]) expectCost(c => { c.costScheduler.peak.weekdays = [badDay]; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.weekdays');
+  expectCost(c => { c.costScheduler.peak.weekdays = ['1']; }, 'INVALID_TYPE', '$.costScheduler.peak.weekdays');
+  expectCost(c => { c.costScheduler.peak.windows = 'x'; }, 'INVALID_TYPE', '$.costScheduler.peak.windows');
+  expectCost(c => { c.costScheduler.peak.windows[0] = null; }, 'INVALID_TYPE', '$.costScheduler.peak.windows[0]');
+  expectCost(c => { c.costScheduler.peak.windows[0].extra = 1; }, 'UNKNOWN_KEY', '$.costScheduler.peak.windows[0].extra');
+  expectCost(c => { delete c.costScheduler.peak.windows[0].start; }, 'MISSING_KEY', '$.costScheduler.peak.windows[0].start');
+  expectCost(c => { delete c.costScheduler.peak.windows[0].end; }, 'MISSING_KEY', '$.costScheduler.peak.windows[0].end');
+  for (const [start, end, part] of [['9:00', '12:00', 'start'], ['09:00', '24:00', 'end'], ['09:60', '12:00', 'start']]) {
+    expectCost(c => { c.costScheduler.peak.windows[0] = { start, end }; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.windows[0].' + part);
+  }
+  expectCost(c => { c.costScheduler.peak.windows[0] = { start: '12:00', end: '12:00' }; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.windows[0].end');
+  expectCost(c => { c.costScheduler.peak.windows[0] = { start: '14:00', end: '12:00' }; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.windows[0].end');
+  for (const badMultiplier of [0, -1, Number.POSITIVE_INFINITY]) expectCost(c => { c.costScheduler.peak.multiplier = badMultiplier; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.multiplier');
+  expectCost(c => { c.costScheduler.peak.multiplier = '2'; }, 'INVALID_TYPE', '$.costScheduler.peak.multiplier');
+  expectCost(c => { c.costScheduler.peak.skipDates = '2026-10-01'; }, 'INVALID_TYPE', '$.costScheduler.peak.skipDates');
+  for (const badDate of ['2026-02-30', '2026-13-01', '2026-10-32', 'not-a-date', '2026-1-01']) {
+    expectCost(c => { c.costScheduler.peak.skipDates = [badDate]; }, 'INVALID_COST_SCHEDULER', '$.costScheduler.peak.skipDates');
+  }
+  expectCost(c => { c.costScheduler.peak.skipDates = [123]; }, 'INVALID_TYPE', '$.costScheduler.peak.skipDates');
+
+  const secretAlias = 'SECRET_MODEL_ALIAS_FOR_COST';
+  const secretConfig = valid();
+  secretConfig.costScheduler.candidates[0].alias = secretAlias;
+  let aliasError;
+  try { compile(secretConfig); } catch (error) { aliasError = error; }
+  assert.ok(aliasError);
+  const aliasText = describeConfigError(aliasError);
+  assert.ok(aliasText.includes('DANGLING_REFERENCE'));
+  assert.ok(aliasText.includes('$.costScheduler.candidates[0].alias'));
+  assert.equal(aliasText.includes(secretAlias), false);
+
+  const secretTimezone = valid();
+  secretTimezone.costScheduler.timezone = 'SECRET_TZ_VALUE';
+  let tzError;
+  try { compile(secretTimezone); } catch (error) { tzError = error; }
+  const tzText = describeConfigError(tzError);
+  assert.ok(tzText.includes('INVALID_COST_SCHEDULER'));
+  assert.ok(tzText.includes('$.costScheduler.timezone'));
+  assert.equal(tzText.includes('SECRET_TZ_VALUE'), false);
+
+  const secretExtra = valid();
+  secretExtra.costScheduler.extra = 'SECRET_EXTRA_VALUE';
+  let extraError;
+  try { compile(secretExtra); } catch (error) { extraError = error; }
+  const extraText = describeConfigError(extraError);
+  assert.ok(extraText.includes('UNKNOWN_KEY'));
+  assert.ok(extraText.includes('$.costScheduler.<field>'));
+  assert.equal(extraText.includes('SECRET_EXTRA_VALUE'), false);
+  assert.equal(extraText.includes('extra'), false);
 });
 
 test('defaults() returns fresh v1 defaults that match the public example and carry no secrets or local paths', () => {
