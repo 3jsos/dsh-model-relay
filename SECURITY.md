@@ -6,7 +6,7 @@
 
 | 版本 | 状态 |
 | --- | --- |
-| `v1.0.0-beta.6` | 本安全说明对应的目标版本；实际发布状态以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，安全修复以维护者后续发布的 beta/正式标签为准。 |
+| `v1.0.0-beta.7` | 本安全说明对应的目标版本；实际发布状态以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，安全修复以维护者后续发布的 beta/正式标签为准。 |
 
 beta 阶段不承诺固定响应时限、长期维护或向后兼容。旧提交、本地修改版和第三方再打包版本不在支持范围内。
 

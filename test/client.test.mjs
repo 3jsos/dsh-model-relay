@@ -782,7 +782,69 @@ assert.equal(/position:\s*(fixed|sticky|absolute)/.test(footerCss), false, 'foot
 assert.equal(contentCss.includes('padding: 22px 0 72px'), true, 'content has bottom breathing room so controls are never under the footer')
 assert.equal(navCss.includes('position: sticky') && navCss.includes('top: 0') && navCss.includes('z-index: 3'), true, 'tabs/progress stay reachable while scrolling')
 assert.ok(panelCss.includes('.dmr-candidate-cost > summary') && panelCss.includes('.dmr-candidate-cost-body') && panelCss.includes('.dmr-candidate-model-focus'), 'collapsible cost and focus highlight have theme-token styles')
-pass('beta.6 usability is wired: worker-first alias, catalog-path empty backup, clear labels/make-primary, collapsible cost details, compact cost off state, edit CTAs, three-step hint and non-overlapping bounded scroll/footer')
+// 2g. beta.7 regression: reject plain-object children (real React throws; fake React must never swallow them).
+const objectChildPattern = /\b(?:box|row|wrap|sub|strong)\(\s*(?:['"][^'"\n]*['"]\s*,\s*)?\{/g
+const objectChildLines = [...panelSource.matchAll(objectChildPattern)].map(match => panelSource.slice(0, match.index).split('\n').length)
+assert.deepEqual(objectChildLines, [], 'props-like plain objects must never be passed as helper children (invalid React child); offending line(s): ' + objectChildLines.join(', '))
+assert.equal(panelSource.includes("box('dmr-steps', {"), false, 'dmr-steps must use h(div, props, children), not pass its props object to box() as a child')
+const stepsElement = "h('div', { className: 'dmr-steps', 'aria-label': t('steps.aria') }, ...['steps.one', 'steps.two', 'steps.three'].map(key => h('span', { key, className: 'dmr-step' }, t(key))))"
+assert.equal(client.includes(stepsElement), true, 'dmr-steps must be a real element carrying className and aria-label')
+assert.equal(panelSource.includes('box(\'dmr-steps\''), false, 'box() is a className-only helper and must not receive the dmr-steps props object')
+// Minimal strict fake React: renders the real built Panel initial tree and throws on any non-element plain-object child.
+let strictLoaded = null
+const strictSandbox = {
+  window: { __ModuleLoader__: { load(entry) { strictLoaded = entry } } },
+  console, TextEncoder, TextDecoder, Blob, URL, setTimeout, clearTimeout, structuredClone, AbortController,
+}
+strictSandbox.globalThis = strictSandbox
+vm.runInNewContext(client, strictSandbox, { filename: 'client.js' })
+assert.equal(strictLoaded.id, 'dsh-model-relay')
+const strictReact = {
+  Fragment: Symbol('StrictFragment'),
+  createElement(type, props, ...children) { return { __strictElement: true, type, props: props || {}, children } },
+  useState(initial) { return [typeof initial === 'function' ? initial() : initial, () => {}] },
+  useRef(initial) { return { current: initial } },
+  useEffect() {},
+}
+const strictPlugin = strictLoaded.factory(name => { assert.equal(name, 'react'); return strictReact })
+let strictPanel = null, strictLocale = null
+const strictEffects = []
+const strictCtx = {
+  effect(fn) { const dispose = fn(); strictEffects.push(typeof dispose === 'function' ? dispose : () => {}); return () => {} },
+  slots: {
+    inject(_name, create) { return create() },
+    register(options, component) { if (options && options.name === 'main') strictPanel = component; return () => {} },
+    entries() { return [] },
+  },
+  locale: {
+    register(ns, dict) { strictLocale = { ns, dict }; return () => {} },
+    bind() { return (name, params = {}) => { const raw = strictLocale && strictLocale.dict && strictLocale.dict.zh[name]; if (raw === undefined) return name; return raw.replace(/\{(\w+)\}/g, (_, field) => params[field] === undefined ? '' : String(params[field])) } },
+  },
+  connection: { rpc: { call: async () => { throw new Error('strict initial smoke must not call RPC') } } },
+  layout: { selectPanel() {} },
+}
+strictPlugin.apply(strictCtx)
+assert.equal(typeof strictPanel, 'function', 'strict smoke must obtain the real registered main Panel')
+const strictText = []
+function renderStrict(value) {
+  if (value === null || value === undefined || typeof value === 'boolean') return
+  if (typeof value === 'string' || typeof value === 'number') { strictText.push(String(value)); return }
+  if (Array.isArray(value)) { for (const item of value) renderStrict(item); return }
+  if (!value || typeof value !== 'object' || value.__strictElement !== true) {
+    const keys = value && typeof value === 'object' ? Object.keys(value).join(', ') : typeof value
+    throw new Error('Objects are not valid as a React child (found: object with keys {' + keys + '})')
+  }
+  if (typeof value.type === 'function') { renderStrict(value.type(value.props)); return }
+  if (value.type === strictReact.Fragment) { renderStrict(value.children); return }
+  for (const child of value.children) renderStrict(child)
+}
+assert.throws(() => renderStrict({ 'aria-label': 'not an element' }), /Objects are not valid as a React child/, 'strict renderer must reject plain-object children rather than return null')
+assert.doesNotThrow(() => renderStrict(strictReact.createElement(strictPanel, {})), 'initial Panel render must not contain plain-object children')
+const strictRenderedText = strictText.join(' ').replace(/\s+/g, ' ')
+assert.ok(strictRenderedText.includes('1 校验草稿') && strictRenderedText.includes('2 保存并应用') && strictRenderedText.includes('3 新会话选择接力预设'), 'strict initial render must visibly contain all three progress steps')
+for (const dispose of strictEffects.reverse()) { try { dispose() } catch {} }
+pass('beta.7 regression: dmr-steps renders via h(div, props, children); static child-shape scan and strict real-Panel initial render reject plain-object children and show all three steps')
+
 // 3. Run-state resolution: recorded application is not the same as active routing
 const stateOf = (approved, runtime) => relayRunState({ approved, runtime }).kind
 assert.equal(stateOf(true, { appliedActive: true, draftActive: true, active: true }), 'applied')

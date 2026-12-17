@@ -1,6 +1,8 @@
 # 模型协作中心 · dsh-model-relay
 
-`v1.0.0-beta.6` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
+`v1.0.0-beta.7` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
+
+> beta.7 紧急修复 beta.6 打开“模型协作中心”空白的渲染回归（三步进度条把 `aria-label` 属性对象误作 React child），并补充严格渲染回归测试。
 
 模型协作中心是 DeepSeek Harness（DSH）的本地插件：把不同模型按角色组织成“接力”协作模式，在界面里管理模型别名、角色绑定与运行诊断，并核对当前会话实际使用的模型。它不提供模型，也不代理模型请求；模型接入、协议、凭据、沙箱与计费仍由 DSH 和你配置的提供商负责。
 
@@ -44,7 +46,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 其他来源：
 
-- **GitHub Release 压缩包**：标签 [`v1.0.0-beta.6`](https://github.com/3jsos/dsh-model-relay/releases/tag/v1.0.0-beta.6) 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.6.tgz` 与 `dsh-model-relay-1.0.0-beta.6.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
+- **GitHub Release 压缩包**：标签 [`v1.0.0-beta.7`](https://github.com/3jsos/dsh-model-relay/releases/tag/v1.0.0-beta.7) 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.7.tgz` 与 `dsh-model-relay-1.0.0-beta.7.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
 - **本地源码目录**（开发者）：把仓库的**绝对目录路径**填入**添加插件**。DSH 以链接方式使用目录；修改 `panel.js`、`panel.css` 或 `register.mjs` 后要运行 `node build.mjs`，并按需重新启用或重启 DSH。
 - **不要从 npm 安装**：包标记为 `private`，本版本不发布到 npm，也没有插件市场条目。
 

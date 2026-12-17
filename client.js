@@ -2568,7 +2568,7 @@ function createRelayExport(draft, validation, signature, revision) {
             wrap(btn(t('action.refresh'), requestRefresh, { icon: 'refresh', kind: 'quiet', disabled: !!busyKey }), btn(t('action.back'), requestExit, { icon: 'back', kind: 'quiet', disabled: !!busyKey }))),
           box('dmr-navwrap',
             h('nav', { className: 'dmr-tabs', 'aria-label': t('title') }, ...tabs.map(([id, title]) => h('button', { type: 'button', key: id, disabled: !!busyKey, onClick: () => go(id), 'aria-current': id === page ? 'page' : undefined }, title))),
-            box('dmr-steps', { 'aria-label': t('steps.aria') }, ...['steps.one', 'steps.two', 'steps.three'].map(key => h('span', { key, className: 'dmr-step' }, t(key))))),
+            h('div', { className: 'dmr-steps', 'aria-label': t('steps.aria') }, ...['steps.one', 'steps.two', 'steps.three'].map(key => h('span', { key, className: 'dmr-step' }, t(key))))),
           h('fieldset', { className: 'dmr-content', disabled: !!busyKey }, content))),
         footerVisible && h('footer', { className: 'dmr-footer' }, box('dmr-width',
           busyKey && box('dmr-busy', h('progress', { 'aria-label': busy }), h('span', null, busy)),

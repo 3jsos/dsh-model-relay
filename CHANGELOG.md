@@ -2,6 +2,18 @@
 
 本项目的版本号和变更记录遵循 [Semantic Versioning](https://semver.org/) 与 [Keep a Changelog](https://keepachangelog.com/) 的约定。
 
+## [1.0.0-beta.7] - 2026-12-17
+
+### Fixed
+
+- **修复模型协作中心打开空白（beta.6 紧急回归）**：beta.6 新增的三步进度条把属性对象误放到了 `h(...)` 的 children 位置（`dmr-steps` 的 `className` / `aria-label` props 被当作 React child）。React 不会把普通对象渲染为子节点，导致模型协作中心初始渲染失败并显示空白。现在改为 `h('div', { className: 'dmr-steps', 'aria-label': ... }, ...children)`，属性对象只作为 props；打开中心恢复显示页签、三步提示与默认草稿。
+- **补充严格渲染回归测试**：`test/client.test.mjs` 增加静态 child-shape 扫描与严格 React 渲染夹具，加载真实已注册的 Panel 组件并拒绝 plain-object children（旧的宽松渲染辅助会静默忽略对象），同时断言初始渲染文本包含全部三步提示。该测试覆盖“aria/props 对象误作 React child”造成的空白问题，防止同类回归被宽松测试放过。
+
+### Changed
+
+- 版本升级到 `1.0.0-beta.7`，保留 `1.0.0-beta.1`、`1.0.0-beta.2`、`1.0.0-beta.3`、`1.0.0-beta.4`、`1.0.0-beta.5`、`1.0.0-beta.6` 的 CHANGELOG 历史、标签、Release 与资产；发行资产名与示例命令更新为 beta.7。`docs/RELEASE.md` 的手工验收增加打开模型协作中心的空白回归检查，并继续要求先单独推送 `main`、等待 `check.yml` 成功，再单独推送 `v1.0.0-beta.7` 标签，不移动旧标签、Release 或资产；首次发布脚本 `tools/publish.ps1` 仍仅用于历史 beta.1。
+- `verify.mjs` 的 CHANGELOG/发行指南历史保留检查加入 beta.6，并补充 beta.7 空白回归与严格渲染回归测试的文档断言；`tools/package.mjs` 按包版本与动态文件清单预检，无硬编码 beta.6 常量，无需改动。本版本除修复该渲染回归和补充回归测试外，不改变 v1 JSON schema、候选/成本调度/配额回退或成本护栏语义。
+
 ## [1.0.0-beta.6] - 2026-12-17
 
 ### Changed

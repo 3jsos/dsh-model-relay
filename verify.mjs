@@ -131,7 +131,8 @@ const changelogText = readText('CHANGELOG.md')
 assert.ok(changelogText.includes(`## [${pkg.version}]`), 'CHANGELOG must document the package version')
 assert.ok(changelogText.includes('成本护栏') && changelogText.includes('costScheduler'), 'CHANGELOG must document the cost guard and costScheduler')
 assert.ok(changelogText.includes('Breaking Changes') && changelogText.includes('models.<alias>.candidates'), 'CHANGELOG must document the beta.5 candidate schema break')
-for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3', '1.0.0-beta.4', '1.0.0-beta.5']) {
+assert.ok(changelogText.includes('React child') && changelogText.includes('严格渲染回归测试'), 'CHANGELOG must document the beta.7 blank-render regression and strict render test')
+for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3', '1.0.0-beta.4', '1.0.0-beta.5', '1.0.0-beta.6']) {
   assert.ok(changelogText.includes(`## [${historical}]`), `CHANGELOG must retain the ${historical} history entry`)
 }
 const releaseGuide = readText('docs/RELEASE.md')
@@ -139,7 +140,7 @@ const releaseTag = `v${pkg.version}`
 assert.ok(releaseGuide.includes('`' + releaseTag + '`'), 'docs/RELEASE.md must document the current tag')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz`), 'docs/RELEASE.md must document the current archive name')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz.sha256`), 'docs/RELEASE.md must document the current checksum name')
-for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3', 'v1.0.0-beta.4', 'v1.0.0-beta.5']) {
+for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3', 'v1.0.0-beta.4', 'v1.0.0-beta.5', 'v1.0.0-beta.6']) {
   assert.ok(releaseGuide.includes(historical), `docs/RELEASE.md must preserve historical tag ${historical}`)
 }
 assert.ok(releaseGuide.includes('候选编辑器') && releaseGuide.includes('模型别名'), 'docs/RELEASE.md must cover per-alias candidate editor manual acceptance')
@@ -148,6 +149,12 @@ assert.ok(releaseGuide.includes('RATE_LIMIT') && releaseGuide.includes('ACCOUNT_
 assert.ok(releaseGuide.includes('成本护栏') && releaseGuide.includes('成本调度'), 'docs/RELEASE.md must cover cost guard and cost scheduler acceptance')
 assert.ok(releaseGuide.includes('costScheduler') && releaseGuide.includes('有效成本'), 'docs/RELEASE.md must describe costScheduler and effective cost')
 assert.ok(releaseGuide.includes('三步进度提示') && releaseGuide.includes('设为主模型') && releaseGuide.includes('添加备选') && releaseGuide.includes('分时成本设置（可选）') && releaseGuide.includes('新会话生效'), 'docs/RELEASE.md must cover beta.6 usability manual acceptance')
+assert.ok(releaseGuide.includes('打开空白回归') && releaseGuide.includes('严格渲染回归测试'), 'docs/RELEASE.md must cover beta.7 blank-render regression and strict render test')
+const readmeText = readText('README.md')
+assert.ok(readmeText.includes('`v' + pkg.version + '`'), 'README.md must document the current version')
+assert.ok(readmeText.includes(`dsh-model-relay-${pkg.version}.tgz`), 'README.md must document the current archive name')
+const securityText = readText('SECURITY.md')
+assert.ok(securityText.includes('`v' + pkg.version + '`'), 'SECURITY.md must document the target version')
 const skillText = readText('skills/model-relay-config/SKILL.md')
 for (const field of ['candidates', 'tier', 'price', 'peakAware']) {
   assert.ok(skillText.includes(field), `config skill must describe per-alias candidate field ${field}`)
