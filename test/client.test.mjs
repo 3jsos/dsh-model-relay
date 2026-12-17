@@ -332,13 +332,21 @@ const candidateWiring = [
   "delete m.provider; delete m.model; delete m.reasoningEffort",
   "copy.tier = 3; copy.peakAware = false",
   "if (list.length >= 3) return",
-  "if (list.length > 1 && index >= 0 && index < list.length) list.splice(index, 1)",
+  "if (list.length > 1 && index >= 0 && index < list.length) { list.splice(index, 1); removed = true }",
+  "key: rowIds[index], alias: name, index, count: candidates.length, candidate",
+  "const rowIdsRef = useRef([])",
+  "const ids = rowIdsRef.current; [ids[index], ids[other]] = [ids[other], ids[index]]",
+  "const ids = rowIdsRef.current; ids.unshift(ids.splice(index, 1)[0])",
+  "rowIdsRef.current.splice(index, 1)",
+  "ids.push(nextRowId())",
+  "const rowIds = rowIdsRef.current",
+  "while (rowIds.length < candidates.length) rowIds.push(nextRowId())",
   "[list[index], list[other]] = [list[other], list[index]]",
   "const makePrimary = index => {",
   "const item = list.splice(index, 1)[0]; list.unshift(item)",
   "const provider = primary.provider || ((providers.find(p => p.registered) || providers[0] || {}).id || '')",
   "list.push({ provider, model: '', tier: 3, peakAware: false })",
-  "if (addedIndex >= 0) setFocusIndex(addedIndex)",
+  "setFocusIndex(addedIndex)",
   "autoFocus: !!focusModel",
   "className: 'dmr-input' + (focusModel ? ' dmr-candidate-model-focus' : '')",
   "focusModel: focusIndex === index",
@@ -844,6 +852,55 @@ const strictRenderedText = strictText.join(' ').replace(/\s+/g, ' ')
 assert.ok(strictRenderedText.includes('1 校验草稿') && strictRenderedText.includes('2 保存并应用') && strictRenderedText.includes('3 新会话选择接力预设'), 'strict initial render must visibly contain all three progress steps')
 for (const dispose of strictEffects.reverse()) { try { dispose() } catch {} }
 pass('beta.7 regression: dmr-steps renders via h(div, props, children); static child-shape scan and strict real-Panel initial render reject plain-object children and show all three steps')
+
+// 2h. beta.8: legacy coexistence warning, read-only runtime telemetry, stable candidate row keys
+const legacyStart = panelSource.indexOf('const legacyNoticeOf = (data, t) => {')
+const telemetryStart = panelSource.indexOf('const telemetryTimeMs = entry => {', legacyStart)
+assert.ok(legacyStart >= 0 && telemetryStart > legacyStart, 'legacy warning helper must exist before telemetry helpers')
+const legacyHelperSource = panelSource.slice(legacyStart, telemetryStart)
+for (const required of ['runtime.legacy', 'item.detected === true', 'presets.slice(0, 8)', "strong(t('legacy.title'))", "sub(t('legacy.body'))", "sub(t('legacy.presetsLabel'))", "badge(name, 'warn')", "t('legacy.more', { count: rest })"]) assert.equal(legacyHelperSource.includes(required), true, 'legacy coexistence warning missing ' + required)
+assert.equal(legacyHelperSource.includes('if (!legacy) return null'), true, 'legacy warning must hide when data is absent or detected is false')
+for (const forbidden of ['report(', 'setMessage', 'change(', 'call(', 'canSave', 'canApply', 'btn(', 'onClick', '重启', 'restart']) assert.equal(legacyHelperSource.includes(forbidden), false, 'legacy warning must stay non-blocking/read-only: ' + forbidden)
+assert.equal(panelSource.split('legacyNoticeOf(data, t)').length - 1 >= 2, true, 'legacy warning should be rendered on Overview and Diagnostics through the shared helper')
+const telemetryEnd = panelSource.indexOf('const mainRoute = model => primaryModelRoute(model)', telemetryStart)
+assert.ok(telemetryEnd > telemetryStart, 'telemetry helpers must end before route helpers')
+const telemetrySource = panelSource.slice(telemetryStart, telemetryEnd)
+for (const required of [
+  'const telemetryParts = (data, t) => {',
+  'const telemetry = data && data.telemetry',
+  'if (!telemetry || typeof telemetry !== \'object\' || Array.isArray(telemetry)) return []',
+  'if (!router && !guard) return []',
+  'counts.unresolvedWorkers',
+  "['evaluated', 'changed', 'kept', 'unresolved']",
+  'entry.at',
+  'const kindRaw = entry.kind',
+  'entry.preset',
+  'entry.role',
+  'entry.alias',
+  'entry.from',
+  'entry.to',
+  '.slice(0, 8)',
+  'new Date(ms).toLocaleString()',
+  "countValue('unresolved') > 0",
+  "t('diag.telemetry.unresolved')",
+  "t('diag.telemetry.noRecent')",
+  'limits.subagentMaxSteps',
+  'guard.counts',
+  'stats.pendingDelegations',
+  'budgetDenied', 'concurrencyDenied', 'duplicateDenied', 'trackedChildren',
+  "t('diag.telemetry.guardLimit', { steps: guard.maxSteps })",
+  "t('diag.telemetry.disclaimer')",
+]) assert.equal(telemetrySource.includes(required), true, 'runtime telemetry renderer missing ' + required)
+for (const forbidden of ['btn(', 'onClick', 'report(', 'setMessage', 'change(', 'call(', 'fetch(']) assert.equal(telemetrySource.includes(forbidden), false, 'telemetry section must be read-only and button-free: ' + forbidden)
+assert.equal(panelSource.includes('...telemetryParts(data, t), heading(t(\'diag.boundProviders\'))') || panelSource.includes('...telemetryParts(data, t), heading(t(\'diag.boundProviders\'))'), true)
+assert.ok(panelSource.includes('...telemetryParts(data, t)'), 'Diagnostics must mount the telemetry section')
+// Candidate row keys use a component-local id list aligned with candidate order, never the array index or schema data.
+assert.equal(panelSource.includes("key: name + '-candidate-' + index"), false, 'CandidateRow must not be keyed by array index')
+assert.equal(panelSource.includes('key: rowIds[index], alias: name'), true, 'CandidateRow must use the stable row id as React key')
+for (const required of ['const rowIdsRef = useRef([])', 'const rowIdSeqRef = useRef(0)', "const nextRowId = () => 'candidate-row-' + (rowIdSeqRef.current += 1)", 'const rowIds = rowIdsRef.current', 'while (rowIds.length < candidates.length) rowIds.push(nextRowId())', 'const ids = rowIdsRef.current; [ids[index], ids[other]] = [ids[other], ids[index]]', 'const ids = rowIdsRef.current; ids.unshift(ids.splice(index, 1)[0])', 'rowIdsRef.current.splice(index, 1)', 'ids.push(nextRowId())']) assert.equal(panelSource.includes(required), true, 'stable candidate row key bookkeeping missing ' + required)
+assert.equal(panelSource.includes('candidate.rowId') || panelSource.includes('candidate._rowId') || panelSource.includes('candidate.__rowId'), false, 'row ids must stay out of the candidate config schema')
+assert.equal(panelCss.includes('.dmr-legacy-notice') && panelCss.includes('.dmr-telemetry-decision') && panelCss.includes('.dmr-telemetry-counts'), true, 'legacy/telemetry sections have theme-token styling')
+pass('beta.8: legacy coexistence notice is conditional/non-blocking; runtime telemetry renders router counts/recent decisions (incl. unresolved warning) and guard budget stats read-only; candidate rows use stable component-local ids')
 
 // 3. Run-state resolution: recorded application is not the same as active routing
 const stateOf = (approved, runtime) => relayRunState({ approved, runtime }).kind
@@ -1514,4 +1571,29 @@ assert.ok(guardDictZh['import.error.invalidCostScheduler'].includes('{path}') &&
 assert.ok(guardDictEn['import.error.invalidCostScheduler'].includes('{path}') && guardDictEn['import.error.invalidCostScheduler'].includes('model aliases'))
 assert.equal(guardDictZh['cost.candidatesMoved'].includes('候选模型、档位、有效单价和峰时计价'), true)
 pass('bilingual cost copy keeps only scheduling fields, points candidates to model aliases and explains role-bound previews without billing claims')
+// 9. Bilingual beta.8 legacy coexistence warning and runtime observation copy
+const beta8Keys = ['legacy.title', 'legacy.body', 'legacy.presetsLabel', 'legacy.more', 'diag.telemetry.title', 'diag.telemetry.inMemory', 'diag.telemetry.routerTitle', 'diag.telemetry.recentLimit', 'diag.telemetry.evaluated', 'diag.telemetry.changed', 'diag.telemetry.kept', 'diag.telemetry.unresolvedCount', 'diag.telemetry.unresolved', 'diag.telemetry.noRecent', 'diag.telemetry.metaRole', 'diag.telemetry.metaPreset', 'diag.telemetry.metaAlias', 'diag.telemetry.from', 'diag.telemetry.to', 'diag.telemetry.guardTitle', 'diag.telemetry.guardLimit', 'diag.telemetry.trackedChildren', 'diag.telemetry.pending', 'diag.telemetry.budgetDenied', 'diag.telemetry.concurrencyDenied', 'diag.telemetry.duplicateDenied', 'diag.telemetry.disclaimer']
+for (const keyName of beta8Keys) {
+  assert.ok(guardDictZh[keyName], 'missing zh beta.8 key ' + keyName)
+  assert.ok(guardDictEn[keyName], 'missing en beta.8 key ' + keyName)
+}
+for (const phrase of ['检测到旧协作插件仍在启用']) assert.ok(guardDictZh['legacy.title'].includes(phrase))
+for (const phrase of ['Older collaboration plugin', 'still enabled']) assert.ok(guardDictEn['legacy.title'].includes(phrase))
+for (const phrase of ['旧版协作预设仍在运行', '两套窗口或配额守卫', 'dsh-ai-collab', 'DSH 插件页', '不会自动停用或改动旧配置']) assert.equal(guardDictZh['legacy.body'].includes(phrase), true, 'zh legacy body missing ' + phrase)
+for (const phrase of ['Legacy collaboration presets are still active', 'two sets of windows or quota guards', 'dsh-ai-collab', 'DSH plugins page', 'does not disable it or change legacy configuration']) assert.equal(guardDictEn['legacy.body'].includes(phrase), true, 'en legacy body missing ' + phrase)
+assert.equal(guardDictZh['legacy.body'].includes('重启') || guardDictEn['legacy.body'].toLowerCase().includes('restart'), false, 'legacy warning must never ask for a restart')
+assert.ok(guardDictZh['legacy.more'].includes('{count}') && guardDictEn['legacy.more'].includes('{count}'))
+assert.equal(guardDictZh['diag.telemetry.title'], '运行观察')
+assert.equal(guardDictEn['diag.telemetry.title'], 'Runtime observations')
+for (const phrase of ['该 worker 未能识别 executor/helper', '共享主路由', '未由成本调度接管']) assert.equal(guardDictZh['diag.telemetry.unresolved'].includes(phrase), true, 'zh unresolved copy missing ' + phrase)
+for (const phrase of ['This worker could not be identified as an executor or helper', 'shares the primary route', 'did not take it over']) assert.equal(guardDictEn['diag.telemetry.unresolved'].includes(phrase), true, 'en unresolved copy missing ' + phrase)
+for (const phrase of ['仅内存统计', '重载或重新应用后清零', '不是账单', '不读取真实花费']) assert.equal(guardDictZh['diag.telemetry.disclaimer'].includes(phrase), true, 'zh telemetry disclaimer missing ' + phrase)
+for (const phrase of ['In-memory statistics only', 'cleared on reload or re-apply', 'not a bill', 'do not read actual spending']) assert.equal(guardDictEn['diag.telemetry.disclaimer'].includes(phrase), true, 'en telemetry disclaimer missing ' + phrase)
+for (const [name, holder] of [['{count}', 'diag.telemetry.recentLimit'], ['{role}', 'diag.telemetry.metaRole'], ['{preset}', 'diag.telemetry.metaPreset'], ['{alias}', 'diag.telemetry.metaAlias'], ['{steps}', 'diag.telemetry.guardLimit']]) {
+  assert.ok(guardDictZh[holder].includes(name), 'zh ' + holder + ' missing ' + name)
+  assert.ok(guardDictEn[holder].includes(name), 'en ' + holder + ' missing ' + name)
+}
+assert.ok(guardDictZh['diag.telemetry.evaluated'].includes('已评估') && guardDictZh['diag.telemetry.changed'].includes('已切换') && guardDictZh['diag.telemetry.kept'].includes('保持原路由') && guardDictZh['diag.telemetry.unresolvedCount'].includes('未决'))
+assert.ok(guardDictEn['diag.telemetry.evaluated'].includes('Evaluated') && guardDictEn['diag.telemetry.changed'].includes('Changed') && guardDictEn['diag.telemetry.kept'].includes('Kept') && guardDictEn['diag.telemetry.unresolvedCount'].includes('Unresolved'))
+pass('bilingual beta.8 copy covers legacy coexistence warning, unresolved worker explanation, read-only in-memory telemetry disclaimer and placeholder fields')
 console.log('PASS  ' + checks + ' test groups passed (offline, Node built-ins only)')

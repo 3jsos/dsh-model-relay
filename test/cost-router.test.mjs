@@ -673,6 +673,34 @@ test('real runtime uses per-alias candidate chains and role metadata for main, w
   assert.equal(criticChain.slot, 'reviewer')
   assert.deepEqual(criticChain.chain, analystCandidates.map(candidate => ({ provider: candidate.provider, model: candidate.model, reasoningEffort: candidate.reasoningEffort })))
 
+  const realStats = router.stats()
+  assert.ok(realStats.recent.some(event => event.kind === 'selected' && event.preset === 'relay-pilot' && event.role === 'executor' && event.alias === 'worker'
+    && event.from.provider === 'deepseek-account' && event.to.provider === 'magpie-responses'), 'real runtime records selected outcome with alias name and from/to routes')
+  assert.ok(realStats.recent.some(event => event.kind === 'selected' && event.preset === 'relay-worker' && event.role === 'executor' && event.alias === 'analyst'),
+    'worker executor event records its parent target alias name')
+  assert.ok(realStats.recent.some(event => event.kind === 'selected' && event.preset === 'relay-worker' && event.role === 'helper' && event.alias === 'helper'),
+    'worker helper event records its parent target alias name')
+  const ambiguousWorker = createRealAgent(ctx, {
+    id: 'worker-ambiguous-shared', preset: 'relay-worker',
+    selection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+    parentSession: 'pilot-parent', origin: 'subagent',
+  })
+  await fireEvent(state, 'agent/created', { agent: ambiguousWorker.agent })
+  const afterAmbiguous = router.stats()
+  const unresolvedEvents = afterAmbiguous.recent.filter(event => event.kind === 'unresolved' && event.preset === 'relay-worker')
+  assert.equal(afterAmbiguous.counts.unresolvedWorkers, 1)
+  assert.equal(unresolvedEvents.length, 1)
+  assert.deepEqual(unresolvedEvents[0].from, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+  assert.equal(unresolvedEvents[0].role, null)
+  assert.equal(unresolvedEvents[0].alias, null)
+  assert.equal(unresolvedEvents[0].to, null)
+  assert.ok(unresolvedEvents[0].reason.includes('executor/helper'))
+  await fireEvent(state, 'agent/status', { agent: ambiguousWorker.agent, status: 'running' })
+  await firePreStep(state, { agent: ambiguousWorker.agent })
+  assert.equal(router.stats().counts.unresolvedWorkers, 1, 'repeated pre-steps do not spam unresolved diagnostics')
+  assert.equal(router.stats().recent.filter(event => event.kind === 'unresolved').length, 1)
+  assert.equal(JSON.stringify(router.stats()).includes('worker-ambiguous-shared'), false, 'telemetry contains no agent ids')
+
   // Clearing runtime memory makes the shared deepseek/high route ambiguous without remembered slot support.
   rt.forgetScheduledSlot(workerHelper.agent)
   assert.equal(rt.schedulingRoleFor(workerHelper.agent, workerHelper.state.selection), null)
@@ -748,4 +776,101 @@ test('real runtime listener order lets quota guard fall back along alias candida
     'after quota fallback the router does not take the session back even when quota pressure clears')
   const magpieSelections = parent.state.selected.filter(item => item.provider === 'magpie-responses' && item.model === 'codex/gpt-6.2-sol')
   assert.equal(magpieSelections.length, 1, 'router did not re-select the scheduled Magpie route after quota fallback')
+})
+
+test('stats records selected/kept events with safe route details, caps recent entries, and clears on reset/dispose', async t => {
+  const initial = policy({ peak: undefined })
+  const candidates = [
+    { alias: 'cheapAlias', tier: 3, price: 0.2, route: { provider: 'p-a', model: 'cheap' } },
+    { alias: 'otherAlias', tier: 3, price: 0.5, route: { provider: 'p-b', model: 'other' } },
+  ]
+  const h = makeHarness(t, { initialPolicy: initial, candidates })
+  h.clock.now = 123456
+  const { agent, state } = makeFakeAgent({ id: 'stats-agent-LONG-ID-DO-NOT-LEAK', role: 'executor', selection: { provider: 'p-c', model: 'primary' } })
+  await fireEvent(h.state, 'agent/created', { agent })
+  let snapshot = h.router.stats()
+  assert.deepEqual(snapshot.counts, { evaluated: 1, changed: 1, kept: 0, unresolvedWorkers: 0 })
+  assert.deepEqual(snapshot.recent, [{
+    at: 123456, kind: 'selected', preset: 'relay-quality', role: 'executor', alias: 'cheapAlias',
+    from: { provider: 'p-c', model: 'primary' }, to: { provider: 'p-a', model: 'cheap' },
+  }])
+  assert.equal(JSON.stringify(snapshot).includes('stats-agent-LONG-ID-DO-NOT-LEAK'), false, 'recent never stores agent ids')
+  assert.equal(Object.hasOwn(snapshot.recent[0].to, 'tier'), false, 'recent route omits cost metadata')
+
+  h.clock.now = 123457
+  await fireEvent(h.state, 'agent/status', { agent, status: 'running' })
+  snapshot = h.router.stats()
+  assert.deepEqual(snapshot.counts, { evaluated: 2, changed: 1, kept: 1, unresolvedWorkers: 0 })
+  assert.deepEqual(snapshot.recent[1], {
+    at: 123457, kind: 'kept', preset: 'relay-quality', role: 'executor', alias: 'cheapAlias',
+    from: { provider: 'p-a', model: 'cheap' }, to: { provider: 'p-a', model: 'cheap' },
+  })
+  await firePreStep(h.state, { agent })
+  assert.equal(h.router.stats().counts.kept, 2)
+  for (let index = 0; index < 25; index += 1) {
+    h.clock.now += 1
+    await firePreStep(h.state, { agent })
+  }
+  snapshot = h.router.stats()
+  assert.equal(snapshot.recent.length, 20, 'recent keeps at most 20 events')
+  assert.equal(snapshot.counts.evaluated, 28)
+  assert.equal(snapshot.counts.kept, 27)
+  assert.equal(snapshot.recent.at(-1).at, 123482, 'events are appended oldest to newest; last is newest')
+  assert.ok(snapshot.recent.every(event => event.kind === 'kept'))
+  snapshot.recent[0].alias = 'mutated'
+  snapshot.counts.changed = 999
+  assert.equal(h.router.stats().recent[0].alias, 'cheapAlias', 'stats returns a detached snapshot')
+  assert.equal(h.router.stats().counts.changed, 1)
+
+  h.router.resetStats()
+  assert.deepEqual(h.router.stats(), { counts: { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 0 }, recent: [] })
+  h.clock.now = 200000
+  await firePreStep(h.state, { agent })
+  snapshot = h.router.stats()
+  assert.deepEqual(snapshot.counts, { evaluated: 1, changed: 0, kept: 1, unresolvedWorkers: 0 }, 'resetStats clears counters without losing lastManaged behavior')
+  assert.equal(snapshot.recent[0].at, 200000)
+  await fireEvent(h.state, 'agent/disposed', { agent })
+  await firePreStep(h.state, { agent })
+  assert.deepEqual(h.router.stats().counts, { evaluated: 1, changed: 0, kept: 1, unresolvedWorkers: 0 }, 'disposed agent is no longer governed or evaluated')
+  await h.router.dispose()
+  assert.deepEqual(h.router.stats(), { counts: { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 0 }, recent: [] })
+})
+
+test('unresolved relay-worker diagnostics are logged once per agent, cleared on dispose/reset, and ignore disabled policies or non-worker roles', async t => {
+  const initial = policy({ peak: undefined })
+  const h = makeHarness(t, { initialPolicy: initial, candidates: [] })
+  h.clock.now = 222222
+  const worker = makeFakeAgent({ id: 'unresolved-worker-secret-id', managedPreset: 'relay-worker', role: null, selection: { provider: 'p-c', model: 'shared' } })
+  await fireEvent(h.state, 'agent/created', { agent: worker.agent })
+  let snapshot = h.router.stats()
+  assert.deepEqual(snapshot.counts, { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 1 })
+  assert.deepEqual(snapshot.recent, [{
+    at: 222222, kind: 'unresolved', preset: 'relay-worker', role: null, alias: null,
+    from: { provider: 'p-c', model: 'shared' }, to: null,
+    reason: '无法识别 executor/helper 角色（父会话、目标不匹配或候选共享导致不唯一）',
+  }])
+  for (let index = 0; index < 5; index += 1) await firePreStep(h.state, { agent: worker.agent })
+  await fireEvent(h.state, 'agent/status', { agent: worker.agent, status: 'running' })
+  assert.equal(h.router.stats().counts.unresolvedWorkers, 1, 'pre-step/status repeats are suppressed')
+  assert.equal(h.router.stats().recent.length, 1)
+  assert.equal(JSON.stringify(snapshot).includes('unresolved-worker-secret-id'), false, 'unresolved telemetry never stores agent ids')
+
+  h.policyRef.current = { ...initial, enabled: false }
+  const disabledWorker = makeFakeAgent({ id: 'disabled-worker', managedPreset: 'relay-worker', role: null, selection: { provider: 'p-c', model: 'shared' } })
+  await fireEvent(h.state, 'agent/created', { agent: disabledWorker.agent })
+  assert.equal(h.router.stats().counts.unresolvedWorkers, 1, 'disabled policy does not log unresolved')
+  h.policyRef.current = initial
+  const lead = makeFakeAgent({ id: 'lead-role', managedPreset: 'relay-quality', role: null, selection: { provider: 'p-c', model: 'shared' } })
+  await fireEvent(h.state, 'agent/created', { agent: lead.agent })
+  assert.equal(h.router.stats().counts.unresolvedWorkers, 1, 'lead/review non-worker roles are not unresolved worker diagnostics')
+
+  h.router.resetStats()
+  assert.deepEqual(h.router.stats(), { counts: { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 0 }, recent: [] })
+  await firePreStep(h.state, { agent: worker.agent })
+  assert.equal(h.router.stats().counts.unresolvedWorkers, 1, 'reset clears the per-agent marker and stats')
+  await fireEvent(h.state, 'agent/disposed', { agent: worker.agent })
+  await fireEvent(h.state, 'agent/created', { agent: worker.agent })
+  assert.equal(h.router.stats().counts.unresolvedWorkers, 2, 'agent dispose clears the marker so a recreated agent can be diagnosed once')
+  await h.router.dispose()
+  assert.deepEqual(h.router.stats(), { counts: { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 0 }, recent: [] })
 })

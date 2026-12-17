@@ -1,6 +1,6 @@
 # 提供商接入、Magpie 协作与额度核对
 
-本文是 [模型协作中心（dsh-model-relay）](../README.md) 的提供商指南。文中的“直连”指请求由 DSH 的模型适配器直接发往提供商、不经过 Magpie；无论哪种方式，模型请求都不是由 Model Relay 发出的。
+本文是 [模型协作中心（dsh-model-relay）](../README.md) 的提供商指南，对应目标版本 `v1.0.0-beta.8`（实际发布状态以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准）。文中的“直连”指请求由 DSH 的模型适配器直接发往提供商、不经过 Magpie；无论哪种方式，模型请求都不是由 Model Relay 发出的。已知问题与验证缺口见 [docs/RETROSPECTIVE.md](RETROSPECTIVE.md)。
 
 ## 1. 调用链与职责
 
@@ -71,6 +71,8 @@ Magpie reference 的 DSH 章节也说明 Magpie 可向 DSH 的 pi-ai 适配器�
 ### 3.4 旧 `dsh-ai-collab` 守卫
 
 旧 `dsh-ai-collab` 的守卫是独立实现，更新后的旧守卫也已采用 5%/5%；早期版本可能仍是 15%，以实际安装版本为准。安装或启用 `dsh-model-relay` **不会自动停用**旧插件、旧守卫或旧预设。迁移前先备份、等现有任务结束，手动停用旧守卫/旧预设，再在新入口校验并应用新预设，避免两个守卫同时切换模型。
+
+**共存检测（beta.8）**：新版只读检测旧 `dsh-ai-collab` 与仍在运行的旧 `collab-*` 预设，使用 `runtime.legacy = {detected, presets}`；概览与运行诊断会提示旧插件尚未停用及可能并存的两套入口/守卫。检测**不阻塞**新版保存与应用，也不会停用、卸载或改写旧插件、旧预设、旧守卫或旧配置。确认新版接力预设可用后，请自行到 DSH 插件页停用旧 `dsh-ai-collab`，再验证不会有重复入口或两个守卫同时动作。
 
 ## 4. 成本调度（可选）
 
@@ -181,14 +183,23 @@ DeepSeek 峰时官方价仍低于 Codex 参考价；下面的切换**只来自�
 | 配额数字很久没变 | 守卫只读本地快照；用 Magpie 界面/CLI 刷新（如 `magpie quota refresh codex`），并核对页内路径 |
 | 某账号显示 `held` | 来自 Magpie 快照，表示暂不计入可用余额，不是本插件禁用；刷新或重置后可能消失 |
 | 直接 API 返回 HTTP 429 / `insufficient_quota` | 查厂商官方额度、账单和限流说明；不要把限流响应头当完整余额，守卫不查询直连余额。仅明确 `QUOTA` / `ACCOUNT_QUOTA` 且守卫启用、存储可写时按绑定别名的候选链轮转；普通 429 / `RATE_LIMIT` 不触发 |
-| 刚装新版后行为不同 | 是否仍启用旧 `dsh-ai-collab` 守卫/预设；旧插件/旧窗口不受新版别名候选或成本调度控制，更新后的旧守卫阈值为 5%/5%，早期版本可能仍为 15%，统一到更新版 |
+| 刚装新版后行为不同 | 是否仍启用旧 `dsh-ai-collab` 守卫/预设；旧插件/旧窗口不受新版别名候选或成本调度控制，更新后的旧守卫阈值为 5%/5%，早期版本可能仍为 15%，统一到更新版。若概览或运行诊断出现“检测到旧协作插件仍在启用”，确认新版预设可用后手动停用旧插件 |
+| 诊断出现“未决 worker”，成本调度没有接管 | 该 `relay-worker` 无法辨认 executor/helper 或共享主路由；检查父会话/父模式与目标绑定、候选路由是否唯一。观察仅显示原因和当前路由，不会自行修复绑定 |
 | 改了成本调度但没切换 | 是否已校验并保存并应用、`costScheduler.enabled` 是否为 `true`；当前角色绑定的模型别名是否有已定价（有有限非负 `price`）且已注册、`tier` 达到 `roleTiers` 最低档的候选；旧全局 `costScheduler.candidates` 已移除且会被拒绝；角色是否为 execute 主代理、executor 或 helper；已存在会话在首次应用时不动；手工选择或配额回退后不会被抢回 |
 | 峰时没生效，或节假日仍按峰时计算 | 检查 IANA 时区、`weekdays`（1=周一…7=周日）、同日左闭右开窗口 `[start,end)` 与是否误设跨午夜、倍率是否大于 0，以及当天是否手动加入 `skipDates`；不会自动识别法定节假日或调休 |
 | 成本数字与官方账单不一致 | 单价是你自定义的“有效成本单位 / 每百万 token”，不是真实货币、官方价或账单；插件不读取实际 token、价目或账单，预览也不是费用预测；以厂商账单为准 |
 | 子代理突然失败，或重复/并发委派被拒绝 | 固定成本护栏：受管子代理第 201 次 pre-step 抛错不发请求，顶层不限；同父相同归一化 prompt 在 10 分钟内重复，或同一父会话 running 加 pending 达到 3 会被拒绝。没有单独关闭项；由父代理核对已有结果、验收、合并或重试；重启清零计数与去重状态 |
 | 测试连接失败，或 provider 未注册/模型不在目录 | 回到 DSH 原生设置核对协议、地址、模型 ID、网关运行状态与凭据；刷新后重试 |
 
-## 8. 示例（仅示意）
+## 8. 运行观察（仅内存，只读展示）
+
+**运行诊断**中的运行观察只针对当前插件运行实例，不持久化、不上传、不读取真实账单、实际 token 或费用；插件重载、重新应用或 DSH 重启后清零。它是排查辅助，不是计费或审计账本。完整公开复盘见 [RETROSPECTIVE.md](RETROSPECTIVE.md)。
+
+- **实际路由决策 `telemetry.router`**：`counts` 含 `evaluated`、`changed`、`kept`、`unresolvedWorkers`；`recent` 仅在内存保留最近 20 条 `selected` / `kept` / `unresolved` 记录（界面显示最近 8 条），每条含时间（`at`）、`preset`、`role`、`alias`、`from → to` 与可选原因。`unresolvedWorkers` 表示 `relay-worker` 共享主路由，或无法辨认 executor/helper 角色；此时成本调度不会接管，应先核对父会话和父模式绑定及候选路由唯一性。未决 worker 每个 agent 只记一次，不重复刷屏。
+- **子代理预算统计 `telemetry.guard`**：`limits` 给出 `subagentMaxSteps`（默认 200）、`maxActiveChildrenPerParent`（默认 3）、`duplicateWindowMs`（默认 600000）与 `pendingTtlMs`（默认 15000）；`counts` 含 `trackedChildren`、`pendingDelegations`、`budgetDenied`、`concurrencyDenied`、`duplicateDenied`。这些是请求步数、并发/去重与拒绝次数，不是 token 或 USD 预算，也不是实际花费。
+- **边界**：路由决策只记角色、别名、预设与路由元数据，不保存完整提示或会话全文；调度/配额选择优先级、固定护栏的 200 步与并发/去重规则不变。观察数据随插件重载、重新应用或重启清零，不能用它恢复旧计数或核对账单。
+
+## 9. 示例（仅示意）
 
 以下仅是 `models` 片段，省略 `version` 与 `modes` 等必填部分；尖括号为占位符，**不能直接导入或应用**。provider ID、模型 ID 与 `reasoningEffort` 以你环境中已注册且目录/适配器确认可用的值为准。
 
@@ -202,6 +213,6 @@ DeepSeek 峰时官方价仍低于 Codex 参考价；下面的切换**只来自�
 }
 ```
 
-只用直连时，把 `analyst` 也换成直连 provider/模型。若使用 Magpie，阈值切换只针对 provider 为 `magpie-responses` 或 `magpie` 且模型 ID 以 `codex/` 开头的当前模型；候选配置、配额错误后的别名候选轮转见 3.3 与 [README](../README.md) 的“为模型别名配置候选模型（1–3 个）”。候选模板可在旧单路由简写上扩展为 `candidates` 数组；`costScheduler` 示例与模型/价格限制见 4.3，其中 `worker` 候选与自定义价格需按本机 DSH/Magpie 实际目录核对，不是现成可用配置。
+只用直连时，把 `analyst` 也换成直连 provider/模型。若使用 Magpie，阈值切换只针对 provider 为 `magpie-responses` 或 `magpie` 且模型 ID 以 `codex/` 开头的当前模型；候选配置、配额错误后的别名候选轮转见 3.3 与 [README](../README.md) 的“为模型别名配置候选模型（1–3 个）”。候选模板可在旧单路由简写上扩展为 `candidates` 数组；`costScheduler` 示例与模型/价格限制见 4.3，其中 `worker` 候选与自定义价格需按本机 DSH/Magpie 实际目录核对，不是现成可用配置。旧新插件共存与运行观察见 3.4 与 8，复盘与未完成验证见 [RETROSPECTIVE.md](RETROSPECTIVE.md)。
 
 Magpie 自身的核对命令示例（非 Model Relay 命令）：`magpie quota codex --json`、`magpie accounts codex`、`magpie quota refresh codex`。参数、输出与权限以实际 Magpie 帮助和 [reference](https://github.com/yetone/magpie/blob/main/docs/reference.md) 为准。

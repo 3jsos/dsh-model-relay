@@ -401,3 +401,85 @@ test('internal guard exceptions fail open without touching the tool or step pipe
   assert.deepEqual(post.result, { kind: 'accept' })
   assert.equal(post.called, 1, 'post-execute tracking failures never interrupt next')
 })
+
+test('stats exposes effective limits, live tracked/pending state, exact denial counts, and clears on reset/dispose', async t => {
+  const { guard, state } = makeGuard(t, { limits: { subagentMaxSteps: 1, maxActiveChildrenPerParent: 1, duplicateWindowMs: 10000, pendingTtlMs: 5000 } })
+  const initial = guard.stats()
+  assert.deepEqual(initial.limits, { subagentMaxSteps: 1, maxActiveChildrenPerParent: 1, duplicateWindowMs: 10000, pendingTtlMs: 5000 })
+  assert.deepEqual(initial.counts, { trackedChildren: 0, pendingDelegations: 0, budgetDenied: 0, duplicateDenied: 0, concurrencyDenied: 0 })
+  const parent = makeAgent({ id: 'stats-parent', preset: 'relay-quality' })
+  const child = makeAgent({ id: 'stats-child', preset: 'relay-worker', managedPreset: 'relay-worker', origin: 'subagent', parentSession: 'stats-parent' })
+  const child2 = makeAgent({ id: 'stats-child-2', preset: 'relay-worker', managedPreset: 'relay-worker', origin: 'subagent', parentSession: 'stats-parent' })
+
+  const rejected = await runStep(state, child, { kind: 'reject' })
+  assert.equal(rejected.result.kind, 'reject')
+  assert.equal(guard.stats().counts.budgetDenied, 0, 'ordinary downstream reject is not a budget denial')
+  assert.equal(guard.stats().counts.trackedChildren, 0, 'reject rolls back the reserved step count')
+  await runStep(state, child)
+  assert.equal(guard.stats().counts.trackedChildren, 1)
+  await assert.rejects(() => stepHandler(state)({ agent: child }, async () => ({ kind: 'enter' })), /步数预算已用尽/)
+  assert.equal(guard.stats().counts.budgetDenied, 1, 'only exceeded step budget counts as budgetDenied')
+  assert.equal(guard.stats().counts.trackedChildren, 1)
+
+  const firstExec = delegationExec(parent, { prompt: 'Stats task one', callId: 's1' })
+  assert.deepEqual((await runPre(state, firstExec)).result, { kind: 'allow' })
+  assert.equal(guard.stats().counts.pendingDelegations, 1)
+  const pendingDuplicate = await runPre(state, delegationExec(parent, { prompt: 'Stats task one', callId: 's2' }))
+  assert.equal(pendingDuplicate.result.kind, 'deny')
+  assert.equal(guard.stats().counts.duplicateDenied, 1, 'pending duplicate is counted exactly once')
+  const concurrency = await runPre(state, delegationExec(parent, { prompt: 'Stats task two', callId: 's3' }))
+  assert.equal(concurrency.result.kind, 'deny')
+  assert.equal(guard.stats().counts.concurrencyDenied, 1, 'running/pending active child limit denial is counted')
+  assert.equal(guard.stats().counts.duplicateDenied, 1)
+
+  await runPost(state, firstExec, successResult())
+  assert.equal(guard.stats().counts.pendingDelegations, 0)
+  const historyDuplicate = await runPre(state, delegationExec(parent, { prompt: 'Stats task one', callId: 's4' }))
+  assert.equal(historyDuplicate.result.kind, 'deny')
+  assert.equal(guard.stats().counts.duplicateDenied, 2, 'historical duplicate is counted separately')
+  const downstreamDeny = await runPre(state, delegationExec(parent, { prompt: 'Stats task three', callId: 's5' }), { kind: 'deny' })
+  assert.equal(downstreamDeny.result.kind, 'deny')
+  assert.deepEqual(guard.stats().counts, { trackedChildren: 1, pendingDelegations: 0, budgetDenied: 1, duplicateDenied: 2, concurrencyDenied: 1 },
+    'normal downstream decisions never increment denial counters')
+  const ordinaryReject = await runStep(state, child2, { kind: 'reject' })
+  assert.equal(ordinaryReject.result.kind, 'reject')
+  assert.deepEqual(guard.stats().counts, { trackedChildren: 1, pendingDelegations: 0, budgetDenied: 1, duplicateDenied: 2, concurrencyDenied: 1 })
+
+  guard.resetStats()
+  assert.deepEqual(guard.stats().counts, { trackedChildren: 1, pendingDelegations: 0, budgetDenied: 0, duplicateDenied: 0, concurrencyDenied: 0 })
+  disposedHandler(state)({ agent: child })
+  assert.equal(guard.stats().counts.trackedChildren, 0, 'agent disposal clears only that child live step state')
+  await runStep(state, child2)
+  await assert.rejects(() => stepHandler(state)({ agent: child2 }, async () => ({ kind: 'enter' })), /步数预算已用尽/)
+  assert.deepEqual(guard.stats().counts, { trackedChildren: 1, pendingDelegations: 0, budgetDenied: 1, duplicateDenied: 0, concurrencyDenied: 0 })
+  const snapshot = guard.stats()
+  snapshot.counts.budgetDenied = 999
+  snapshot.limits.subagentMaxSteps = 999
+  assert.equal(guard.stats().counts.budgetDenied, 1, 'stats returns a detached snapshot')
+  assert.equal(guard.stats().limits.subagentMaxSteps, 1)
+  const text = JSON.stringify(guard.stats())
+  assert.equal(text.includes('stats-child'), false, 'stats contains no agent ids')
+  assert.equal(text.includes('Stats task'), false, 'stats contains no prompts')
+  await guard.dispose()
+  assert.deepEqual(guard.stats(), { limits: { subagentMaxSteps: 1, maxActiveChildrenPerParent: 1, duplicateWindowMs: 10000, pendingTtlMs: 5000 }, counts: { trackedChildren: 0, pendingDelegations: 0, budgetDenied: 0, duplicateDenied: 0, concurrencyDenied: 0 } })
+})
+
+test('parentSession string/id/sessionId forms normalize the same for advisory concurrency accounting', async t => {
+  const { guard, state } = makeGuard(t, { limits: { maxActiveChildrenPerParent: 4, pendingTtlMs: 5000 } })
+  const parent = makeAgent({ id: 'norm-parent', preset: 'relay-quality' })
+  const running = (id, parentSession) => makeAgent({ id, preset: 'relay-worker', origin: 'subagent', parentSession, status: 'running' })
+  state.agents.push(
+    running('norm-child-1', { id: 'norm-parent' }),
+    running('norm-child-2', { sessionId: 'norm-parent' }),
+    running('norm-child-3', 'norm-parent'),
+    running('norm-child-other', { id: 'other-parent' }),
+  )
+  const first = await runPre(state, delegationExec(parent, { prompt: 'Normalize one', callId: 'nm1' }))
+  assert.deepEqual(first.result, { kind: 'allow' }, 'three active children counted through string/id/sessionId forms plus one pending stays below four')
+  assert.equal(guard.stats().counts.pendingDelegations, 1)
+  const second = await runPre(state, delegationExec(parent, { prompt: 'Normalize two', callId: 'nm2' }))
+  assert.equal(second.result.kind, 'deny')
+  assert.ok(second.result.reason.includes('并发上限'))
+  assert.equal(guard.stats().counts.concurrencyDenied, 1)
+  assert.equal(guard.stats().counts.duplicateDenied, 0)
+})

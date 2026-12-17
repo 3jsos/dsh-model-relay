@@ -107,8 +107,38 @@ export async function apply(ctx, options = {}) {
     try {
       return await engine.status(appliedResult, draftResult)
     } catch {
-      return { presets: [], active: false, appliedActive: false, draftActive: false, foreign: false, issue: '运行诊断暂不可用；未修改任何路由。' }
+      return { presets: [], active: false, appliedActive: false, draftActive: false, foreign: false, legacy: { detected: false, presets: [] }, issue: '运行诊断暂不可用；未修改任何路由。' }
     }
+  }
+
+  function legacySnapshot(status) {
+    try {
+      const legacy = status && status.legacy
+      if (!legacy || typeof legacy !== 'object') return { detected: false, presets: [] }
+      return {
+        detected: legacy.detected === true,
+        presets: Array.isArray(legacy.presets) ? legacy.presets.filter(id => typeof id === 'string').slice(0, 32) : [],
+      }
+    } catch {
+      return { detected: false, presets: [] }
+    }
+  }
+
+  function telemetrySnapshot() {
+    let router = null
+    let guard = null
+    try {
+      if (costRouter && typeof costRouter.stats === 'function') router = costRouter.stats()
+    } catch {}
+    try {
+      if (costGuard && typeof costGuard.stats === 'function') guard = costGuard.stats()
+    } catch {}
+    return { router, guard }
+  }
+
+  function resetTelemetry() {
+    try { if (costRouter && typeof costRouter.resetStats === 'function') costRouter.resetStats() } catch {}
+    try { if (costGuard && typeof costGuard.resetStats === 'function') costGuard.resetStats() } catch {}
   }
 
   async function readSnapshot(session, withDirectory) {
@@ -134,10 +164,12 @@ export async function apply(ctx, options = {}) {
         appliedActive: Boolean(status.appliedActive),
         draftActive: Boolean(status.draftActive),
         foreign: Boolean(status.foreign),
+        legacy: legacySnapshot(status),
         issue: status.issue || view.issue,
       },
       diagnostic: withDirectory ? engine.diagnostic(session) : null,
       quotaGuard: quotaGuard.view(),
+      telemetry: telemetrySnapshot(),
     }
   }
 
@@ -175,6 +207,7 @@ export async function apply(ctx, options = {}) {
             count: view.count,
             canUndo: view.canUndo,
             runtime: view.runtime,
+            telemetry: view.telemetry,
           }
         }
         if (args.action === 'check') {
@@ -304,6 +337,7 @@ export async function apply(ctx, options = {}) {
         warn: true,
       }
     }
+    resetTelemetry()
 
     if (lifetime.signal.aborted) return { message: '配置草稿已保存，尚未记录为应用版本。', warn: true }
 
@@ -319,6 +353,7 @@ export async function apply(ctx, options = {}) {
       } catch {
         try { await engine.retract() } catch {}
       }
+      resetTelemetry()
       refreshGuard()
       return { message: '新配置尚未记录为已应用版本，已恢复原运行配置；请检查 DSH 持久化存储后重试。', warn: true }
     }

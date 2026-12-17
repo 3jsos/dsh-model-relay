@@ -47,6 +47,103 @@ window.__ModuleLoader__.load({
     const guardReasonText = (reason, t) => { const key = guardReasonKeys[reason]; return key ? t(key) : (typeof reason === 'string' ? reason : '') }
     const routeText = (r, t) => r ? [r.provider, r.model, r.reasoningEffort ? effortName(r.reasoningEffort, t) + ' · ' + r.reasoningEffort : t('flow.adapterDefault')].join(' / ') : t('route.empty')
     const sameRoute = (a, b) => !!a && !!b && a.provider === b.provider && a.model === b.model && (!a.reasoningEffort || a.reasoningEffort === b.reasoningEffort)
+    const legacyNoticeOf = (data, t) => {
+      const runtime = data && data.runtime && typeof data.runtime === 'object' ? data.runtime : {}
+      let legacy = null
+      for (const item of [data && data.legacy, runtime.legacy]) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+        const presets = Array.isArray(item.presets) ? item.presets.map(preset => {
+          if (typeof preset === 'string' || typeof preset === 'number') return String(preset).trim()
+          if (preset && typeof preset === 'object') return String(preset.name || preset.label || preset.id || preset.preset || preset.key || '').trim()
+          return ''
+        }).filter(Boolean) : []
+        if (item.detected === true || (item.detected === undefined && presets.length > 0)) { legacy = { presets }; break }
+      }
+      if (!legacy) return null
+      const shown = legacy.presets.slice(0, 8), rest = legacy.presets.length - shown.length
+      return box('dmr-callout warn dmr-stack dmr-legacy-notice',
+        strong(t('legacy.title')), sub(t('legacy.body')),
+        shown.length > 0 ? box('dmr-legacy-presets', sub(t('legacy.presetsLabel')), box('dmr-wrap', ...shown.map((name, index) => badge(name, 'warn')), rest > 0 ? badge(t('legacy.more', { count: rest })) : null)) : null)
+    }
+    const telemetryTimeMs = entry => {
+      const raw = entry && typeof entry === 'object' ? (entry.time !== undefined ? entry.time : entry.at !== undefined ? entry.at : entry.timestamp !== undefined ? entry.timestamp : entry.ts !== undefined ? entry.ts : entry.recordedAt) : entry
+      if (raw === undefined || raw === null || raw === '') return NaN
+      if (typeof raw === 'number' && Number.isFinite(raw)) return raw < 100000000000 ? raw * 1000 : raw
+      const parsed = Date.parse(String(raw))
+      return Number.isFinite(parsed) ? parsed : NaN
+    }
+    const telemetryTimeText = entry => {
+      const ms = telemetryTimeMs(entry)
+      if (!Number.isFinite(ms)) { const raw = entry && typeof entry === 'object' ? (entry.time !== undefined ? entry.time : entry.at) : entry; return typeof raw === 'string' ? raw : '' }
+      try { return new Date(ms).toLocaleString() } catch { return '' }
+    }
+    const telemetryRouteText = (value, t) => {
+      if (value === undefined || value === null || value === '') return '—'
+      if (typeof value === 'string' || typeof value === 'number') return String(value)
+      if (typeof value === 'object' && !Array.isArray(value)) {
+        if ('provider' in value || 'model' in value) return routeText({ provider: value.provider || '', model: value.model || '', reasoningEffort: value.reasoningEffort || '' }, t)
+        if (value.alias) return String(value.alias)
+      }
+      return String(value)
+    }
+    const telemetryGuardOf = guard => {
+      if (!guard || typeof guard !== 'object' || Array.isArray(guard)) return null
+      const stats = guard.counts && typeof guard.counts === 'object' && !Array.isArray(guard.counts) ? guard.counts : (guard.stats && typeof guard.stats === 'object' && !Array.isArray(guard.stats) ? guard.stats : guard)
+      const limits = guard.limits && typeof guard.limits === 'object' && !Array.isArray(guard.limits) ? guard.limits : {}
+      const rawOf = name => name === 'pending' ? (stats.pendingDelegations !== undefined ? stats.pendingDelegations : stats.pending) : stats[name]
+      const names = ['trackedChildren', 'pending', 'budgetDenied', 'concurrencyDenied', 'duplicateDenied']
+      const hasStats = names.some(name => rawOf(name) !== undefined) || !!(guard.counts && typeof guard.counts === 'object')
+      const hasLimits = Object.keys(limits).length > 0
+      if (!hasStats && !hasLimits) return null
+      const rawLimit = limits.subagentMaxSteps !== undefined ? limits.subagentMaxSteps : limits.stepsPerChild !== undefined ? limits.stepsPerChild : limits.maxSteps !== undefined ? limits.maxSteps : limits.steps !== undefined ? limits.steps : undefined
+      const maxSteps = rawLimit !== undefined && rawLimit !== null && rawLimit !== '' && Number.isFinite(Number(rawLimit)) ? Number(rawLimit) : null
+      const counts = {}
+      for (const name of names) { const raw = rawOf(name); counts[name] = raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Number(raw) : 0 }
+      return { counts, maxSteps }
+    }
+    const telemetryParts = (data, t) => {
+      const telemetry = data && data.telemetry
+      if (!telemetry || typeof telemetry !== 'object' || Array.isArray(telemetry)) return []
+      const router = telemetry.router && typeof telemetry.router === 'object' && !Array.isArray(telemetry.router) ? telemetry.router : null
+      const guard = telemetryGuardOf(telemetry.guard)
+      if (!router && !guard) return []
+      const blocks = []
+      if (router) {
+        const counts = router.counts && typeof router.counts === 'object' && !Array.isArray(router.counts) ? router.counts : {}
+        const countValue = name => { const raw = name === 'unresolved' ? (counts.unresolvedWorkers !== undefined ? counts.unresolvedWorkers : counts.unresolved) : counts[name]; return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Math.max(0, Number(raw)) : 0 }
+        let recent = Array.isArray(router.recent) ? router.recent.filter(entry => entry && typeof entry === 'object' && !Array.isArray(entry)) : []
+        const stamped = recent.map((entry, index) => ({ entry, index, ms: telemetryTimeMs(entry) }))
+        if (stamped.some(item => Number.isFinite(item.ms))) recent = stamped.sort((a, b) => (Number.isFinite(b.ms) ? b.ms : -Infinity) - (Number.isFinite(a.ms) ? a.ms : -Infinity) || a.index - b.index).slice(0, 8).map(item => item.entry)
+        else recent = recent.slice(-8).reverse()
+        blocks.push(box('dmr-telemetry-router dmr-stack',
+          box('dmr-heading', strong(t('diag.telemetry.routerTitle')), sub(t('diag.telemetry.recentLimit', { count: 8 }))),
+          box('dmr-telemetry-counts', ...['evaluated', 'changed', 'kept', 'unresolved'].map(name => box('dmr-telemetry-stat' + (name === 'unresolved' && countValue(name) > 0 ? ' warn' : ''), sub(t(name === 'unresolved' ? 'diag.telemetry.unresolvedCount' : 'diag.telemetry.' + name)), strong(String(countValue(name)))))),
+          countValue('unresolved') > 0 ? box('dmr-callout warn dmr-telemetry-unresolved', t('diag.telemetry.unresolved')) : null,
+          recent.length === 0 ? sub(t('diag.telemetry.noRecent')) : box('dmr-telemetry-list', ...recent.map((entry, index) => {
+            const kindRaw = entry.kind !== undefined ? entry.kind : entry.decision !== undefined ? entry.decision : entry.outcome
+            const kindText = kindRaw === undefined || kindRaw === null ? '' : String(kindRaw)
+            const unresolved = kindText.toLowerCase() === 'unresolved'
+            const timeText = telemetryTimeText(entry)
+            const roleText = entry.role !== undefined && entry.role !== null && entry.role !== '' ? String(entry.role) : ''
+            const presetText = entry.preset !== undefined && entry.preset !== null && entry.preset !== '' ? String(entry.preset) : ''
+            const aliasText = entry.alias !== undefined && entry.alias !== null && entry.alias !== '' ? String(entry.alias) : ''
+            const fromRaw = entry.from !== undefined ? entry.from : entry.fromRoute !== undefined ? entry.fromRoute : entry.previous
+            const toRaw = entry.to !== undefined ? entry.to : entry.toRoute !== undefined ? entry.toRoute : entry.selected !== undefined ? entry.selected : entry.route
+            const tone = unresolved ? 'warn' : kindText.toLowerCase() === 'changed' || kindText.toLowerCase() === 'selected' ? 'good' : ''
+            return box('dmr-telemetry-decision' + (unresolved ? ' unresolved' : ''),
+              wrap(timeText ? sub(timeText) : null, badge(kindText || '—', tone), roleText ? sub(t('diag.telemetry.metaRole', { role: roleText })) : null, presetText ? sub(t('diag.telemetry.metaPreset', { preset: presetText })) : null, aliasText ? sub(t('diag.telemetry.metaAlias', { alias: aliasText })) : null),
+              wrap(sub(t('diag.telemetry.from')), strong(telemetryRouteText(fromRaw, t)), sub('→'), sub(t('diag.telemetry.to')), strong(telemetryRouteText(toRaw, t))),
+              unresolved ? box('dmr-callout warn', t('diag.telemetry.unresolved')) : null)
+          }))))
+      }
+      if (guard) {
+        blocks.push(box('dmr-telemetry-guard dmr-stack',
+          box('dmr-heading', strong(t('diag.telemetry.guardTitle')), guard.maxSteps !== null ? badge(t('diag.telemetry.guardLimit', { steps: guard.maxSteps }), 'blue') : null),
+          box('dmr-telemetry-counts dmr-telemetry-guard-counts', ...['trackedChildren', 'pending', 'budgetDenied', 'concurrencyDenied', 'duplicateDenied'].map(name => box('dmr-telemetry-stat', sub(t('diag.telemetry.' + name)), strong(String(guard.counts[name])))))))
+      }
+      blocks.push(sub(t('diag.telemetry.disclaimer')))
+      return [heading(t('diag.telemetry.title'), badge(t('diag.telemetry.inMemory'), 'blue')), box('dmr-card dmr-stack dmr-telemetry', ...blocks)]
+    }
     const mainRoute = model => primaryModelRoute(model)
     const candidateRoute = candidate => {
       const route = {}
@@ -219,6 +316,33 @@ window.__ModuleLoader__.load({
         'cost.emptyStep3': '校验草稿并保存、应用；新会话生效。',
         'cost.editCandidates': '前往配置 {alias} 候选',
         'cost.editCandidatesTitle': '在模型别名页编辑候选模型、档位与单价',
+        'legacy.title': '检测到旧协作插件仍在启用',
+        'legacy.body': '另有旧版协作预设仍在运行，可能与新版并存两套窗口或配额守卫。确认新版接力预设可用后，可在 DSH 插件页停用旧 dsh-ai-collab；本页不会自动停用或改动旧配置。',
+        'legacy.presetsLabel': '仍在运行的旧预设',
+        'legacy.more': '另有 {count} 个未显示',
+        'diag.telemetry.title': '运行观察',
+        'diag.telemetry.inMemory': '仅内存',
+        'diag.telemetry.routerTitle': '实际路由决策',
+        'diag.telemetry.recentLimit': '最近 {count} 条',
+        'diag.telemetry.evaluated': '已评估',
+        'diag.telemetry.changed': '已切换',
+        'diag.telemetry.kept': '保持原路由',
+        'diag.telemetry.unresolvedCount': '未决 worker',
+        'diag.telemetry.unresolved': '该 worker 未能识别 executor/helper 或共享主路由，未由成本调度接管。',
+        'diag.telemetry.noRecent': '暂无路由决策记录。',
+        'diag.telemetry.metaRole': '角色：{role}',
+        'diag.telemetry.metaPreset': '预设：{preset}',
+        'diag.telemetry.metaAlias': '别名：{alias}',
+        'diag.telemetry.from': '从',
+        'diag.telemetry.to': '到',
+        'diag.telemetry.guardTitle': '子代理预算统计',
+        'diag.telemetry.guardLimit': '每子代理最多 {steps} 步',
+        'diag.telemetry.trackedChildren': '已跟踪子代理',
+        'diag.telemetry.pending': '等待中委派',
+        'diag.telemetry.budgetDenied': '预算拒绝',
+        'diag.telemetry.concurrencyDenied': '并发拒绝',
+        'diag.telemetry.duplicateDenied': '重复拒绝',
+        'diag.telemetry.disclaimer': '仅内存统计，重载或重新应用后清零；不是账单，也不读取真实花费。',
         'import.error.tooLarge': '文件超过 {max} KB 的导入上限。', 'import.error.invalidJson': '文件不是有效的 JSON。', 'import.error.invalidShape': '文件不是可识别的接力配置草稿。', 'import.error.invalidVersion': '仅支持 version 为 1 的旧版 relay.json。', 'import.error.invalidType': '配置项类型无效：{path}。', 'import.error.missingKey': '缺少必填配置项：{path}。', 'import.error.missingModels': '配置至少需要一个模型别名。', 'import.error.missingModes': '配置至少需要一个协作模式。', 'import.error.limitExceeded': '内容超过允许的长度或数量上限（最多 {max}）。', 'import.error.invalidAlias': '模型别名格式无效：{path}。', 'import.error.invalidModeId': '模式 ID 格式无效或使用了保留名称：{path}。', 'import.error.invalidValue': '配置值无效：{path}。', 'import.error.danglingReference': '存在指向未知模型别名的绑定：{path}。', 'import.error.missingExecutor': '主代理为 lead 的模式必须绑定主执行。', 'import.error.reviewDelegation': '只读审阅模式不能配置派工对象。', 'import.error.credentials': '文件中包含疑似凭据或凭据字段，已拒绝导入。请在 DSH 的模型设置中管理密钥和账号授权。', 'import.error.unknownKey': '包含不支持的字段：{field}。', 'import.error.unverified': '只有通过校验且未再修改的当前草稿可以导出，请重新校验。',
         'action.saveGuard': '保存守卫设置',
         'action.reloadGuard': '重新载入已保存设置',
@@ -569,6 +693,33 @@ window.__ModuleLoader__.load({
         'cost.emptyStep3': 'Validate, save and apply; changes take effect in new sessions.',
         'cost.editCandidates': 'Edit {alias} candidates',
         'cost.editCandidatesTitle': 'Edit candidate models, tiers, and prices on the Model aliases page',
+        'legacy.title': 'Older collaboration plugin is still enabled',
+        'legacy.body': 'Legacy collaboration presets are still active and may run alongside the new version as two sets of windows or quota guards. After confirming the new relay presets work, you can disable the old dsh-ai-collab on the DSH plugins page; this page does not disable it or change legacy configuration.',
+        'legacy.presetsLabel': 'Legacy presets still active',
+        'legacy.more': '{count} more not shown',
+        'diag.telemetry.title': 'Runtime observations',
+        'diag.telemetry.inMemory': 'In-memory',
+        'diag.telemetry.routerTitle': 'Observed routing decisions',
+        'diag.telemetry.recentLimit': 'Latest {count}',
+        'diag.telemetry.evaluated': 'Evaluated',
+        'diag.telemetry.changed': 'Changed',
+        'diag.telemetry.kept': 'Kept',
+        'diag.telemetry.unresolvedCount': 'Unresolved workers',
+        'diag.telemetry.unresolved': 'This worker could not be identified as an executor or helper, or shares the primary route, so cost routing did not take it over.',
+        'diag.telemetry.noRecent': 'No routing decisions recorded yet.',
+        'diag.telemetry.metaRole': 'Role: {role}',
+        'diag.telemetry.metaPreset': 'Preset: {preset}',
+        'diag.telemetry.metaAlias': 'Alias: {alias}',
+        'diag.telemetry.from': 'From',
+        'diag.telemetry.to': 'To',
+        'diag.telemetry.guardTitle': 'Subagent budget statistics',
+        'diag.telemetry.guardLimit': 'Up to {steps} steps per subagent',
+        'diag.telemetry.trackedChildren': 'Tracked children',
+        'diag.telemetry.pending': 'Pending delegations',
+        'diag.telemetry.budgetDenied': 'Budget denied',
+        'diag.telemetry.concurrencyDenied': 'Concurrency denied',
+        'diag.telemetry.duplicateDenied': 'Duplicate denied',
+        'diag.telemetry.disclaimer': 'In-memory statistics only; cleared on reload or re-apply. They are not a bill and do not read actual spending.',
         'import.error.tooLarge': 'The file exceeds the {max} KB import limit.', 'import.error.invalidJson': 'The file is not valid JSON.', 'import.error.invalidShape': 'The file is not a recognizable relay configuration draft.', 'import.error.invalidVersion': 'Only legacy relay.json files with version 1 are supported.', 'import.error.invalidType': 'A setting has the wrong type: {path}.', 'import.error.missingKey': 'A required setting is missing: {path}.', 'import.error.missingModels': 'Configuration needs at least one model alias.', 'import.error.missingModes': 'Configuration needs at least one collaboration mode.', 'import.error.limitExceeded': 'Content exceeds the allowed limit (at most {max}).', 'import.error.invalidAlias': 'Invalid model alias name: {path}.', 'import.error.invalidModeId': 'Invalid or reserved mode ID: {path}.', 'import.error.invalidValue': 'Invalid configuration value: {path}.', 'import.error.danglingReference': 'A binding points to an unknown model alias: {path}.', 'import.error.missingExecutor': 'A mode with the lead role requires an executor.', 'import.error.reviewDelegation': 'Read-only review modes cannot configure delegation targets.', 'import.error.credentials': 'The file contains a credential or credential-like field and was rejected. Manage keys and account authorization in DSH model settings.', 'import.error.unknownKey': 'Unsupported field: {field}.', 'import.error.unverified': 'Only the current validated and unchanged draft can be exported. Validate it again.',
         'action.saveGuard': 'Save guard settings',
         'action.reloadGuard': 'Reload saved settings',
@@ -934,33 +1085,69 @@ window.__ModuleLoader__.load({
     function ModelEditor({ name, model, providers, change, call, report, busy, run, t, errors }) {
       const candidates = modelCandidatesOf(model)
       const [focusIndex, setFocusIndex] = useState(null)
-      const commit = fn => change(m => {
-        if (!Array.isArray(m.candidates)) {
-          const list = modelCandidatesOf(m).map(candidate => {
-            const copy = { provider: candidate.provider || '', model: candidate.model || '' }
-            if (candidate.reasoningEffort) copy.reasoningEffort = candidate.reasoningEffort
-            copy.tier = 3; copy.peakAware = false
-            return copy
-          })
-          delete m.provider; delete m.model; delete m.reasoningEffort
-          m.candidates = list
-        }
-        fn(m.candidates)
-      })
-      const changeCandidate = (index, fn) => { commit(list => { if (list[index]) fn(list[index]) }); if (focusIndex === index) setFocusIndex(null) }
-      const moveCandidate = (index, direction) => { commit(list => { const other = index + direction; if (other < 0 || other >= list.length) return; [list[index], list[other]] = [list[other], list[index]] }); setFocusIndex(null) }
-      const makePrimary = index => { commit(list => { if (index > 0 && index < list.length) { const item = list.splice(index, 1)[0]; list.unshift(item) } }); setFocusIndex(null) }
-      const removeCandidate = index => { commit(list => { if (list.length > 1 && index >= 0 && index < list.length) list.splice(index, 1) }); setFocusIndex(null) }
+      // Stable per-row keys live only in this component: never written into the config schema.
+      // The id list is reordered/spliced by the same operation as the candidate list so a row keeps its state.
+      const rowIdsRef = useRef([])
+      const rowIdSeqRef = useRef(0)
+      const nextRowId = () => 'candidate-row-' + (rowIdSeqRef.current += 1)
+      const rowIds = rowIdsRef.current
+      while (rowIds.length < candidates.length) rowIds.push(nextRowId())
+      if (rowIds.length > candidates.length) rowIds.length = candidates.length
+      const commit = fn => {
+        let ran = false
+        change(m => {
+          if (!Array.isArray(m.candidates)) {
+            const list = modelCandidatesOf(m).map(candidate => {
+              const copy = { provider: candidate.provider || '', model: candidate.model || '' }
+              if (candidate.reasoningEffort) copy.reasoningEffort = candidate.reasoningEffort
+              copy.tier = 3; copy.peakAware = false
+              return copy
+            })
+            delete m.provider; delete m.model; delete m.reasoningEffort
+            m.candidates = list
+          }
+          ran = true
+          fn(m.candidates)
+        })
+        return ran
+      }
+      const changeCandidate = (index, fn) => { const ran = commit(list => { if (list[index]) fn(list[index]) }); if (ran && focusIndex === index) setFocusIndex(null) }
+      const moveCandidate = (index, direction) => {
+        let moved = false
+        const other = index + direction
+        const ran = commit(list => { if (other < 0 || other >= list.length) return; [list[index], list[other]] = [list[other], list[index]]; moved = true })
+        if (!ran || !moved) return
+        const ids = rowIdsRef.current; [ids[index], ids[other]] = [ids[other], ids[index]]
+        setFocusIndex(null)
+      }
+      const makePrimary = index => {
+        let moved = false
+        const ran = commit(list => { if (index > 0 && index < list.length) { const item = list.splice(index, 1)[0]; list.unshift(item); moved = true } })
+        if (!ran || !moved) return
+        const ids = rowIdsRef.current; ids.unshift(ids.splice(index, 1)[0])
+        setFocusIndex(null)
+      }
+      const removeCandidate = index => {
+        let removed = false
+        const ran = commit(list => { if (list.length > 1 && index >= 0 && index < list.length) { list.splice(index, 1); removed = true } })
+        if (!ran || !removed) return
+        rowIdsRef.current.splice(index, 1)
+        setFocusIndex(null)
+      }
       const addCandidate = () => {
         let addedIndex = -1
-        commit(list => {
+        const ran = commit(list => {
           if (list.length >= 3) return
           const primary = list[0] || {}
           const provider = primary.provider || ((providers.find(p => p.registered) || providers[0] || {}).id || '')
           list.push({ provider, model: '', tier: 3, peakAware: false })
           addedIndex = list.length - 1
         })
-        if (addedIndex >= 0) setFocusIndex(addedIndex)
+        if (!ran || addedIndex < 0) return
+        const ids = rowIdsRef.current
+        while (ids.length < addedIndex) ids.push(nextRowId())
+        ids.push(nextRowId())
+        setFocusIndex(addedIndex)
       }
       const rowErrors = {}, globalErrors = []
       const messageFor = (entry, field) => {
@@ -990,7 +1177,7 @@ window.__ModuleLoader__.load({
           wrap(strong(name), badge(t('candidate.countBadge', { count: candidates.length }), 'blue')),
           btn(t('candidate.addBackup'), addCandidate, { icon: 'plus', kind: 'primary', disabled: candidates.length >= 3, title: candidates.length >= 3 ? t('candidate.addLimit') : t('candidate.addBackupTitle') })),
         sub(t('candidate.help')),
-        ...candidates.map((candidate, index) => h(CandidateRow, { key: name + '-candidate-' + index, alias: name, index, count: candidates.length, candidate, providers, onChange: changeCandidate, onMove: moveCandidate, onMakePrimary: makePrimary, onRemove: removeCandidate, errors: rowErrors[index] || { general: [] }, call, report, busy, run, t, focusModel: focusIndex === index })),
+        ...candidates.map((candidate, index) => h(CandidateRow, { key: rowIds[index], alias: name, index, count: candidates.length, candidate, providers, onChange: changeCandidate, onMove: moveCandidate, onMakePrimary: makePrimary, onRemove: removeCandidate, errors: rowErrors[index] || { general: [] }, call, report, busy, run, t, focusModel: focusIndex === index })),
         ...globalErrors.map((message, i) => h('div', { key: 'model-editor-error-' + i, className: 'dmr-field-error', role: 'alert' }, message)),
         sub(t('candidate.addHint')))
     }
@@ -1024,7 +1211,7 @@ window.__ModuleLoader__.load({
         : runState.kind === 'draft-running' ? t('diag.runtime.draft')
         : t('diag.runtime.none')
       const runtimeTone = runState.kind === 'applied' ? 'good' : ['startup-failed', 'old-running', 'draft-running'].includes(runState.kind) ? 'warn' : ''
-      return box('dmr-stack', heading(t('diag.currentSession'), badge(t('diag.localBadge'))),
+      return box('dmr-stack', legacyNoticeOf(data, t), heading(t('diag.currentSession'), badge(t('diag.localBadge'))),
         d ? box('dmr-card dmr-stack', wrap(strong(d.preset || t('diag.noPreset')), d.retained && badge(t('diag.retained'), 'warn'), plannedRoute && d.header && badge(sameRoute(plannedRoute, d.header) ? t('diag.matches') : t('diag.differs'), sameRoute(plannedRoute, d.header) ? 'good' : 'warn')),
           item(t('diag.savedPrimary'), routeText(plannedRoute, t)), item(t('diag.expected'), routeText(d.expected, t)), item(t('diag.actual'), routeText(d.actual, t)), item(t('diag.header'), routeText(d.header, t)),
           sub(t('diag.headerNote')),
@@ -1035,7 +1222,7 @@ window.__ModuleLoader__.load({
           item(t('diag.runtime'), badge(runtimeText, runtimeTone)),
           ...presets.map(p => item(p.id, badge(p.state, p.state === '中心托管' || p.state === 'managed' ? 'good' : p.state === '加载失败' || p.state === 'failed' ? 'warn' : ''))),
           presets.length === 0 && sub(t('diag.noPresets')), runState.foreign ? box('dmr-callout warn', t('runtime.foreign')) : rt.issue && box('dmr-callout warn', rt.issue), sub(t('diag.cleanupNote'))),
-        heading(t('diag.boundProviders')), box('dmr-card dmr-stack', ...data.providers.filter(p => used.includes(p.id)).map(p => item(p.id, (p.registered ? t('provider.registered') : t('provider.unregistered')) + ' · ' + p.auth))))
+        ...telemetryParts(data, t), heading(t('diag.boundProviders')), box('dmr-card dmr-stack', ...data.providers.filter(p => used.includes(p.id)).map(p => item(p.id, (p.registered ? t('provider.registered') : t('provider.unregistered')) + ' · ' + p.auth))))
     }
     function Guard({ data, t, form, dirty, conflict, check, busy, canSave, change, save, discard }) {
       const snapshot = guardSnapshotView(data && data.quotaGuard)
@@ -1646,6 +1833,7 @@ window.__ModuleLoader__.load({
               runtimeForeign ? box('dmr-callout warn', t('runtime.foreign')) : rt.issue && box('dmr-callout warn', rt.issue),
               used.size > ready && box('dmr-callout warn dmr-wrap', h('span', null, t('overview.unregistered', { count: used.size - ready })), btn(t('overview.configureModels'), () => go('models', 'alias'), { icon: 'layers' })),
               box('dmr-stats', stat(t('summary.stat.providers'), ready + ' / ' + used.size, 'models', 'provider'), stat(t('summary.stat.models'), models.length, 'models'), stat(t('summary.stat.modes'), modes.length, 'modes'))),
+            legacyNoticeOf(data, t),
             heading(t('section.flow'), modePick),
             id ? box('dmr-card dmr-stack',
               box('dmr-heading', wrap(strong(m.name), badge('relay-' + id), badge(primaryNames[m.role] || m.role, 'blue')), btn(t('action.editBindings'), () => { setMode(id); go('modes') }, { icon: 'edit' })),

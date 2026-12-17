@@ -30,6 +30,7 @@ const requiredFiles = [
   'cordis.patch.yml',
   'docs/PROVIDERS.md',
   'docs/RELEASE.md',
+  'docs/RETROSPECTIVE.md',
   'examples/relay.json',
   'icon.svg',
   'index.js',
@@ -90,6 +91,7 @@ const expectedFiles = [
   'LICENSE',
   'docs/PROVIDERS.md',
   'docs/RELEASE.md',
+  'docs/RETROSPECTIVE.md',
   'examples/relay.json',
   'skills/model-relay-config/SKILL.md',
   'cli.mjs',
@@ -132,7 +134,8 @@ assert.ok(changelogText.includes(`## [${pkg.version}]`), 'CHANGELOG must documen
 assert.ok(changelogText.includes('成本护栏') && changelogText.includes('costScheduler'), 'CHANGELOG must document the cost guard and costScheduler')
 assert.ok(changelogText.includes('Breaking Changes') && changelogText.includes('models.<alias>.candidates'), 'CHANGELOG must document the beta.5 candidate schema break')
 assert.ok(changelogText.includes('React child') && changelogText.includes('严格渲染回归测试'), 'CHANGELOG must document the beta.7 blank-render regression and strict render test')
-for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3', '1.0.0-beta.4', '1.0.0-beta.5', '1.0.0-beta.6']) {
+assert.ok(changelogText.includes('runtime.legacy') && changelogText.includes('telemetry.router') && changelogText.includes('telemetry.guard') && changelogText.includes('parentSession'), 'CHANGELOG must document beta.8 coexistence, telemetry, and parentSession normalization')
+for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3', '1.0.0-beta.4', '1.0.0-beta.5', '1.0.0-beta.6', '1.0.0-beta.7']) {
   assert.ok(changelogText.includes(`## [${historical}]`), `CHANGELOG must retain the ${historical} history entry`)
 }
 const releaseGuide = readText('docs/RELEASE.md')
@@ -140,7 +143,7 @@ const releaseTag = `v${pkg.version}`
 assert.ok(releaseGuide.includes('`' + releaseTag + '`'), 'docs/RELEASE.md must document the current tag')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz`), 'docs/RELEASE.md must document the current archive name')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz.sha256`), 'docs/RELEASE.md must document the current checksum name')
-for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3', 'v1.0.0-beta.4', 'v1.0.0-beta.5', 'v1.0.0-beta.6']) {
+for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3', 'v1.0.0-beta.4', 'v1.0.0-beta.5', 'v1.0.0-beta.6', 'v1.0.0-beta.7']) {
   assert.ok(releaseGuide.includes(historical), `docs/RELEASE.md must preserve historical tag ${historical}`)
 }
 assert.ok(releaseGuide.includes('候选编辑器') && releaseGuide.includes('模型别名'), 'docs/RELEASE.md must cover per-alias candidate editor manual acceptance')
@@ -150,6 +153,7 @@ assert.ok(releaseGuide.includes('成本护栏') && releaseGuide.includes('成本
 assert.ok(releaseGuide.includes('costScheduler') && releaseGuide.includes('有效成本'), 'docs/RELEASE.md must describe costScheduler and effective cost')
 assert.ok(releaseGuide.includes('三步进度提示') && releaseGuide.includes('设为主模型') && releaseGuide.includes('添加备选') && releaseGuide.includes('分时成本设置（可选）') && releaseGuide.includes('新会话生效'), 'docs/RELEASE.md must cover beta.6 usability manual acceptance')
 assert.ok(releaseGuide.includes('打开空白回归') && releaseGuide.includes('严格渲染回归测试'), 'docs/RELEASE.md must cover beta.7 blank-render regression and strict render test')
+assert.ok(releaseGuide.includes('旧新插件共存') && releaseGuide.includes('telemetry.router') && releaseGuide.includes('telemetry.guard') && releaseGuide.includes('稳定行状态'), 'docs/RELEASE.md must cover beta.8 coexistence, telemetry, and stable-key manual acceptance')
 const readmeText = readText('README.md')
 assert.ok(readmeText.includes('`v' + pkg.version + '`'), 'README.md must document the current version')
 assert.ok(readmeText.includes(`dsh-model-relay-${pkg.version}.tgz`), 'README.md must document the current archive name')
@@ -309,8 +313,35 @@ for (const presetId of ['relay-quality', 'relay-fast', 'relay-review', 'relay-wo
     headChars: 2048,
     tailChars: 512,
   }, presetId + ' tool-result pruner defaults')
-  assert.ok(row.config.plugins.find(entry => entry.id === 'persona')?.config.prefix.includes('成本纪律'), presetId + ' must include cost discipline')
+  const prefix = row.config.plugins.find(entry => entry.id === 'persona')?.config.prefix || ''
+  assert.ok(prefix.includes('成本纪律'), presetId + ' must include cost discipline')
+  for (const token of ['先锁定术语与验收标准', '单测通过不等于', '不凭相似名称', '协作按需', '不空转']) {
+    assert.ok(prefix.includes(token), presetId + ' persona must include beta.8 factual discipline token ' + token)
+  }
+  if (presetId === 'relay-quality' || presetId === 'relay-fast') {
+    for (const token of ['wait_agent', 'send_message', '不要反复新启子代理重做同一职责', '真实用户路径', '未验证项']) {
+      assert.ok(prefix.includes(token), presetId + ' persona must include collaboration discipline token ' + token)
+    }
+  } else {
+    assert.equal(prefix.includes('wait_agent'), false, presetId + ' must not mention wait_agent')
+    assert.equal(prefix.includes('send_message'), false, presetId + ' must not mention send_message')
+  }
 }
+const routerStatsProbe = costRouterModule.createCostRouter({}, { now: () => 123 })
+assert.deepEqual(routerStatsProbe.stats(), { counts: { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 0 }, recent: [] }, 'cost router stats starts empty')
+await routerStatsProbe.dispose()
+assert.deepEqual(routerStatsProbe.stats(), { counts: { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 0 }, recent: [] }, 'cost router stats clears on dispose')
+const guardStatsProbe = costGuardModule.createCostGuard({}, { now: () => 123, runtime: { managedPresetFor: () => null } })
+assert.deepEqual(guardStatsProbe.stats(), { limits: { subagentMaxSteps: 200, maxActiveChildrenPerParent: 3, duplicateWindowMs: 600000, pendingTtlMs: 15000 }, counts: { trackedChildren: 0, pendingDelegations: 0, budgetDenied: 0, duplicateDenied: 0, concurrencyDenied: 0 } }, 'cost guard stats exposes limits and zero counters')
+await guardStatsProbe.dispose()
+assert.deepEqual(guardStatsProbe.stats().counts, { trackedChildren: 0, pendingDelegations: 0, budgetDenied: 0, duplicateDenied: 0, concurrencyDenied: 0 }, 'cost guard counters clear on dispose')
+const runtimeSource = readText('lib/runtime.js')
+assert.ok(runtimeSource.includes('legacy: legacyInfo(list)'), 'runtime status must expose legacy coexistence hint')
+assert.ok(runtimeSource.includes('costAliasFor'), 'runtime must expose candidate alias names for telemetry')
+const hostSourceForTelemetry = readText('index.js')
+assert.ok(hostSourceForTelemetry.includes('telemetrySnapshot()'), 'host readSnapshot must expose safe telemetry snapshot')
+assert.ok(hostSourceForTelemetry.includes('legacySnapshot(status)'), 'host readSnapshot must expose legacy hint')
+pass('beta.8 prompt discipline markers, legacy coexistence fields, and in-memory telemetry stats shape')
 const costConfig = cloneExample()
 costConfig.costScheduler = {
   enabled: true,

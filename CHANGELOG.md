@@ -2,6 +2,28 @@
 
 本项目的版本号和变更记录遵循 [Semantic Versioning](https://semver.org/) 与 [Keep a Changelog](https://keepachangelog.com/) 的约定。
 
+## [1.0.0-beta.8] - 2026-12-17
+
+### Added
+
+- **旧新插件共存提示（只读可见性，不是新路由规则）**：`runtime.legacy = {detected, presets}` 只读检测旧 `dsh-ai-collab` 与仍在运行的旧 `collab-*` 预设，并在模型协作中心概览/运行诊断提示可能存在两套入口或两个配额守卫（存量共存风险）；它只展示已知风险，不阻塞新版校验、保存草稿或保存并应用，不会停用、卸载、修改或删除旧插件、旧预设、旧守卫或旧配置。确认新版接力预设可用后，仍需用户自行到 DSH 插件页停用旧 `dsh-ai-collab`；本版本不会自动接管或迁移旧插件。
+- **只读运行观察 `telemetry`（仅内存，不是账单）**：运行诊断新增当前运行实例的观察数据。`telemetry.router` 含 `counts`（`evaluated`、`changed`、`kept`、`unresolvedWorkers`）与 `recent`（内存保留最近 20 条 `selected`/`kept`/`unresolved` 记录，界面显示最近 8 条；含时间、`preset`、`role`、`alias`、`from → to` 路由及可选原因）；`telemetry.guard` 含 `limits`（每子代理 200 步、并发 3、去重 600000ms、pending 15000ms）与 `counts`（`trackedChildren`、`pendingDelegations`、`budgetDenied`、`concurrencyDenied`、`duplicateDenied`）。未决 worker 仅标记为未被成本调度接管，不会自动改绑。所有观察只在内存，不持久化、不写入 Profile、不上传，插件重载、重新应用或 DSH 重启后清零；不读取真实账单、实际 token 或费用，不是 token/USD 预算、账单或审计账本，也不保存完整提示或会话全文。
+
+### Changed
+
+- **候选编辑器稳定行状态**：候选行改用仅存在于编辑器组件内存中的稳定 key 关联焦点、成本设置折叠等行内状态；在新增、删除、上移/下移或“设为主模型”后，状态跟随原候选而不是按当前下标错位。key 不写入配置 schema、导出 JSON 或候选回退顺序。
+- **提示词纪律强化**：共享预设规则补充“先锁定术语与验收标准、歧义先确认”“结论/路由/测试按当前实际记录核验，单测通过不等于 UI 或集成通过，发布前验证受影响的真实用户路径并如实报告未验证项”“协作按需、不空转轮询，收到完成通知先核对交付再继续、补做优先复用现有子代理”等要求；委派规则改为先做独立可做的工作，确实需要结果再调用 `wait_agent`，并强调实际读取文件/diff/测试输出后再验收。提示词只能降低风险，不能强制模型遵守或替代真实测试/E2E。
+
+### Fixed
+
+- **成本护栏父会话归一化**：`parentSession` 现在同时接受字符串 id 与带 `id` 或 `sessionId` 的对象形式，与运行时的父会话关联方式保持一致；修复对象形态导致的并发/等待统计偏差。护栏阈值与行为不变（受管子代理 200 请求步、同父并发 3、去重 600000ms、pending 15000ms），归一化不会放行额外子代理。
+
+### Changed
+
+- **无 schema 变更**：v1 JSON schema 与 beta.5 契约不变——候选仍位于 `models.<alias>.candidates`（1–3 项，主候选加最多两个备选），`costScheduler` 仍只有 `enabled`/`timezone`/`peak`/`roleTiers`，模式 `*Backups` 与全局 `costScheduler.candidates` 仍被拒绝。本版本仅增加可见性（共存提示、只读运行观察）、状态修复与提示/护栏归一化，不新增路由规则、不自动切换或抢回、不改变配额/成本调度语义。
+- 版本升级到 `1.0.0-beta.8`，保留 `1.0.0-beta.1`、`1.0.0-beta.2`、`1.0.0-beta.3`、`1.0.0-beta.4`、`1.0.0-beta.5`、`1.0.0-beta.6`、`1.0.0-beta.7` 的 CHANGELOG 历史、标签、Release 与资产；发行资产名与示例命令更新为 beta.8。`docs/RELEASE.md` 的手工验收新增旧新插件共存提示、仅内存 telemetry、稳定行状态与父会话归一化核对，并继续要求先单独推送 `main`、等待 `check.yml` 成功，再单独推送 `v1.0.0-beta.8` 标签，不移动旧标签、Release 或资产；首次发布脚本 `tools/publish.ps1` 仍仅用于历史 beta.1。
+- `verify.mjs` 的 CHANGELOG/RELEASE 历史保留检查加入 beta.7，并补充 beta.8 共存/telemetry/提示纪律/稳定行状态/父会话归一化与 README/SECURITY/docs 同步断言；同时保留并合并后端契约检查（提示词纪律标记、router/guard stats 初始与释放形状、runtime legacy/telemetry 来源）。`docs/RETROSPECTIVE.md` 纳入 npm 包文件清单；`tools/package.mjs` 动态核对 README 链接文档，无需硬编码版本。
+
 ## [1.0.0-beta.7] - 2026-12-17
 
 ### Fixed

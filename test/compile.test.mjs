@@ -1304,3 +1304,24 @@ test('defaults() returns fresh v1 defaults that match the public example and car
   assert.equal(/api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password/i.test(JSON.stringify(example)), false);
   assert.doesNotThrow(() => compile(second), 'public defaults must compile');
 });
+
+test('collaboration personas teach factual discipline without giving read-only/worker roles wait tools', () => {
+  const insert = insertOf(fresh(), { platform: 'win32' });
+  const persona = id => personaOf(findPreset(insert, id));
+  const shared = ['先锁定术语与验收标准', '单测通过不等于', '不凭相似名称', '协作按需', '不空转', '实际核对交付', '复用现有子代理'];
+  for (const id of ['relay-quality', 'relay-fast', 'relay-review', 'relay-worker', 'relay-critic']) {
+    const text = persona(id);
+    for (const token of shared) assert.ok(text.includes(token), id + ' persona must include discipline token ' + token);
+  }
+  for (const id of ['relay-quality', 'relay-fast']) {
+    const text = persona(id);
+    for (const token of ['wait_agent', 'send_message', '不要用连续', '不要反复新启子代理重做同一职责', '每次收到报告或完成通知', '真实用户路径', '未验证项']) {
+      assert.ok(text.includes(token), id + ' persona must include collaboration token ' + token);
+    }
+  }
+  for (const id of ['relay-review', 'relay-worker', 'relay-critic']) {
+    const text = persona(id);
+    assert.equal(text.includes('wait_agent'), false, id + ' persona must not mention wait_agent');
+    assert.equal(text.includes('send_message'), false, id + ' persona must not mention send_message');
+  }
+});

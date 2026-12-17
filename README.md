@@ -1,8 +1,8 @@
 # 模型协作中心 · dsh-model-relay
 
-`v1.0.0-beta.7` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
+`v1.0.0-beta.8` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
 
-> beta.7 紧急修复 beta.6 打开“模型协作中心”空白的渲染回归（三步进度条把 `aria-label` 属性对象误作 React child），并补充严格渲染回归测试。
+> beta.8 增加旧新协作插件共存提示与仅内存的运行观察，并修复候选编辑器在增删/排序后状态跟错候选的问题；配置 schema 与 beta.5 契约不变。完整复盘、已验证范围与仍待改进见 [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md)。
 
 模型协作中心是 DeepSeek Harness（DSH）的本地插件：把不同模型按角色组织成“接力”协作模式，在界面里管理模型别名、角色绑定与运行诊断，并核对当前会话实际使用的模型。它不提供模型，也不代理模型请求；模型接入、协议、凭据、沙箱与计费仍由 DSH 和你配置的提供商负责。
 
@@ -28,6 +28,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 - 旧工作区配置可从 `<工作区>/.dsh/skills/model-relay/relay.json` **复制**一份。打开新版，在首次打开时用**导入旧版 JSON** 选择该副本，只会进入**草稿预览**（未保存、未测试、未应用）；之后手动校验并按需保存/应用。全新配置的内置草稿支持仅一个自定义模式；非全新配置仍保留模式身份限制（不能移除已有模式或改变其角色）。
 - 当前任务仍在使用旧预设时，可以**暂留旧插件**：先在另一个 DSH Profile 中安装并验证新版。等现有任务完成、并保留备份后，再手动停用旧页面或旧独立插件，最后在新入口校验并应用。
 - **候选模型与成本调度只属于新版 `dsh-model-relay`。** 旧 `dsh-ai-collab`、旧窗口与旧预设不读取、不受 `models.<alias>.candidates` 或 `costScheduler` 控制；旧守卫仍是独立实现（早期版本可能为 15%，更新后为 5%/5%，以实际安装版本为准）。
+- **旧新插件共存只提示、不阻塞。** 插件检测旧 `dsh-ai-collab` 与仍在运行的旧 `collab-*` 预设（`runtime.legacy = {detected, presets}`），在概览与运行诊断提示可能并存两套入口或配额守卫。它不会自动停用、卸载或改写旧插件与旧预设，也不阻止新版保存、应用；**请先确认新版接力预设可用，再到 DSH 插件页手动停用旧 `dsh-ai-collab`**。
 - **beta.3 / beta.4 的预发布备选字段已被替换，不迁移。** 模式上的 `primaryBackups`、`executorBackups`、`helperBackups`、`reviewerBackups` 与成本调度的全局 `candidates` 均已弃用并被拒绝；请删除旧字段，把候选和有效成本配置到对应 `models.<alias>.candidates`。
 
 ## 安装
@@ -46,7 +47,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 其他来源：
 
-- **GitHub Release 压缩包**：标签 [`v1.0.0-beta.7`](https://github.com/3jsos/dsh-model-relay/releases/tag/v1.0.0-beta.7) 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.7.tgz` 与 `dsh-model-relay-1.0.0-beta.7.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
+- **GitHub Release 压缩包**：标签 [`v1.0.0-beta.8`](https://github.com/3jsos/dsh-model-relay/releases/tag/v1.0.0-beta.8) 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.8.tgz` 与 `dsh-model-relay-1.0.0-beta.8.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
 - **本地源码目录**（开发者）：把仓库的**绝对目录路径**填入**添加插件**。DSH 以链接方式使用目录；修改 `panel.js`、`panel.css` 或 `register.mjs` 后要运行 `node build.mjs`，并按需重新启用或重启 DSH。
 - **不要从 npm 安装**：包标记为 `private`，本版本不发布到 npm，也没有插件市场条目。
 
@@ -191,6 +192,15 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 安装成功、离线校验通过或界面显示已应用，都不等于模型调用一定成功；以真实请求结果和当前会话证据为准。
 
+## 运行观察（仅内存，只读展示）
+
+**运行诊断**显示本插件当前运行实例的观察数据；它们不持久化、不上传，也不读取真实账单、实际 token 用量或官方价目。插件重载、重新应用或 DSH 重启后清零，仅用于排查路由与护栏行为。
+
+- **实际路由决策**：`telemetry.router.counts` 统计 `evaluated`（已评估）、`changed`（已切换）、`kept`（保持原路由）、`unresolvedWorkers`（未决 worker）。内存保留最近 20 条 `selected` / `kept` / `unresolved` 记录（界面显示最近 8 条），含时间、`preset`、`role`、`alias` 与 `from → to` 路由。未决 worker 指共享主路由或无法辨认 executor/helper 的 `relay-worker`，成本调度不会接管；修复模式绑定或区分角色路由后重新验证。
+- **子代理预算统计**：`telemetry.guard.limits` 显示步数、并发、去重与 pending 等限制，`counts` 统计 `trackedChildren`（已跟踪子代理）、`pendingDelegations`（等待中委派）、`budgetDenied`（预算拒绝）、`concurrencyDenied`（并发拒绝）、`duplicateDenied`（重复拒绝）。这些是**请求次数与护栏计数**，不是 token 或 USD 预算，也不是账单。
+
+观察只展示计数与路由元数据，不保存完整提示或会话内容；调度与配额切换的既有优先级、状态仅内存和限制见下节与 [SECURITY.md](SECURITY.md)。
+
 ## 费用与隐私
 
 - **费用**：所有模型调用都计入你所配置提供商的额度与账单，包括子代理使用的模型。“测试连接”会发送真实请求，可能消耗额度或产生最低计费；推理令牌和请求开销以提供商为准。固定成本护栏的 200 请求步、调度的自定义单价/峰时倍率和预览都不是 USD 账单、实际 token 统计或费用上限，不能替代提供商的额度与账单。
@@ -244,4 +254,4 @@ node verify.mjs          # 清单/隐私扫描/确定性构建/零依赖/CLI 与
 node cli.mjs check       # 校验默认 examples/relay.json
 ```
 
-`npm test` 等价于 `node verify.mjs`，`npm run build` 等价于 `node build.mjs`。GitHub Actions 在 Ubuntu 和 Windows 的 Node 22 上做同样检查；发布前打包预检、`.tgz` 与 SHA-256 生成、标签发布、可选的 Windows 本机 Desktop 离线检查（`tools/check-desktop.ps1`，不属于 CI）以及本地测试流程见 [docs/RELEASE.md](docs/RELEASE.md)。安全边界与漏洞报告见 [SECURITY.md](SECURITY.md)，许可证为 [MIT](LICENSE)。
+`npm test` 等价于 `node verify.mjs`，`npm run build` 等价于 `node build.mjs`。GitHub Actions 在 Ubuntu 和 Windows 的 Node 22 上做同样检查；发布前打包预检、`.tgz` 与 SHA-256 生成、标签发布、可选的 Windows 本机 Desktop 离线检查（`tools/check-desktop.ps1`，不属于 CI）以及本地测试流程见 [docs/RELEASE.md](docs/RELEASE.md)。安全边界与漏洞报告见 [SECURITY.md](SECURITY.md)，beta.8 及此前问题的公开复盘与待验证项见 [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md)，许可证为 [MIT](LICENSE)。

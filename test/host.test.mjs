@@ -311,6 +311,11 @@ try {
   assert.equal(snap.runtime.active, false); assert.equal(snap.runtime.appliedActive, false); assert.equal(snap.runtime.draftActive, false)
   assert.equal(snap.runtime.foreign, false)
   assert.deepEqual(snap.runtime.presets, [])
+  assert.deepEqual(snap.runtime.legacy, { detected: false, presets: [] })
+  assert.deepEqual(snap.telemetry.router.counts, { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 0 })
+  assert.deepEqual(snap.telemetry.router.recent, [])
+  assert.deepEqual(snap.telemetry.guard.counts, { trackedChildren: 0, pendingDelegations: 0, budgetDenied: 0, duplicateDenied: 0, concurrencyDenied: 0 })
+  assert.equal(snap.telemetry.guard.limits.subagentMaxSteps, 200)
   assert.equal(stA.llmCalls, 0); assert.equal(stA.authBegins, 0); assert.equal(stA.guards.size, 0)
   let readJsonText = JSON.stringify(snap)
   for (const secret of ['must-not-pass', 'MAGPIE_KEY', 'credential-stored', storageRoot, 'alpha']) {
@@ -558,10 +563,31 @@ try {
   await applyForTest(ctxI)
   cleanup.push(() => disposeCtx(ctxI))
   let snapI = await read(ctxI)
-  assert.equal(snapI.runtime.foreign, true)
+  assert.equal(snapI.runtime.foreign, false, 'old @local/dsh-model-relay entry is legacy, not a foreign conflict')
+  assert.deepEqual(snapI.runtime.legacy, { detected: true, presets: [] })
   let resI = await ok(ctxI, { action: 'save', saveOnly: false, config: draftOf(), revision: snapI.revision })
-  assert.equal(resI.warn, true); assert.equal(ctxI._state.presets.size, 0)
-  pass('foreign relay-* preset and external host detection avoid replacement; explicit apply waits until clear')
+  assert.equal(resI.warn, undefined); assert.equal(ctxI._state.presets.size, 5, 'legacy editor hint does not block publishing')
+  assert.equal(ctxI._state.editorEntries.length, 1, 'legacy editor entry is left untouched')
+  snapI = await read(ctxI)
+  assert.equal(snapI.runtime.active, true); assert.equal(snapI.runtime.legacy.detected, true)
+  const profileLegacy = path.join(temp, 'profiles', 'legacy-collab')
+  const ctxLegacy = makeCtx({ profileDir: profileLegacy, storage: makeStorage(storageRoot, {}) })
+  await applyForTest(ctxLegacy)
+  cleanup.push(() => disposeCtx(ctxLegacy))
+  ctxLegacy._state.presets.set('collab-quality', { id: 'collab-quality', name: 'Legacy Quality', plugins: [] })
+  ctxLegacy._state.presets.set('collab-fast', { id: 'collab-fast', name: 'Legacy Fast', plugins: [] })
+  let snapLegacy = await read(ctxLegacy)
+  assert.deepEqual(snapLegacy.runtime.legacy, { detected: true, presets: ['collab-fast', 'collab-quality'] })
+  assert.equal(snapLegacy.runtime.foreign, false, 'legacy collab presets are not treated as foreign relay-* collisions')
+  const coexist = draftOf(); coexist.modes.quality.name = 'legacy coexist'
+  const resLegacy = await ok(ctxLegacy, { action: 'save', saveOnly: false, config: coexist, revision: snapLegacy.revision })
+  assert.equal(resLegacy.warn, undefined); assert.equal(ctxLegacy._state.presets.size, 7, 'new relay presets publish while old collab presets remain')
+  assert.equal(ctxLegacy._state.presets.has('collab-quality'), true, 'legacy presets are never auto-disabled')
+  assert.equal(ctxLegacy._state.presets.has('collab-fast'), true)
+  snapLegacy = await read(ctxLegacy)
+  assert.equal(snapLegacy.runtime.active, true); assert.equal(snapLegacy.approved, true)
+  assert.deepEqual(snapLegacy.runtime.legacy, { detected: true, presets: ['collab-fast', 'collab-quality'] })
+  pass('legacy collab presets and old local editor entries are detected non-blocking; foreign relay-* and command conflicts avoid replacement; explicit apply waits until clear')
 
   // 11. Foreign relay_status command survives plugin startup and blocks unsafe auto-restore.
   const profileD = path.join(temp, 'profiles', 'foreign-command')
@@ -692,8 +718,24 @@ try {
   const configJ = draftOf()
   configJ.instruction = 'PRIVATE-GLOBAL-INSTRUCTION-DO-NOT-LEAK'
   configJ.modes.quality.instruction = 'PRIVATE-MODE-INSTRUCTION-DO-NOT-LEAK'
+  configJ.costScheduler = { timezone: 'UTC' }
+  configJ.models.worker = { candidates: [
+    { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.2 },
+    { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high', tier: 3, price: 0.1 },
+  ] }
   await ok(ctxJ, { action: 'save', saveOnly: false, config: configJ, revision: snapJ.revision })
+  makeAgent(ctxJ, 'telemetry-agent', 'relay-fast', { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
   snapJ = await read(ctxJ)
+  assert.equal(snapJ.telemetry.router.counts.evaluated, 1)
+  assert.equal(snapJ.telemetry.router.counts.changed, 1)
+  assert.deepEqual(snapJ.telemetry.router.recent, [{
+    at: snapJ.telemetry.router.recent[0].at, kind: 'selected', preset: 'relay-fast', role: 'executor', alias: 'worker',
+    from: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+    to: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
+  }])
+  assert.equal(typeof snapJ.telemetry.router.recent[0].at, 'number')
+  assert.deepEqual(snapJ.telemetry.guard.limits, { subagentMaxSteps: 200, maxActiveChildrenPerParent: 3, duplicateWindowMs: 600000, pendingTtlMs: 15000 })
+  assert.deepEqual(snapJ.telemetry.guard.counts, { trackedChildren: 0, pendingDelegations: 0, budgetDenied: 0, duplicateDenied: 0, concurrencyDenied: 0 })
   assert.equal(snapJ.config.instruction, 'PRIVATE-GLOBAL-INSTRUCTION-DO-NOT-LEAK', 'human RPC read keeps full draft')
   assert.equal(snapJ.runtime.appliedActive, true); assert.equal(snapJ.runtime.draftActive, true)
   const tool = ctxJ._state.tools.get(CONFIG_TOOL)
@@ -717,7 +759,16 @@ try {
   assert.equal(toolRead.instructionsOmitted, true); assert.ok(toolRead.note.includes('instruction'))
   assert.equal(JSON.stringify(toolRead).includes('PRIVATE-'), false, 'instruction text must not enter model context or logs')
   assert.equal(toolRead.runtime.active, true); assert.equal(toolRead.runtime.draftActive, true)
+  assert.deepEqual(toolRead.runtime.legacy, { detected: false, presets: [] })
+  assert.deepEqual(toolRead.telemetry, snapJ.telemetry, 'tool read exposes the same safe telemetry snapshot')
+  assert.equal(JSON.stringify(toolRead).includes('telemetry-agent'), false, 'telemetry contains no agent ids')
   assert.equal('providers' in toolRead, false); assert.equal('diagnostic' in toolRead, false)
+  ctxJ._state.presets.set('collab-review', { id: 'collab-review', name: 'Legacy Review', plugins: [] })
+  const legacySnapJ = await read(ctxJ)
+  assert.deepEqual(legacySnapJ.runtime.legacy, { detected: true, presets: ['collab-review'] }); assert.equal(legacySnapJ.runtime.foreign, false)
+  const legacyToolRead = await tool.execute({ action: 'read' }, { signal: new AbortController().signal })
+  assert.deepEqual(legacyToolRead.runtime.legacy, legacySnapJ.runtime.legacy)
+  ctxJ._state.presets.delete('collab-review')
   assert.equal(JSON.stringify(toolRead).includes('must-not-pass'), false)
   const toolCheck = await tool.execute({ action: 'check', config: clone(defaults()) }, {})
   assert.deepEqual(toolCheck, { action: 'check', valid: true, warnings: [], staticOnly: true })
@@ -742,6 +793,13 @@ try {
   assert.equal(afterTool.revision, snapJ.revision); assert.equal(ctxJ._state.presets.size, 5)
   assert.equal(afterTool.runtime.draftActive, true)
   assert.equal(ctxJ._state.llmCalls, 0); assert.equal(ctxJ._state.authBegins, 0)
+  assert.deepEqual(afterTool.telemetry, snapJ.telemetry, 'read tool never mutates or consumes telemetry')
+  const republishConfigJ = clone(configJ); republishConfigJ.modes.quality.name = 'telemetry reset on republish'
+  const republishedJ = await ok(ctxJ, { action: 'save', saveOnly: false, config: republishConfigJ, revision: snapJ.revision })
+  assert.ok(republishedJ.message.includes('已保存并应用'))
+  snapJ = await read(ctxJ)
+  assert.deepEqual(snapJ.telemetry.router, { counts: { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 0 }, recent: [] }, 'successful republish clears cumulative router stats')
+  assert.deepEqual(snapJ.telemetry.guard.counts, { trackedChildren: 0, pendingDelegations: 0, budgetDenied: 0, duplicateDenied: 0, concurrencyDenied: 0 })
   pass('read-only dsh_relay_config exposes only read/check, omits instruction text, exact parameters, no secrets or mutation')
 
   // 15. Authenticated RPC envelope validation.
