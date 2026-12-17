@@ -37,6 +37,8 @@ const requiredFiles = [
   'lib/quota-guard.js',
   'lib/cost-guard.js',
   'lib/cost-router.js',
+  'lib/usage-ledger.js',
+  'lib/reference-filter.js',
   'locale/en.json',
   'locale/zh.json',
   'package.json',
@@ -44,7 +46,11 @@ const requiredFiles = [
   'test/quota-guard.test.mjs',
   'test/cost-guard.test.mjs',
   'test/cost-router.test.mjs',
+  'test/usage-ledger.test.mjs',
+  'test/relay-e2e.test.mjs',
+  'test/reference-filter.test.mjs',
   'tools/package.mjs',
+  'tools/check-relay-e2e.mjs',
   'verify.mjs',
 ]
 for (const relative of requiredFiles) {
@@ -57,6 +63,8 @@ assert.ok(libFiles.length > 0, 'lib/ must contain JavaScript runtime modules')
 assert.ok(libFiles.some((entry) => entry.name === 'quota-guard.js'), 'lib/ must include the quota guard runtime')
 assert.ok(libFiles.some((entry) => entry.name === 'cost-guard.js'), 'lib/ must include the cost guard runtime')
 assert.ok(libFiles.some((entry) => entry.name === 'cost-router.js'), 'lib/ must include the cost router runtime')
+assert.ok(libFiles.some((entry) => entry.name === 'usage-ledger.js'), 'lib/ must include the token usage ledger runtime')
+assert.ok(libFiles.some((entry) => entry.name === 'reference-filter.js'), 'lib/ must include the process-local @ reference candidate filter runtime')
 pass('required repository and runtime files are present')
 
 // Manifest contract. Keep npm publication disabled and runtime dependencies at zero.
@@ -98,6 +106,8 @@ const expectedFiles = [
 ]
 for (const entry of expectedFiles) assert.ok(pkg.files?.includes(entry), `package.json files must include ${entry}`)
 assert.ok(!pkg.files.some((entry) => entry === 'tools' || entry.startsWith('tools/') || entry.includes('check-desktop')), 'package.json files must exclude optional tools/check-desktop.* helpers')
+assert.ok(!pkg.files.some((entry) => entry === 'tools' || entry.startsWith('tools/') || entry.includes('check-relay-e2e')), 'package.json files must exclude the offline relay E2E checker tool')
+assert.ok(!pkg.files.some((entry) => entry === 'test' || entry.startsWith('test/') || entry.includes('.test.') || entry === 'verify.mjs' || entry === 'build.mjs' || entry === 'dist' || entry.startsWith('dist/')), 'package.json files must exclude tests, verify/build helpers, and dist outputs')
 for (const key of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'bundledDependencies', 'bundleDependencies']) {
   assert.ok(!pkg[key] || Object.keys(pkg[key]).length === 0, `package must not declare ${key}`)
 }
@@ -135,7 +145,10 @@ assert.ok(changelogText.includes('成本护栏') && changelogText.includes('cost
 assert.ok(changelogText.includes('Breaking Changes') && changelogText.includes('models.<alias>.candidates'), 'CHANGELOG must document the beta.5 candidate schema break')
 assert.ok(changelogText.includes('React child') && changelogText.includes('严格渲染回归测试'), 'CHANGELOG must document the beta.7 blank-render regression and strict render test')
 assert.ok(changelogText.includes('runtime.legacy') && changelogText.includes('telemetry.router') && changelogText.includes('telemetry.guard') && changelogText.includes('parentSession'), 'CHANGELOG must document beta.8 coexistence, telemetry, and parentSession normalization')
-for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3', '1.0.0-beta.4', '1.0.0-beta.5', '1.0.0-beta.6', '1.0.0-beta.7']) {
+assert.ok(changelogText.includes('autoRestore') && changelogText.includes('Token 用量') && changelogText.includes('usage-ledger') && changelogText.includes('check-relay-e2e'), 'CHANGELOG must document beta.9 opt-in autoRestore, token usage ledger/budget, and offline relay E2E checker')
+assert.ok(changelogText.includes('reference-filter') && changelogText.includes('sessionReferenceResolver') && changelogText.includes("header.origin === 'subagent'") && changelogText.includes('fail-open'), 'CHANGELOG must document beta.10 process-local @ reference candidate filter and fail-open scope')
+assert.ok(changelogText.includes('不是权限隔离') && changelogText.includes('prepare'), 'CHANGELOG must document beta.10 @ reference filter non-permission and prepare boundaries')
+for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3', '1.0.0-beta.4', '1.0.0-beta.5', '1.0.0-beta.6', '1.0.0-beta.7', '1.0.0-beta.8', '1.0.0-beta.9']) {
   assert.ok(changelogText.includes(`## [${historical}]`), `CHANGELOG must retain the ${historical} history entry`)
 }
 const releaseGuide = readText('docs/RELEASE.md')
@@ -143,7 +156,7 @@ const releaseTag = `v${pkg.version}`
 assert.ok(releaseGuide.includes('`' + releaseTag + '`'), 'docs/RELEASE.md must document the current tag')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz`), 'docs/RELEASE.md must document the current archive name')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz.sha256`), 'docs/RELEASE.md must document the current checksum name')
-for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3', 'v1.0.0-beta.4', 'v1.0.0-beta.5', 'v1.0.0-beta.6', 'v1.0.0-beta.7']) {
+for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3', 'v1.0.0-beta.4', 'v1.0.0-beta.5', 'v1.0.0-beta.6', 'v1.0.0-beta.7', 'v1.0.0-beta.8', 'v1.0.0-beta.9']) {
   assert.ok(releaseGuide.includes(historical), `docs/RELEASE.md must preserve historical tag ${historical}`)
 }
 assert.ok(releaseGuide.includes('候选编辑器') && releaseGuide.includes('模型别名'), 'docs/RELEASE.md must cover per-alias candidate editor manual acceptance')
@@ -154,11 +167,41 @@ assert.ok(releaseGuide.includes('costScheduler') && releaseGuide.includes('有�
 assert.ok(releaseGuide.includes('三步进度提示') && releaseGuide.includes('设为主模型') && releaseGuide.includes('添加备选') && releaseGuide.includes('分时成本设置（可选）') && releaseGuide.includes('新会话生效'), 'docs/RELEASE.md must cover beta.6 usability manual acceptance')
 assert.ok(releaseGuide.includes('打开空白回归') && releaseGuide.includes('严格渲染回归测试'), 'docs/RELEASE.md must cover beta.7 blank-render regression and strict render test')
 assert.ok(releaseGuide.includes('旧新插件共存') && releaseGuide.includes('telemetry.router') && releaseGuide.includes('telemetry.guard') && releaseGuide.includes('稳定行状态'), 'docs/RELEASE.md must cover beta.8 coexistence, telemetry, and stable-key manual acceptance')
+for (const token of ['autoRestore', '_usage', 'MODEL_RELAY_TOKEN_BUDGET', 'tools/check-relay-e2e.mjs', '等待与唤醒']) {
+  assert.ok(releaseGuide.includes(token), `docs/RELEASE.md must cover beta.9 capability/boundary: ${token}`)
+}
+for (const token of ['lib/reference-filter.js', 'test/reference-filter.test.mjs', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', 'prepare', '真实模型 E2E']) {
+  assert.ok(releaseGuide.includes(token), `docs/RELEASE.md must cover beta.10 @ reference filter capability/boundary: ${token}`)
+}
 const readmeText = readText('README.md')
 assert.ok(readmeText.includes('`v' + pkg.version + '`'), 'README.md must document the current version')
 assert.ok(readmeText.includes(`dsh-model-relay-${pkg.version}.tgz`), 'README.md must document the current archive name')
+for (const token of ['autoRestore', '_usage', 'MODEL_RELAY_TOKEN_BUDGET', 'tools/check-relay-e2e.mjs', '等待与唤醒']) {
+  assert.ok(readmeText.includes(token), `README.md must document beta.9 capability/boundary: ${token}`)
+}
+for (const token of ['reference-filter', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', 'prepare', '真实模型 E2E']) {
+  assert.ok(readmeText.includes(token), `README.md must document beta.10 @ reference filter capability/boundary: ${token}`)
+}
 const securityText = readText('SECURITY.md')
 assert.ok(securityText.includes('`v' + pkg.version + '`'), 'SECURITY.md must document the target version')
+for (const token of ['autoRestore', '_usage', 'MODEL_RELAY_TOKEN_BUDGET']) {
+  assert.ok(securityText.includes(token), `SECURITY.md must document beta.9 security boundary: ${token}`)
+}
+for (const token of ['reference-filter', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', 'prepare']) {
+  assert.ok(securityText.includes(token), `SECURITY.md must document beta.10 @ reference filter security boundary: ${token}`)
+}
+const providersGuide = readText('docs/PROVIDERS.md')
+assert.ok(providersGuide.includes('`v' + pkg.version + '`'), 'docs/PROVIDERS.md must document the target version')
+for (const token of ['autoRestore', '_usage', 'MODEL_RELAY_TOKEN_BUDGET']) {
+  assert.ok(providersGuide.includes(token), `docs/PROVIDERS.md must document beta.9 capability/boundary: ${token}`)
+}
+for (const token of ['reference-filter', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', 'prepare']) {
+  assert.ok(providersGuide.includes(token), `docs/PROVIDERS.md must document beta.10 @ reference filter capability/boundary: ${token}`)
+}
+const retrospectiveText = readText('docs/RETROSPECTIVE.md')
+for (const token of ['beta.10', 'reference-filter', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', '真实模型 E2E']) {
+  assert.ok(retrospectiveText.includes(token), `docs/RETROSPECTIVE.md must document beta.10 status/boundary: ${token}`)
+}
 const skillText = readText('skills/model-relay-config/SKILL.md')
 for (const field of ['candidates', 'tier', 'price', 'peakAware']) {
   assert.ok(skillText.includes(field), `config skill must describe per-alias candidate field ${field}`)
@@ -189,7 +232,7 @@ pass('bilingual locale metadata, example JSON, and icon resource checks')
 
 // The quota guard runtime and its defaults are part of the shipped contract.
 const quotaGuard = await import(pathToFileURL(absolute('lib/quota-guard.js')).href)
-for (const name of ['createQuotaGuard', 'computeQuotaPressure', 'openGuardStore', 'defaultGuardSettings']) {
+for (const name of ['createQuotaGuard', 'computeQuotaPressure', 'computeQuotaRecoveryHealth', 'openGuardStore', 'defaultGuardSettings', 'validateGuardSettings', 'attach']) {
   assert.equal(typeof quotaGuard[name], 'function', `lib/quota-guard.js must export ${name}()`)
 }
 assert.deepEqual(quotaGuard.defaultGuardSettings(), {
@@ -197,10 +240,107 @@ assert.deepEqual(quotaGuard.defaultGuardSettings(), {
   reserve5hPercent: 5,
   reserve7dPercent: 5,
   quotasPath: '~/.config/magpie/quotas.json',
+  autoRestore: false,
 })
 assert.deepEqual([...quotaGuard.GUARDED_PROVIDERS].sort(), ['magpie', 'magpie-responses'])
 assert.deepEqual({ ...quotaGuard.GUARD_FALLBACK }, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
-pass('quota guard runtime loads in-process with 5% defaults, guarded providers, and fixed fallback')
+// Legacy four-field clients still validate and default autoRestore to false; opt-in true stays explicit.
+const legacyGuardSettings = { enabled: true, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json' }
+assert.deepEqual(quotaGuard.validateGuardSettings(legacyGuardSettings), { ...legacyGuardSettings, autoRestore: false }, 'legacy guard settings must default autoRestore to false')
+assert.deepEqual(quotaGuard.validateGuardSettings({ ...legacyGuardSettings, autoRestore: true }), { ...legacyGuardSettings, autoRestore: true }, 'explicit autoRestore true must round-trip validation')
+for (const [name, value] of Object.entries({ GUARD_POLL_MS: 10000, GUARD_RESTORE_STABLE_MS: 60000, GUARD_RESTORE_MIN_SAMPLES: 2, GUARD_RESTORE_MAX_AGE_MS: 120000, GUARD_RESTORE_TIME_SKEW_MS: 5000 })) {
+  assert.equal(quotaGuard[name], value, `quota guard recovery constant ${name}`)
+}
+assert.equal(quotaGuard.computeQuotaRecoveryHealth({ 'codex/probe': { quota: { held: false, windows: [{ name: '5 hours', used: 20 }, { name: '7 days', used: 20 }] } } }, quotaGuard.defaultGuardSettings()), true, 'one non-held account strictly above both reserves proves recovery health')
+assert.equal(quotaGuard.computeQuotaRecoveryHealth({ 'codex/a': { quota: { held: false, windows: [{ name: '5 hours', used: 20 }, { name: '7 days', used: 99 }] } }, 'codex/b': { quota: { held: false, windows: [{ name: '5 hours', used: 99 }, { name: '7 days', used: 20 }] } } }, quotaGuard.defaultGuardSettings()), false, 'cross-account 5h/7d health must never be spliced for recovery')
+pass('quota guard runtime loads with 5% defaults, autoRestore false, legacy compatibility, guarded providers, fixed fallback, and single-account recovery contract')
+
+// The beta.10 process-local @ reference candidate filter is a shipped DSH 0.3.0-rc.3 contract.
+const referenceFilterModule = await import(pathToFileURL(absolute('lib/reference-filter.js')).href)
+for (const name of ['installReferenceFilter', 'createReferenceFilter']) {
+  assert.equal(typeof referenceFilterModule[name], 'function', 'lib/reference-filter.js must export ' + name + '()')
+}
+const refProbeRecords = [
+  { header: { id: 'self', origin: 'user' }, title: 'alpha self' },
+  { header: { id: 'normal-a', origin: 'user', parentSession: 'self' }, title: 'alpha normal A' },
+  { header: { id: 'sub-direct', origin: 'subagent', parentSession: 'self' }, title: 'alpha direct' },
+  { header: { id: 'sub-nested', origin: 'subagent', parentSession: 'sub-direct' }, title: 'alpha nested' },
+  { header: { id: 'normal-b', origin: 'user' }, title: 'alpha normal B' },
+  { header: { id: 'sub-other', origin: 'subagent', parentSession: 'other-root' }, title: 'alpha other' },
+  { header: { id: 'legacy-normal', origin: 'user', parentSession: 'old-root' }, title: 'beta legacy' },
+]
+function makeRefProbeResolver(sessionQuery) {
+  const calls = []
+  const resolver = {
+    config: { candidateLimit: 2 },
+    ctx: sessionQuery === undefined ? { sessionQuery: { async listSessions() { return refProbeRecords } } } : { sessionQuery },
+    async listCandidates(agent, query = '', limit = this.config.candidateLimit, signal) {
+      calls.push({ self: this, args: Array.from(arguments) })
+      if (signal && signal.aborted) {
+        const error = new Error('candidate discovery cancelled')
+        error.code = 'SESSION_REFERENCE_CANCELLED'
+        throw error
+      }
+      const rows = refProbeRecords
+        .filter(record => record.header.id !== agent.id)
+        .filter(record => !query || record.title.includes(query) || record.header.id.includes(query))
+        .slice(0, limit)
+        .map(record => ({ sessionId: record.header.id, displayTitle: record.title }))
+      this.last = rows
+      return rows
+    },
+    async remoteExportCandidates(agent, query, signal) {
+      const candidates = await this.listCandidates(agent, query, this.config.candidateLimit, signal)
+      return candidates.map(candidate => ({ ...candidate, mention: '@[' + candidate.displayTitle + ']' }))
+    },
+  }
+  return { resolver, calls, original: resolver.listCandidates }
+}
+const refProbeRuntime = { managedPresetFor(agent) { return agent && agent.managedPreset || null } }
+const refManagedProbe = makeRefProbeResolver()
+const refRelease = referenceFilterModule.installReferenceFilter(refManagedProbe.resolver, { runtime: refProbeRuntime })
+try {
+  const managedAgent = { id: 'self', managedPreset: 'relay-quality' }
+  const page = await refManagedProbe.resolver.listCandidates(managedAgent, 'alpha', 2)
+  const pageIds = page.map(candidate => candidate.sessionId)
+  assert.deepEqual(pageIds, ['normal-a', 'normal-b'], 'managed relay main must hide direct/nested/other subagents, keep order and refill the caller limit')
+  assert.ok(!pageIds.includes('self') && !pageIds.includes('sub-direct') && !pageIds.includes('sub-nested') && !pageIds.includes('sub-other'))
+  assert.ok(refManagedProbe.calls.some(call => call.args[2] > 2), 'refill must expand the original candidate limit after hidden rows consume the first page')
+  assert.equal(refManagedProbe.calls[0].args[0], managedAgent, 'original call must receive the requesting agent')
+  assert.equal(refManagedProbe.calls[0].args[1], 'alpha', 'original call must keep the query')
+  const remote = await refManagedProbe.resolver.remoteExportCandidates(managedAgent, '', undefined)
+  assert.deepEqual(remote.map(candidate => candidate.sessionId), ['normal-a', 'normal-b'], 'remote candidates must call through the wrapped this.listCandidates')
+  assert.deepEqual(remote.map(candidate => candidate.mention), ['@[alpha normal A]', '@[alpha normal B]'])
+  for (const untouched of [undefined, null, '', 'relay-worker', 'relay-critic']) {
+    const probe = makeRefProbeResolver()
+    const off = referenceFilterModule.installReferenceFilter(probe.resolver, { runtime: refProbeRuntime })
+    try {
+      const out = await probe.resolver.listCandidates({ id: 'self', managedPreset: untouched }, 'alpha', 2)
+      assert.equal(out, probe.resolver.last, 'non-relay/internal presets must keep original result identity')
+      assert.deepEqual(out.map(candidate => candidate.sessionId), ['normal-a', 'sub-direct'], 'non-relay/internal presets must stay unfiltered')
+    } finally {
+      off()
+    }
+    assert.equal(probe.resolver.listCandidates, probe.original, 'dispose must restore the original resolver method')
+  }
+  const failOpenProbe = makeRefProbeResolver({ async listSessions() { throw new Error('origin unavailable') } })
+  const offFailOpen = referenceFilterModule.installReferenceFilter(failOpenProbe.resolver, { runtime: refProbeRuntime })
+  try {
+    const out = await failOpenProbe.resolver.listCandidates(managedAgent, 'alpha', 2)
+    assert.deepEqual(out.map(candidate => candidate.sessionId), ['normal-a', 'sub-direct'], 'origin lookup failure must fail open to original candidates')
+  } finally {
+    offFailOpen()
+  }
+  assert.equal(failOpenProbe.resolver.listCandidates, failOpenProbe.original, 'dispose after fail-open must restore the original resolver method')
+} finally {
+  refRelease()
+}
+assert.equal(refManagedProbe.resolver.listCandidates, refManagedProbe.original, 'dispose must restore the original instance method')
+const hostRefSource = readText('index.js')
+for (const token of ["from './lib/reference-filter.js'", 'createReferenceFilter(ctx, { runtime: engine })', 'await referenceFilter.dispose()']) {
+  assert.ok(hostRefSource.includes(token), 'index.js must wire the process-local @ reference filter: ' + token)
+}
+pass('beta.10 process-local @ reference filter hides subagent candidates only for managed relay main presets, preserves limit/remote/order, delegates non-relay/worker/critic, fails open, and restores on dispose')
 
 // Per-alias model candidates are compiled in order and keep legacy shorthand configs unchanged.
 const compileModule = await import(pathToFileURL(absolute('lib/compile.mjs')).href)
@@ -292,6 +432,47 @@ assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', costC
 assert.equal(costRouterModule.chooseCandidate(costPolicyProbe, 'executor', [{ alias: 'onlyMissingPrice', tier: 3, route: { provider: 'p', model: 'free' } }], costProviders, peakAt), null, 'missing price does not participate in cost selection')
 pass('cost guard fixed limits and cost router per-alias peak/tie/role/missing-price selection contract')
 
+// The root-scoped token usage ledger and optional budget are shipped contracts.
+const usageLedgerModule = await import(pathToFileURL(absolute('lib/usage-ledger.js')).href)
+for (const name of ['createUsageLedger', 'openUsageLedgerStore', 'UsageLedgerStore', 'attach', 'defaultBudgetSettings', 'validateBudgetSettings', 'budgetRevisionOf', 'normalizeUsage', 'usageSampleOfEvent', 'usageRootKeyOf', 'usageSessionTagOf', 'createInitialUsageLedgerState', 'createUsageLedgerDomainSpec', 'parseUsageLedgerState']) {
+  assert.equal(typeof usageLedgerModule[name], 'function', 'lib/usage-ledger.js must export ' + name + '()')
+}
+assert.equal(usageLedgerModule.attach, usageLedgerModule.createUsageLedger, 'usage ledger attach alias must match createUsageLedger')
+assert.equal(usageLedgerModule.USAGE_LEDGER_DOMAIN_SUFFIX, '_usage', 'usage ledger uses its own _usage profile domain suffix')
+assert.equal(usageLedgerModule.TOKEN_BUDGET_ERROR_CODE, 'MODEL_RELAY_TOKEN_BUDGET', 'token budget uses the stable error code')
+assert.deepEqual({ ...usageLedgerModule.DEFAULT_BUDGET_SETTINGS }, { maxTokens: 0 }, 'budget defaults to 0 (observe only)')
+assert.deepEqual(usageLedgerModule.defaultBudgetSettings(), { maxTokens: 0 }, 'defaultBudgetSettings returns maxTokens 0')
+assert.notEqual(usageLedgerModule.defaultBudgetSettings(), usageLedgerModule.defaultBudgetSettings(), 'defaultBudgetSettings returns fresh objects')
+assert.deepEqual({ ...usageLedgerModule.USAGE_LEDGER_LIMITS }, { maxRoots: 100, maxSessionsPerRoot: 32 }, 'usage retention caps are 100 roots and 32 sessions per root')
+assert.equal(Object.isFrozen(usageLedgerModule.USAGE_LEDGER_LIMITS), true, 'USAGE_LEDGER_LIMITS must be frozen')
+assert.deepEqual(usageLedgerModule.createInitialUsageLedgerState(), { format: 1, settings: { maxTokens: 0 }, roots: {} }, 'initial ledger state has format 1, maxTokens 0, and no roots')
+assert.deepEqual(usageLedgerModule.validateBudgetSettings({ maxTokens: 0 }), { maxTokens: 0 }, 'budget validation accepts 0')
+assert.deepEqual(usageLedgerModule.validateBudgetSettings({ maxTokens: 150 }), { maxTokens: 150 }, 'budget validation accepts positive safe integers')
+for (const bad of [null, {}, { maxTokens: -1 }, { maxTokens: 1.5 }, { maxTokens: '10' }, { maxTokens: true }, { maxTokens: Number.MAX_SAFE_INTEGER + 1 }, { maxTokens: 0, extra: true }]) {
+  assert.throws(() => usageLedgerModule.validateBudgetSettings(bad), error => error instanceof usageLedgerModule.BudgetSettingsError && error.code === 'INVALID_BUDGET_SETTINGS', 'invalid budget settings must be rejected by whitelist validation')
+}
+assert.throws(() => usageLedgerModule.parseUsageLedgerState({ format: 1, settings: { maxTokens: 0 }, roots: {}, extra: true }), 'stored ledger state rejects unknown top-level fields')
+assert.throws(() => usageLedgerModule.parseUsageLedgerState({ format: 1, settings: { maxTokens: 0, extra: 1 }, roots: {} }), 'stored ledger settings reject unknown fields')
+const usageProbe = usageLedgerModule.normalizeUsage({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 3, cacheWriteTokens: 2, reasoningTokens: 1, totalTokens: 22 })
+assert.equal(usageProbe.ok, true, 'valid provider TokenUsage normalizes')
+assert.equal(usageProbe.usage.totalTokens, 22, 'reported totalTokens is authoritative')
+assert.equal(usageProbe.usage.unattributedTokens, 3, 'total above itemized buckets becomes unattributedTokens')
+assert.equal(usageProbe.usage.reasoningTokens, undefined, 'reasoning is never added as a separate bucket')
+const hostUsageInterface = readText('index.js')
+assert.ok(hostUsageInterface.includes('createUsageLedger'), 'host must attach the usage ledger')
+assert.ok(hostUsageInterface.includes("input.action === 'budgetSave'"), 'host RPC must support budgetSave')
+assert.ok(hostUsageInterface.includes('usageLedger: usageLedgerView(session)'), 'host read snapshot must expose session-scoped usageLedger')
+pass('usage ledger exports, _usage domain, default maxTokens 0, strict whitelist validation, retention 100/32, reporting buckets, and host budgetSave interface')
+// The offline relay E2E checker is a repository test tool, not a runtime dependency or shipped file.
+const relayE2ESource = readText('tools/check-relay-e2e.mjs')
+assert.ok(relayE2ESource.includes('Usage: node tools/check-relay-e2e.mjs --root <session-dir-or-file> --child <session-dir-or-file> --phrase <random-phrase>'), 'tools/check-relay-e2e.mjs must document its actual CLI usage')
+assert.ok(relayE2ESource.includes('Offline validation of a real relay-quality -> relay_quick -> relay-worker run.'), 'tools/check-relay-e2e.mjs must state its offline validation scope')
+const relayE2EModule = await import(pathToFileURL(absolute('tools/check-relay-e2e.mjs')).href)
+assert.equal(relayE2EModule.SCHEMA, 'dsh-model-relay/e2e-v1', 'relay E2E report schema')
+assert.equal(typeof relayE2EModule.verifyRelayE2E, 'function', 'tools/check-relay-e2e.mjs must export verifyRelayE2E()')
+assert.equal(typeof relayE2EModule.parseCliArgs, 'function', 'tools/check-relay-e2e.mjs must export parseCliArgs()')
+assert.ok([...relayE2EModule.ALLOWED_ROOT_TOOLS].includes('wait_agent'), 'relay E2E checker must accept wait_agent as a collaboration control')
+pass('offline relay E2E checker exists, exports its verifier, documents CLI usage, and stays outside the shipped package')
 // Cost-controlled presets carry fixed compaction/pruner defaults; costScheduler compiles and validates without global candidates.
 const compiledInsert = compileModule.compile(cloneExample())[0].insert
 assert.equal(Object.hasOwn(compiledInsert[0].config, 'costScheduler'), false, 'legacy/default config must not add costScheduler')
@@ -322,9 +503,19 @@ for (const presetId of ['relay-quality', 'relay-fast', 'relay-review', 'relay-wo
     for (const token of ['wait_agent', 'send_message', '不要反复新启子代理重做同一职责', '真实用户路径', '未验证项']) {
       assert.ok(prefix.includes(token), presetId + ' persona must include collaboration discipline token ' + token)
     }
+    for (const token of [
+      '等待与唤醒', '优先直接结束当前轮次', '自动把完成通知投递到你的下一步输入并唤醒空闲父代理', '仅父代理在线时递送',
+      '不要用 list_agents、短 wait_agent 或 sleep 反复轮询', '不要用连续 `wait_agent` 空转轮询',
+      '只有必须在同一轮次或同一次工具调用内收齐结果时，才调用 `wait_agent`', 'timeout_ms`（10000–3600000 的整数',
+      '`{timedOut:false}` 后立即结束等待和本次代码执行', '只返回是否超时，不返回正文也不消费输入', '不能据此宣称子代理成功',
+      '若超时或本宿主未自动递送完成通知，改用一次长阻塞', '核对 list_agents、实际工具记录与交付物，收齐全部结果，不丢结果',
+    ]) {
+      assert.ok(prefix.includes(token), presetId + ' persona must include DSH 0.3.0-rc.3 waiting guidance: ' + token)
+    }
   } else {
     assert.equal(prefix.includes('wait_agent'), false, presetId + ' must not mention wait_agent')
     assert.equal(prefix.includes('send_message'), false, presetId + ' must not mention send_message')
+    assert.equal(prefix.includes('优先直接结束当前轮次'), false, presetId + ' must not mention waiting for child results without delegation tools')
   }
 }
 const routerStatsProbe = costRouterModule.createCostRouter({}, { now: () => 123 })
@@ -341,7 +532,7 @@ assert.ok(runtimeSource.includes('costAliasFor'), 'runtime must expose candidate
 const hostSourceForTelemetry = readText('index.js')
 assert.ok(hostSourceForTelemetry.includes('telemetrySnapshot()'), 'host readSnapshot must expose safe telemetry snapshot')
 assert.ok(hostSourceForTelemetry.includes('legacySnapshot(status)'), 'host readSnapshot must expose legacy hint')
-pass('beta.8 prompt discipline markers, legacy coexistence fields, and in-memory telemetry stats shape')
+pass('beta.8 legacy coexistence/telemetry and beta.9 DSH 0.3.0-rc.3 waiting guidance markers, with no wait teaching in read-only/worker/critic personas')
 const costConfig = cloneExample()
 costConfig.costScheduler = {
   enabled: true,
@@ -511,6 +702,12 @@ const testFiles = fs.existsSync(testDirectory)
 assert.ok(testFiles.length > 0, 'test/ must contain at least one *.test.mjs module')
 assert.ok(testFiles.includes('quota-guard.test.mjs'), 'test/quota-guard.test.mjs must exist and be loaded by verify.mjs')
 assert.match(readText('test/quota-guard.test.mjs'), /from\s+['"]node:test['"]/, 'test/quota-guard.test.mjs must use node:test')
+assert.ok(testFiles.includes('usage-ledger.test.mjs'), 'test/usage-ledger.test.mjs must exist and be loaded by verify.mjs')
+assert.match(readText('test/usage-ledger.test.mjs'), /from\s+['"]node:test['"]/, 'test/usage-ledger.test.mjs must use node:test')
+assert.ok(testFiles.includes('relay-e2e.test.mjs'), 'test/relay-e2e.test.mjs must exist and be loaded by verify.mjs')
+assert.match(readText('test/relay-e2e.test.mjs'), /from\s+['"]node:test['"]/, 'test/relay-e2e.test.mjs must use node:test')
+assert.ok(testFiles.includes('reference-filter.test.mjs'), 'test/reference-filter.test.mjs must exist and be loaded by verify.mjs')
+assert.match(readText('test/reference-filter.test.mjs'), /from\s+['"]node:test['"]/, 'test/reference-filter.test.mjs must use node:test')
 for (const name of testFiles) {
   await import(pathToFileURL(path.join(testDirectory, name)).href)
   pass(`loaded test/${name} in-process`)

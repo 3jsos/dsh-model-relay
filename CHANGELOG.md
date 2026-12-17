@@ -2,6 +2,46 @@
 
 本项目的版本号和变更记录遵循 [Semantic Versioning](https://semver.org/) 与 [Keep a Changelog](https://keepachangelog.com/) 的约定。
 
+## [1.0.0-beta.10] - 2026-12-17
+
+> **验收状态（2026-12-17）：** beta.10 是本地候选，已在本机 Desktop profile 从本地 beta.10 tgz 安装并应用（`application: applied`）：`list_bundles` 显示 `dsh-model-relay` 1.0.0-beta.10 且 enabled/installed 均为 true，旧 `@local/dsh-ai-collab` 停用，`selectedDefault` 仍为 `relay-quality`，`dsh_relay_config read` 显示 `runtime.active`/`appliedActive` 为 true、`legacy.detected` 为 false。已完成一次真实 UI 的只读核对：新开会话的预设下拉只显示内置模式与新版接力预设；在空输入框仅键入 `@` 后，引用菜单分组为“文件与文件夹”“对话”“插件”，未出现“子智能体”会话分组，未出现 `origin=subagent` 的会话候选（菜单 50 条对话候选均对应非 subagent 根会话；磁盘上 241 个 `origin=subagent` 会话中有标题者无一出现），普通根会话与文件引用仍可见；“插件”分组仍列出已安装插件入口。验证后已清空输入并退出草稿，未发送消息、未发起模型请求。真实模型 E2E 尚未验证/未通过，其他手工核对项仍未验收；未发布到 npm。GitHub 发布由标签 `v1.0.0-beta.10` 的 Release 工作流生成，发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。
+>
+> beta.10 基于上一本地候选 beta.9（未安装、未发布，本地打包产物仅作历史保留），沿用 beta.9 的变更与离线回放说明（见下）；下文“已实现”只指代码与离线测试覆盖的机制，真实模型 E2E 与其余手工验收仍未通过。
+
+### Added
+
+- **接力主对话的 @ 引用候选隐藏子代理会话（`lib/reference-filter.js`）**：新增 DSH `0.3.0-rc.3` 的 Host 侧 process-local 适配，通过 `ctx.inject(['sessionReferenceResolver'], ...)` 跟随服务生命周期并包装该实例的 `listCandidates`。仅当 `runtime.managedPresetFor(agent)` 返回本插件托管的接力主预设（排除 `relay-worker`、`relay-critic`）时，过滤 `header.origin === 'subagent'` 的候选，覆盖直接、嵌套及其他会话的子代理；保留排序、查询、自身排除、`limit` 重填与取消。普通非接力会话、内部 `relay-worker` / `relay-critic` 与未托管预设直接委托原方法，不额外查询来源。来源查询不可用、同步抛错、异步拒绝、返回非数组或结构无效时 fail-open 返回原候选；真实候选错误与取消继续传播。`Remote('candidates')` → `remoteExportCandidates` 动态调用 `this.listCandidates`，同样经过包装。`dispose` 或服务替换恢复原方法；重复安装/释放以引用计数共享同一包装，释放是幂等的。
+- **范围与安全边界**：只改变本插件进程内的 @ 引用候选列表，不删除或修改任何会话，不阻止手动输入 mention、拖拽引用、已有引用或 `prepare` 内容（本实现未处理这些路径），**不是权限隔离**。依赖 DSH `0.3.0-rc.3` 的 `sessionReferenceResolver`、`sessionQuery` 与 gateway 结构，属于插件进程内适配，DSH 升级后需重新验证。
+- **离线测试**：新增 `test/reference-filter.test.mjs`（10 个顶层测试、含子测试共 27 个通过），覆盖托管主模式隐藏直接/嵌套/其他会话子代理、普通会话与 worker/critic 原方法委托、排序/查询/自身排除/limit 重填、Remote 候选调用链、来源查询失败 fail-open、候选错误传播、取消、幂等安装与释放恢复；`test/host.test.mjs` 19 段通过。
+
+### Changed
+
+- **文档与版本**：版本升级至 `1.0.0-beta.10`，保留 beta.1–beta.9 的 CHANGELOG 历史与既有 beta.8/beta.9 本地打包产物；更新 README、SECURITY、docs/RELEASE.md、docs/PROVIDERS.md 与 docs/RETROSPECTIVE.md（以 beta.10 补充说明标注，不改写历史条目），说明新过滤的适用范围、fail-open 行为、非权限隔离边界及 DSH 升级重验要求。beta.10 是本地候选，已在本机 Desktop profile 本地安装验证，真实 UI 仅完成只读核对，真实模型 E2E 与其余手工验收仍未通过；未发布到 npm，GitHub 发布由标签 `v1.0.0-beta.10` 的 Release 工作流生成，发布状态与资产以 GitHub Releases 为准；beta.9 的前次本地候选产物仅作历史保留，不代表已发布标签或 Release。
+- **验证与打包检查**：`verify.mjs` 的必需文件、运行时检查、测试白名单、版本历史与文档断言加入 `lib/reference-filter.js`、`test/reference-filter.test.mjs`、beta.9 历史保留及 beta.10 过滤契约与边界；新运行时探针校验托管主模式过滤、limit 重填、Remote 路径、非接力/worker/critic 委托、来源查询失败 fail-open、原方法恢复及 Host 接线。`tools/package.mjs` 将 `lib/reference-filter.js` 加入必需输入，并确认 `test/`、`verify.mjs`、`build.mjs`、`dist/` 与 `tools/` 不进入包文件；`package.json` 保留 `files` 规则，`lib` 自动包含新模块，版本为 `1.0.0-beta.10`。
+
+## [1.0.0-beta.9] - 2026-12-17
+
+> **验收状态：** beta.9 为本地候选，尚未安装或发布，未做安装后的在线验证。已安装 beta.8 的一次真实测试验证了委派、子回复和通知入队；详见本地验收报告，以父会话最终完成为通过条件。beta.9 已用此前的两条真实用量离线回放，非在线验收。下文“已实现”指代码、离线测试与上述离线回放覆盖的机制。
+
+### Added
+
+- **Token 用量账本与每受管 root 预算（默认关闭拦截）**：新增 `lib/usage-ledger.js` 与独立的 Profile `_usage` 存储域。账本只汇总受管接力树（顶层受管 root 及其 `relay-worker` / `relay-critic` 后代）的 DSH 报告 `TokenUsage`（`assistant/message` 的 `data.usage` 或最后一个 `usage` 流式块、`assistant/attempt` 的最后一个 `usage` 流式块），按 main/worker/critic 与 input/output/cacheRead/cacheWrite 分桶；reasoning 是输出子集不重复相加，`totalTokens` 优先且超出分项部分记 `unattributedTokens`；同会话同 `turn`/`step` 的后到用量结算替换旧贡献，`llm/retry-started` 开启新尝试累加，按 `seq` 去重并持久化。缺失/无效报告只记 `missing`/`incomplete`，不伪造用量。全局 `maxTokens` 默认 `0`（仅观测）；大于 0 时同一上限独立适用于每个受管 root，达到后该 root 的主代理、worker、critic 在下一次 `agent/pre-step` 以 `MODEL_RELAY_TOKEN_BUDGET` 拒绝请求。只在下一次请求前检查，在途、并发、重试仍可能超额；非受管会话不受影响，不记录或推算金额（`cost: null`），不按相对权重折算。`read` 快照新增 `usageLedger`，`budgetSave` 以修订号 CAS 保存且不改变接力配置；重新应用配置不清零、重载保留。留存上限 **100 个 root、每 root 32 个会话条目**，按最久未触碰淘汰；root 淘汰后旧会话恢复从空账本开始（可绕过原预算），会话淘汰置 `trimmed: true` 且重放去重不再保证。存储不可用时为只读内存观测且不能保存新预算。
+- **配额守卫可选自动回升（`autoRestore` 默认 `false`）**：新增设置字段 `autoRestore`；缺省为 `false`，兼容旧四字段客户端，且旧客户端保存四字段时不会关闭已显式开启的状态。仅当本守卫自己把受保护 Magpie Codex 降级到别名备选或固定兜底时，才可能回升同一原路由：当前选择与 `model/selection` 锚点未检测到手动、外部或成本调度事件改写（改走再改回也作废），预设、原 provider、角色候选链、守卫/成本策略未变；同一个非 `held` 的 `codex/*` 账号的 5 小时与 7 天剩余都严格高于各自阈值，带时区的可信更新时间（`quota.readAt` 存在时只认它，否则用 `entry.at`）在允许 5 秒偏差、不超前 5 秒且不超 120 秒范围内，同一账号有**两次不同的更新时间观察且首次与最后一次新鲜观察跨至少 60 秒**。轮询/状态只累计恢复健康、不主动回升（超阈值时仍可能触发降级），仅 `agent/pre-step` 同步复核后切回一次；超阈值、快照缺失/无效、账号/时间源/链/策略变化、agent 释放等会清零稳定进度，实际改变守卫设置会清空待恢复状态。待恢复状态、`pendingRestores` 与 `lastRestore` 只在当前进程内存；`view` 补充 `lastRestore` 与 `pendingRestores`。
+- **离线接力 E2E 记录检查工具与夹具测试**：新增 `tools/check-relay-e2e.mjs` 与 `test/relay-e2e.test.mjs`。该脚本仅用于开发/验收，**不随 npm 包分发**，只读显式传入的已保存 DSH v4 记录（JSONL、多帧 zstd 或会话目录），不联网、不调用模型、不读凭据、不写 Profile、不安装；输出脱敏 JSON 并核对最小 `relay-quality → relay_quick → relay-worker` 链、真实工具调用/激活/目录与结算通知、worker 无工具且精确回复短语、根最终回复及等待路径（`wait_agent` / `native-auto-wake` / `in-turn-delivery`）。它只对显式传入的已保存记录做离线核对，不替代安装后的在线验证；beta.9 状态见上。
+- **离线测试覆盖**：新增 `test/usage-ledger.test.mjs`，并扩充配额守卫 `autoRestore`、成本路由与配额守卫协作、等待提示等测试；全部由 `verify.mjs` 在同一进程加载。
+
+### Changed
+
+- **成本调度换档与手动选择保护**：调度器记录自身写入后的 `model/selection` 事件锚点；检测到额外事件（包括手动改走后改回原路由）时放弃对该 agent 的接管。恢复（resume）、清理或压缩后加载的会话保留持久选择，不会仅因加载被重新调度；真实宿主仅 `startup` 新建事件可首次接管。`price` 明确为相对权重而非金额，成本策略变化会使相关自动回升失效；成本调度仍不读取 Token 账本或真实账单。
+- **等待与唤醒提示**：`relay-quality` / `relay-fast` 提示词改为遵循 DSH `0.3.0-rc.3` 宿主语义：优先直接结束当前轮次等待运行时自动投递完成通知并唤醒空闲父代理（仅父代理在线时）；只有必须在同一轮次/同一次工具调用收齐结果时，才单次调用带足量 `timeout_ms`（10000–3600000 的整数）的 `wait_agent`；收到 `{timedOut:false}` 后立即结束等待与代码执行；明确 `wait_agent` 只返回是否超时、不返回正文也不消费输入，不能据此宣称成功；超时或未自动递送时改用一次长阻塞并核对 `list_agents`、实际工具记录与交付物。只读审阅、worker、critic 不教导 `wait_agent`。
+- **文档与版本**：版本升级至 `1.0.0-beta.9`，保留 beta.1–beta.8 的 CHANGELOG、标签与 Release 历史说明；README、SECURITY、docs/RELEASE.md、docs/PROVIDERS.md 与 docs/RETROSPECTIVE.md（以 beta.9 补充标注历史条目）同步说明 `autoRestore` 默认关闭与限制、Token 账本/预算的每 root 语义与留存/超额/缺用法边界、相对权重非金额、成本调度手动保护、等待策略及 `tools/check-relay-e2e.mjs` 实际用法，并统一记录 beta.9 的本地候选/离线回放验收状态与 beta.8 已安装真实测试的适用范围。
+- **验证与打包检查**：`verify.mjs` 的必需文件、运行时检查、文档/历史断言加入 `lib/usage-ledger.js`、`test/usage-ledger.test.mjs`、`test/relay-e2e.test.mjs`、`tools/check-relay-e2e.mjs`，校验默认 `autoRestore: false` 与旧四字段兼容、默认 `maxTokens: 0`、`_usage` 域、100/32 留存、严格预算白名单、`MODEL_RELAY_TOKEN_BUDGET`、`budgetSave`/`usageLedger` 接口、等待提示和离线脚本 CLI 用法；保留原有 beta.1–beta.8 及运行时/打包断言。`tools/package.mjs` 将 `lib/usage-ledger.js` 加入必需输入，并确认 `tools/`（含 `check-desktop`、`check-relay-e2e`）不进入 npm 包。
+
+### Security
+
+- **账本数据最小化与边界**：`_usage` 只保存哈希化 root/会话标签、数值桶、缺失计数、`lastSeq`、时间与全局 `maxTokens` 设置，不保存提示、回复、模型、提供商、凭据或原始会话 id，不上传；RPC 诊断只返回当前会话所属 root，模型只读工具不返回 `usageLedger`。留存有界且 root 淘汰可导致旧会话预算从零开始；Token 预算是下一步前拦截而非实时硬上限，不能替代提供商账单额度。
+- **自动回升的保守边界**：默认关闭，只在守卫能证明 fallback、事件锚点、策略/链/provider 与同一账号新鲜度均满足时于 pre-step 触发；不抢回手动或外部选择，待恢复状态不持久化。所有新增检查只读本地状态/存储，不增加网络、模型调用或凭据访问。
+
 ## [1.0.0-beta.8] - 2026-12-17
 
 ### Added

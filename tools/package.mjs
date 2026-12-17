@@ -87,8 +87,11 @@ const requiredFiles = [
   'cli.mjs',
 ]
 if (!Array.isArray(pkg.files)) fail('package.json files must be an array')
-if (pkg.files.some((entry) => typeof entry === 'string' && (entry === 'tools' || entry.startsWith('tools/') || entry.includes('check-desktop')))) {
-  fail('optional tools/check-desktop.* helpers are not part of the npm package')
+if (pkg.files.some((entry) => typeof entry === 'string' && (entry === 'tools' || entry.startsWith('tools/') || entry.includes('check-desktop') || entry.includes('check-relay-e2e')))) {
+  fail('optional tools/ helpers (check-desktop, check-relay-e2e) are not part of the npm package')
+}
+if (pkg.files.some((entry) => typeof entry === 'string' && (entry === 'test' || entry.startsWith('test/') || entry.includes('.test.') || entry === 'verify.mjs' || entry === 'build.mjs' || entry === 'dist' || entry.startsWith('dist/')))) {
+  fail('tests, verify/build helpers, and local dist outputs are not part of the npm package')
 }
 for (const required of requiredFiles) {
   if (required === 'lib') {
@@ -104,8 +107,10 @@ const requiredOnDisk = [
   'index.js',
   'lib/compile.mjs',
   'lib/quota-guard.js',
+  'lib/usage-ledger.js',
   'lib/cost-guard.js',
   'lib/cost-router.js',
+  'lib/reference-filter.js',
   'client.js',
   'icon.svg',
   'cordis.patch.yml',

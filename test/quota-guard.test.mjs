@@ -7,6 +7,7 @@ import path from 'node:path'
 import {
   attach,
   computeQuotaPressure,
+  computeQuotaRecoveryHealth,
   createGuardDomainSpec,
   createQuotaGuard,
   defaultGuardSettings,
@@ -15,6 +16,9 @@ import {
   GUARD_DOMAIN_SUFFIX,
   GUARD_FALLBACK,
   GUARD_POLL_MS,
+  GUARD_RESTORE_MIN_SAMPLES,
+  GUARD_RESTORE_MAX_AGE_MS,
+  GUARD_RESTORE_STABLE_MS,
   GUARDED_PROVIDERS,
   GuardSettingsError,
   guardRevisionOf,
@@ -233,7 +237,7 @@ function makeAgent({
   selection = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
   id, ctx, roleChain, roleSlot = 'primary',
 } = {}) {
-  const state = { selection: selection ? { ...selection } : undefined, selected: [] }
+  const state = { selection: selection ? { ...selection } : undefined, selected: [], events: [] }
   const agent = {
     id: id ?? 'guard-agent-' + nextId(),
     managedPreset,
@@ -242,12 +246,16 @@ function makeAgent({
     ctx: { presetId: managedPreset },
     session: {
       header: { agentPreset: managedPreset },
-      snapshotEvents: () => [],
+      snapshotEvents: () => state.events,
       requestHeader: () => ({ config: state.selection }),
     },
     model: {
       current: () => state.selection ? { ...state.selection } : undefined,
-      select(next) { state.selection = { ...next }; state.selected.push({ ...next }) },
+      select(next) {
+        state.selection = { ...next }
+        state.selected.push({ ...next })
+        state.events.push({ type: 'model/selection', data: { ...next } })
+      },
     },
   }
   if (ctx) ctx._state.agents.push(agent)
@@ -293,10 +301,14 @@ test('guard constants and default settings match the fixed contract', () => {
     reserve5hPercent: 5,
     reserve7dPercent: 5,
     quotasPath: '~/.config/magpie/quotas.json',
+    autoRestore: false,
   })
   assert.deepEqual([...GUARDED_PROVIDERS], ['magpie-responses', 'magpie'])
   assert.deepEqual(GUARD_FALLBACK, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
   assert.equal(GUARD_POLL_MS, 10000)
+  assert.equal(GUARD_RESTORE_STABLE_MS, 60000)
+  assert.equal(GUARD_RESTORE_MIN_SAMPLES, 2)
+  assert.equal(GUARD_RESTORE_MAX_AGE_MS, 120000)
   assert.equal(QUOTA_FILE_MAX_BYTES, 2 * 1024 * 1024)
   assert.equal(typeof attach, 'function')
   assert.deepEqual(defaultGuardSettings(), defaultGuardSettings())
@@ -592,6 +604,10 @@ test('empty, no-codex and unrecognised window data are invalid/fail-open; all ex
 test('settings validation is strict and never echoes submitted values', () => {
   const valid = validSettings()
   assert.deepEqual(validateGuardSettings(valid), valid)
+  const legacy = { ...valid }
+  delete legacy.autoRestore
+  assert.deepEqual(validateGuardSettings(legacy), { ...legacy, autoRestore: false }, 'legacy four-field payload defaults autoRestore to false')
+  assert.equal(validateGuardSettings({ ...valid, autoRestore: true }).autoRestore, true)
   const invalidValues = [
     null, undefined, [], 'text', 3,
     (({ enabled, ...rest }) => rest)(valid),
@@ -612,6 +628,9 @@ test('settings validation is strict and never echoes submitted values', () => {
     { ...valid, quotasPath: 'line\nbreak' },
     { ...valid, quotasPath: 'tab\there' },
     { ...valid, quotasPath: null },
+    { ...valid, autoRestore: 'true' },
+    { ...valid, autoRestore: 1 },
+    { ...valid, autoRestore: null },
   ]
   for (const value of invalidValues) {
     assert.throws(() => validateGuardSettings(value), error => {
@@ -701,15 +720,17 @@ test('stored record migration defaults missing fields to 5/5/enabled and is prot
   assert.deepEqual(parseGuardState({ format: 1 }), { format: 1, settings: defaultGuardSettings() })
   assert.deepEqual(parseGuardState({ format: 1, settings: { enabled: false } }), {
     format: 1,
-    settings: { enabled: false, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json' },
+    settings: { enabled: false, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json', autoRestore: false },
   })
   assert.equal(parseGuardState({ format: 1, settings: { reserve7dPercent: 12 } }).settings.reserve5hPercent, 5)
   assert.equal(parseGuardState({ format: 1, settings: { reserve7dPercent: 12 } }).settings.reserve7dPercent, 12)
   for (const bad of [null, [], 'x', {}, { format: 2 }, { format: 1, settings: null }, { format: 1, settings: [] },
     { format: 1, settings: { enabled: 'yes' } }, { format: 1, settings: { reserve5hPercent: 101 } },
-    { format: 1, settings: { reserve7dPercent: 1.5 } }, { format: 1, settings: { quotasPath: '' } }]) {
+    { format: 1, settings: { reserve7dPercent: 1.5 } }, { format: 1, settings: { quotasPath: '' } },
+    { format: 1, settings: { autoRestore: 'yes' } }, { format: 1, settings: { autoRestore: 1 } }]) {
     assert.throws(() => parseGuardState(bad))
   }
+  assert.equal(parseGuardState({ format: 1, settings: { autoRestore: true } }).settings.autoRestore, true)
   const clean = parseGuardState(JSON.parse('{"format":1,"settings":{"enabled":true,"__proto__":{"polluted":true}}}'))
   assert.deepEqual(clean.settings, defaultGuardSettings())
   assert.equal(Object.hasOwn(clean.settings, '__proto__'), false)
@@ -744,7 +765,7 @@ test('guard settings use a separate profile domain with revisions, atomic writes
   assert.equal(storage.state.writes, writesBefore, 'invalid settings write nothing')
 
   const quotas = makeQuotas(pool(account(40, 40)))
-  const wanted = { enabled: false, reserve5hPercent: 7, reserve7dPercent: 3, quotasPath: quotas }
+  const wanted = { enabled: false, reserve5hPercent: 7, reserve7dPercent: 3, quotasPath: quotas, autoRestore: false }
   const v1 = await store1.save(wanted, v0.revision)
   assert.deepEqual(v1.settings, wanted)
   assert.notEqual(v1.revision, v0.revision)
@@ -764,6 +785,14 @@ test('guard settings use a separate profile domain with revisions, atomic writes
   const final = store1.view()
   const winner = settled[0].status === 'fulfilled' ? candidateA : candidateB
   assert.deepEqual(final.settings, winner)
+  // An old four-field client must not silently turn off an enabled autoRestore.
+  const enabledView = await store1.save({ ...wanted, autoRestore: true }, final.revision)
+  assert.equal(enabledView.settings.autoRestore, true)
+  const legacyWanted = { enabled: false, reserve5hPercent: 7, reserve7dPercent: 3, quotasPath: quotas }
+  assert.equal(Object.hasOwn(legacyWanted, 'autoRestore'), false)
+  const legacySave = await store1.save(legacyWanted, enabledView.revision)
+  assert.equal(legacySave.settings.autoRestore, true, 'legacy four-field save preserves autoRestore true')
+  const baseline = legacySave
   await store1.close()
   assert.equal(storage.state.opened.size, 0, 'closing releases the guard domain')
 
@@ -771,8 +800,8 @@ test('guard settings use a separate profile domain with revisions, atomic writes
   const reopenedCtx = makeGuardCtx({ profileDir, storage: storage2, providers: [] }).ctx
   const store2 = await openGuardStore(reopenedCtx)
   t.after(async () => { try { await store2.close() } catch {} })
-  assert.deepEqual(store2.view().settings, winner, 'settings survive reopen/restart')
-  assert.equal(store2.view().revision, final.revision)
+  assert.deepEqual(store2.view().settings, baseline.settings, 'settings survive reopen/restart')
+  assert.equal(store2.view().revision, baseline.revision)
   await assert.rejects(() => store2.save(candidateA, v0.revision), error => error instanceof Notice && error.message === CONFLICT_MESSAGE)
   await store2.close()
 
@@ -781,7 +810,7 @@ test('guard settings use a separate profile domain with revisions, atomic writes
   const store3 = await openGuardStore(makeGuardCtx({ profileDir: otherProfile, storage: otherStorage, providers: [] }).ctx)
   t.after(async () => { try { await store3.close() } catch {} })
   assert.deepEqual(store3.view().settings, defaultGuardSettings(), 'another profile is isolated')
-  assert.notEqual(store3.view().revision, final.revision)
+  assert.notEqual(store3.view().revision, baseline.revision)
   await store3.close()
 })
 
@@ -1500,4 +1529,697 @@ test('dispose clears listeners, timer and store; late timer/handler calls cannot
   assert.equal(agent.state.selected.length, 0)
   await guard.dispose()
   assert.equal(timers.state.cleared.length, 1, 'dispose is idempotent')
+})
+
+
+// ---------------------------------------------------------------------------
+// Opt-in autoRestore
+// ---------------------------------------------------------------------------
+
+const OVER_TEXT = JSON.stringify(pool(account(99, 99)))
+const ACCOUNT_A = 'codex/guard-test-0@example.invalid'
+
+function isoAt(ms) { return new Date(ms).toISOString() }
+
+function accountAt(used5h, used7d, updatedAt, options = {}) {
+  const entry = account(used5h, used7d)
+  if (options.noReadAt !== true) entry.quota.readAt = options.readAt === undefined ? isoAt(updatedAt) : options.readAt
+  if (options.noEntryAt !== true) entry.at = options.entryAt === undefined ? isoAt(updatedAt) : options.entryAt
+  if (options.extraQuota) Object.assign(entry.quota, options.extraQuota)
+  if (options.extraEntry) Object.assign(entry, options.extraEntry)
+  return entry
+}
+
+function healthyText(updatedAt, options = {}) {
+  const key = options.accountId || ACCOUNT_A
+  const out = { [key]: accountAt(options.used5h ?? 20, options.used7d ?? 20, updatedAt, options) }
+  if (options.extra) Object.assign(out, options.extra)
+  return JSON.stringify(out)
+}
+
+function injectedReader(initial) {
+  const box = { text: initial }
+  return {
+    box,
+    readText() {
+      if (box.text === null) throw enoent()
+      return box.text
+    },
+  }
+}
+
+test('computeQuotaRecoveryHealth requires one non-held codex account with both windows strictly above reserve', () => {
+  const settings = { reserve5hPercent: 5, reserve7dPercent: 5 }
+  assert.equal(computeQuotaRecoveryHealth(pool(account(20, 20)), settings), true)
+  assert.equal(computeQuotaRecoveryHealth(pool(account(95, 20)), settings), false, 'at/near reserve is not healthy')
+  assert.equal(computeQuotaRecoveryHealth(pool(account(94, 20)), settings), true, 'strictly above reserve is healthy')
+  assert.equal(computeQuotaRecoveryHealth(pool(account(0, 0, { held: true })), settings), false)
+  assert.equal(computeQuotaRecoveryHealth({}, settings), false)
+  // best5h from A and best7d from B must never be spliced into recovery health
+  const cross = {
+    'codex/a@example.invalid': account(20, 99),
+    'codex/b@example.invalid': account(99, 20),
+  }
+  assert.equal(computeQuotaPressure(cross, settings).over, false, 'aggregate pressure remains the legacy max-of-windows contract')
+  assert.equal(computeQuotaRecoveryHealth(cross, settings), false, 'cross-account maxima do not prove recovery')
+  assert.equal(computeQuotaRecoveryHealth({ ...cross, 'codex/c@example.invalid': account(20, 20) }, settings), true)
+  assert.equal(computeQuotaRecoveryHealth({ 'codex/a@example.invalid': { quota: { held: false, windows: [{ name: '5 hours', used: 20 }] } } }, settings), false, 'a single window is not enough for same-account 5h/7d health')
+})
+
+test('autoRestore defaults off: a recovered quota never upgrades when the setting is absent or false', async t => {
+  const reader = injectedReader(OVER_TEXT)
+  const env = await makeGuard(t, { seed: validSettings({ autoRestore: false }), readText: reader.readText })
+  const { agent, state } = makeAgent({ id: 'restore-off', ctx: env.ctx })
+  const original = { ...state.selection }
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  assert.equal(env.guard.view().pendingRestores, 0)
+  env.clock.now = FIXED_NOW + 1000
+  reader.box.text = healthyText(env.clock.now, { used5h: 20 })
+  env.guard.refresh()
+  env.clock.now += GUARD_RESTORE_STABLE_MS
+  reader.box.text = healthyText(env.clock.now, { used5h: 21 })
+  env.guard.refresh()
+  fire(env.ctx, 'agent/status', { agent, status: 'running' })
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'autoRestore=false never restores')
+  assert.equal(state.selected.length, 1)
+  assert.deepEqual(original, { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' })
+  assert.equal(env.guard.view().lastRestore, null)
+})
+
+test('autoRestore accumulates health in polls/status but changes selection only at agent/pre-step, once stable', async t => {
+  const reader = injectedReader(OVER_TEXT)
+  const env = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader.readText })
+  const { agent, state } = makeAgent({ id: 'restore-main', ctx: env.ctx })
+  const original = { ...state.selection }
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  assert.equal(env.guard.view().pendingRestores, 1)
+
+  // First fresh healthy snapshot starts stability but cannot restore alone.
+  const t1 = FIXED_NOW + 1000
+  env.clock.now = t1
+  reader.box.text = healthyText(t1, { used5h: 20 })
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  assert.equal(env.guard.view().pendingRestores, 1)
+  assert.equal(env.guard.view().lastRestore, null)
+
+  // Repeating the same account update time is not a second fresh sample.
+  const t2 = t1 + GUARD_RESTORE_STABLE_MS + 5000
+  env.clock.now = t2
+  env.guard.refresh()
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'one unchanged account timestamp must not restore')
+  assert.equal(state.selected.length, 1)
+
+  // A second newer trusted update time satisfies stability, but polling only
+  // accumulates state: it must not select during a request or from a timer.
+  reader.box.text = healthyText(t2, { used5h: 21 })
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'poll alone never changes the selection')
+  assert.equal(env.guard.view().pendingRestores, 1)
+  assert.equal(env.guard.view().lastRestore, null)
+  fire(env.ctx, 'agent/status', { agent, status: 'running' })
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'running status/request does not restore')
+  assert.equal(state.selected.length, 1)
+
+  // The next pre-step safe boundary performs exactly one restore.
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, original)
+  assert.equal(state.selected.length, 2)
+  const restored = env.guard.view().lastRestore
+  assert.deepEqual(restored, {
+    at: new Date(env.clock.now).toISOString(),
+    from: { ...GUARD_FALLBACK },
+    to: original,
+    reason: 'quota-recovered',
+  })
+  assert.equal(env.guard.view().pendingRestores, 0)
+  // Subsequent polls, status and pre-steps never select again or oscillate.
+  env.clock.now += 1000
+  reader.box.text = healthyText(env.clock.now, { used5h: 22 })
+  env.guard.refresh()
+  fire(env.ctx, 'agent/status', { agent, status: 'running' })
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, original)
+  assert.equal(state.selected.length, 2)
+  assert.equal(env.guard.view().lastRestore.at, restored.at)
+})
+
+test('stable window runs from first to last fresh sample, not wall-clock rereads; duplicate reads never cancel or fake readiness', async t => {
+  const reader = injectedReader(OVER_TEXT)
+  const env = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader.readText })
+  const { agent, state } = makeAgent({ id: 'restore-window-edge', ctx: env.ctx })
+  const original = { ...state.selection }
+  env.guard.refresh()
+  // Two fresh healthy account updates only 1 second apart; healthySince=t0, lastSampleAt=t1.
+  env.clock.now = FIXED_NOW
+  reader.box.text = healthyText(FIXED_NOW, { used5h: 20 })
+  env.guard.refresh()
+  const oneSecond = FIXED_NOW + 1000
+  env.clock.now = oneSecond
+  reader.box.text = healthyText(oneSecond, { used5h: 21 })
+  env.guard.refresh()
+  assert.equal(env.guard.view().pendingRestores, 1)
+
+  // At t=60s the same latest snapshot is re-read at pre-step. Wall-clock elapsed
+  // is 60s but the natural stable span is only 1s: it must NOT restore.
+  env.clock.now = FIXED_NOW + GUARD_RESTORE_STABLE_MS
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 're-reading the same t=1s snapshot at t=60s cannot make the window stable')
+  assert.equal(state.selected.length, 1)
+  assert.equal(env.guard.view().lastRestore, null)
+  assert.equal(env.guard.view().pendingRestores, 1)
+
+  // At t=61s a truly newer snapshot arrives; lastSampleAt advances to t=61s so
+  // the span from the first fresh sample is now 61s and polling marks it ready.
+  env.clock.now = FIXED_NOW + GUARD_RESTORE_STABLE_MS + 1000
+  reader.box.text = healthyText(env.clock.now, { used5h: 22 })
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'poll still only tracks readiness')
+  assert.equal(env.guard.view().pendingRestores, 1)
+  // Extra duplicate health reads at the ready moment must not cancel readiness.
+  env.guard.refresh()
+  env.guard.refresh()
+  assert.equal(env.guard.view().pendingRestores, 1)
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, original)
+  assert.equal(state.selected.length, 2)
+  assert.equal(env.guard.view().lastRestore.reason, 'quota-recovered')
+
+  // A ready state built from fresh samples spanning exactly the window must
+  // survive repeated same-snapshot health reads before the pre-step boundary.
+  const reader2 = injectedReader(OVER_TEXT)
+  const env2 = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader2.readText })
+  const second = makeAgent({ id: 'restore-ready-duplicate', ctx: env2.ctx })
+  const original2 = { ...second.state.selection }
+  env2.guard.refresh()
+  env2.clock.now = FIXED_NOW
+  reader2.box.text = healthyText(FIXED_NOW, { used5h: 20 })
+  env2.guard.refresh()
+  const readyAt = FIXED_NOW + GUARD_RESTORE_STABLE_MS
+  env2.clock.now = readyAt
+  reader2.box.text = healthyText(readyAt, { used5h: 21 })
+  env2.guard.refresh()
+  assert.deepEqual(second.state.selection, { ...GUARD_FALLBACK })
+  env2.clock.now = readyAt + 5000
+  env2.guard.refresh()
+  env2.guard.refresh()
+  assert.deepEqual(second.state.selection, { ...GUARD_FALLBACK }, 'duplicate reads never select from poll')
+  assert.equal(env2.guard.view().pendingRestores, 1)
+  await waterfall(env2.ctx, 'agent/pre-step', { agent: second.agent }, () => 'ok')
+  assert.deepEqual(second.state.selection, original2, 'duplicate reads while ready must not cancel the pending restore')
+  assert.equal(second.state.selected.length, 2)
+})
+
+test('freshness follows the same eligible account trusted update time across samples; formatting, unrelated accounts and old snapshots never count', async t => {
+  const reader = injectedReader(OVER_TEXT)
+  const env = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader.readText })
+  const { agent, state } = makeAgent({ id: 'restore-account-time', ctx: env.ctx })
+  const original = { ...state.selection }
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  const t1 = FIXED_NOW + 1000
+  env.clock.now = t1
+  reader.box.text = healthyText(t1, { used5h: 20 })
+  env.guard.refresh()
+  assert.equal(env.guard.view().pendingRestores, 1)
+
+  // Whitespace changes and a newer healthy UNRELATED account must not advance the bound account.
+  const t2 = t1 + GUARD_RESTORE_STABLE_MS
+  env.clock.now = t2
+  reader.box.text = '  ' + JSON.stringify({
+    [ACCOUNT_A]: accountAt(20, 20, t1),
+    'codex/unrelated@example.invalid': accountAt(20, 20, t2),
+    'deepseek/balance': { total: 1 },
+  }, null, 2) + '\n'
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'format/unrelated account churn is not a fresh sample for the bound account')
+  assert.equal(env.guard.view().lastRestore, null)
+
+  // Switching back to an older snapshot for the same account does not count and resets stability.
+  reader.box.text = healthyText(FIXED_NOW + 500, { used5h: 20 })
+  env.guard.refresh()
+  // The bound account can disappear entirely; an older snapshot of that same
+  // account returning later is still below its watermark and never becomes fresh.
+  reader.box.text = JSON.stringify({ 'codex/unrelated@example.invalid': accountAt(20, 20, t2) })
+  env.guard.refresh()
+  reader.box.text = healthyText(FIXED_NOW + 700, { used5h: 20 })
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'old snapshot returning after account dropout is not fresh')
+  // A genuinely newer update starts a new sequence from one sample, not from the old accumulation.
+  const t3 = t2 + 1000
+  env.clock.now = t3
+  reader.box.text = healthyText(t3, { used5h: 21 })
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  const t4 = t3 + GUARD_RESTORE_STABLE_MS
+  env.clock.now = t4
+  reader.box.text = healthyText(t4, { used5h: 22 })
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, original)
+  assert.equal(env.guard.view().lastRestore.reason, 'quota-recovered')
+})
+
+test('recovery without trusted fresh timestamps is refused: missing, wrong type, pre-downgrade, future and stale times never restore', async t => {
+  const reader = injectedReader(OVER_TEXT)
+  const env = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader.readText })
+  const { agent, state } = makeAgent({ id: 'restore-no-time', ctx: env.ctx })
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  const baseTime = FIXED_NOW + 1000
+
+  // No timestamp fields at all: healthy windows exist, but recovery stays refused.
+  const untimed = account(20, 20)
+  delete untimed.at
+  delete untimed.quota.readAt
+  reader.box.text = JSON.stringify({ [ACCOUNT_A]: untimed })
+  env.clock.now = baseTime
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  assert.equal(env.guard.view().lastRestore, null)
+  assert.equal(env.guard.view().pendingRestores, 1)
+
+  // Invalid/missing readAt is not silently replaced by entry.at when the
+  // authoritative field is present but bad.
+  reader.box.text = healthyText(baseTime + 2000, { used5h: 21, readAt: 'not-a-date' })
+  env.clock.now = baseTime + 2000
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  reader.box.text = healthyText(baseTime + 3000, { used5h: 22, readAt: null })
+  env.clock.now = baseTime + 3000
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+
+  // A pre-downgrade snapshot is stale provenance even if its content changed.
+  reader.box.text = healthyText(FIXED_NOW - 60000, { used5h: 23 })
+  env.clock.now = baseTime + 4000
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+
+  // A far-future update time is untrusted.
+  reader.box.text = healthyText(baseTime + 5000 + GUARD_RESTORE_MAX_AGE_MS + 10000, { used5h: 24 })
+  env.clock.now = baseTime + 5000
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+
+  // A snapshot whose trusted time is too old relative to the observation is stale.
+  reader.box.text = healthyText(baseTime + 6000, { used5h: 25 })
+  env.clock.now = baseTime + 6000 + GUARD_RESTORE_MAX_AGE_MS + 1000
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  assert.equal(env.guard.view().lastRestore, null)
+
+  // entry.at is accepted as a fallback update time only when readAt is absent,
+  // still requiring two strictly increasing fresh samples across the window.
+  const reader2 = injectedReader(OVER_TEXT)
+  const env2 = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader2.readText })
+  const second = makeAgent({ id: 'restore-entry-at', ctx: env2.ctx })
+  const original2 = { ...second.state.selection }
+  env2.guard.refresh()
+  const e1 = FIXED_NOW + 1000
+  env2.clock.now = e1
+  reader2.box.text = healthyText(e1, { noReadAt: true, used5h: 20 })
+  env2.guard.refresh()
+  await waterfall(env2.ctx, 'agent/pre-step', { agent: second.agent }, () => 'ok')
+  assert.deepEqual(second.state.selection, { ...GUARD_FALLBACK })
+  const e2 = e1 + GUARD_RESTORE_STABLE_MS
+  env2.clock.now = e2
+  reader2.box.text = healthyText(e2, { noReadAt: true, used5h: 21 })
+  env2.guard.refresh()
+  await waterfall(env2.ctx, 'agent/pre-step', { agent: second.agent }, () => 'ok')
+  assert.deepEqual(second.state.selection, original2)
+})
+
+test('autoRestore resets stability on over/missing/invalid and refuses cross-account spliced health', async t => {
+  const reader = injectedReader(OVER_TEXT)
+  const env = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader.readText })
+  const { agent, state } = makeAgent({ id: 'restore-stability', ctx: env.ctx })
+  const original = { ...state.selection }
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  const t1 = FIXED_NOW + 1000
+  env.clock.now = t1
+  reader.box.text = healthyText(t1, { used5h: 20 })
+  env.guard.refresh()
+  const t2 = t1 + 1000
+  env.clock.now = t2
+  reader.box.text = healthyText(t2, { used5h: 21 })
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'two fresh samples too close together do not satisfy the time window')
+
+  // A temporary dip back over the reserve clears accumulated health.
+  const t3 = t2 + 1000
+  env.clock.now = t3
+  reader.box.text = OVER_TEXT
+  env.guard.refresh()
+  const t4 = t3 + 1000
+  env.clock.now = t4
+  reader.box.text = healthyText(t4, { used5h: 22 })
+  env.guard.refresh()
+  const t5 = t4 + 1000
+  env.clock.now = t5
+  reader.box.text = null
+  env.guard.refresh()
+  assert.equal(env.guard.view().status, 'missing')
+  const t6 = t5 + 1000
+  env.clock.now = t6
+  reader.box.text = '{broken'
+  env.guard.refresh()
+  assert.equal(env.guard.view().status, 'invalid')
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  assert.equal(env.guard.view().lastRestore, null)
+
+  // One new healthy snapshot after the reset is still not enough.
+  const t7 = t6 + 1000
+  env.clock.now = t7
+  reader.box.text = healthyText(t7, { used5h: 23 })
+  env.guard.refresh()
+  env.clock.now = t7 + GUARD_RESTORE_STABLE_MS
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'one fresh snapshot repeated after the window is not enough')
+  // A second newer trusted snapshot plus the window restores at pre-step.
+  const t8 = t7 + GUARD_RESTORE_STABLE_MS
+  reader.box.text = healthyText(t8, { used5h: 24 })
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, original)
+
+  // Cross-account spliced health: aggregate max is not over, but no single
+  // account is healthy on both windows, so no recovery candidates exist.
+  const reader2 = injectedReader(OVER_TEXT)
+  const env2 = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader2.readText })
+  const cross = makeAgent({ id: 'restore-cross', ctx: env2.ctx })
+  const originalCross = { ...cross.state.selection }
+  env2.guard.refresh()
+  const c1 = FIXED_NOW + 1000
+  env2.clock.now = c1
+  reader2.box.text = JSON.stringify({
+    'codex/a@example.invalid': accountAt(20, 99, c1),
+    'codex/b@example.invalid': accountAt(99, 20, c1),
+  })
+  env2.guard.refresh()
+  assert.equal(env2.guard.view().pressure.over, false, 'aggregate max-of-windows is not over')
+  await waterfall(env2.ctx, 'agent/pre-step', { agent: cross.agent }, () => 'ok')
+  assert.deepEqual(cross.state.selection, { ...GUARD_FALLBACK })
+  const c2 = c1 + GUARD_RESTORE_STABLE_MS
+  env2.clock.now = c2
+  reader2.box.text = JSON.stringify({
+    'codex/a@example.invalid': accountAt(21, 99, c2),
+    'codex/b@example.invalid': accountAt(99, 21, c2),
+  })
+  env2.guard.refresh()
+  await waterfall(env2.ctx, 'agent/pre-step', { agent: cross.agent }, () => 'ok')
+  assert.deepEqual(cross.state.selection, { ...GUARD_FALLBACK })
+  assert.equal(env2.guard.view().lastRestore, null)
+  // Same-account C healthy on both windows: needs its own two fresh samples.
+  const c3 = c2 + GUARD_RESTORE_STABLE_MS
+  env2.clock.now = c3
+  reader2.box.text = JSON.stringify({ 'codex/c@example.invalid': accountAt(20, 20, c3) })
+  env2.guard.refresh()
+  await waterfall(env2.ctx, 'agent/pre-step', { agent: cross.agent }, () => 'ok')
+  assert.deepEqual(cross.state.selection, { ...GUARD_FALLBACK })
+  const c4 = c3 + GUARD_RESTORE_STABLE_MS
+  env2.clock.now = c4
+  reader2.box.text = JSON.stringify({ 'codex/c@example.invalid': accountAt(21, 20, c4) })
+  env2.guard.refresh()
+  await waterfall(env2.ctx, 'agent/pre-step', { agent: cross.agent }, () => 'ok')
+  assert.deepEqual(cross.state.selection, originalCross)
+})
+
+test('autoRestore never steals manual or external selections, including ready-then-manual and away-and-back changes', async t => {
+  // Direct manual switch before recovery.
+  const reader = injectedReader(OVER_TEXT)
+  const env = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader.readText })
+  const { agent, state } = makeAgent({ id: 'restore-manual', ctx: env.ctx })
+  env.guard.refresh()
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  const manual = { provider: 'vendor-manual', model: 'manual-model' }
+  agent.model.select(manual)
+  const t1 = FIXED_NOW + 1000
+  env.clock.now = t1
+  reader.box.text = healthyText(t1, { used5h: 20 })
+  env.guard.refresh()
+  const t2 = t1 + GUARD_RESTORE_STABLE_MS
+  env.clock.now = t2
+  reader.box.text = healthyText(t2, { used5h: 21 })
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, manual)
+  assert.equal(env.guard.view().pendingRestores, 0)
+  assert.equal(env.guard.view().lastRestore, null)
+
+  // External away-and-back to the guard fallback leaves the route equal but
+  // the durable selection log has extra events, so it is not restored.
+  const reader2 = injectedReader(OVER_TEXT)
+  const env2 = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader2.readText })
+  const second = makeAgent({ id: 'restore-away-back', ctx: env2.ctx })
+  env2.guard.refresh()
+  assert.deepEqual(second.state.selection, { ...GUARD_FALLBACK })
+  second.agent.model.select({ provider: 'vendor-other', model: 'other' })
+  second.agent.model.select({ ...GUARD_FALLBACK })
+  const a1 = FIXED_NOW + 1000
+  env2.clock.now = a1
+  reader2.box.text = healthyText(a1, { used5h: 20 })
+  env2.guard.refresh()
+  const a2 = a1 + GUARD_RESTORE_STABLE_MS
+  env2.clock.now = a2
+  reader2.box.text = healthyText(a2, { used5h: 21 })
+  env2.guard.refresh()
+  await waterfall(env2.ctx, 'agent/pre-step', { agent: second.agent }, () => 'ok')
+  assert.deepEqual(second.state.selection, { ...GUARD_FALLBACK })
+  assert.equal(second.state.selected.length, 3)
+  assert.equal(env2.guard.view().lastRestore, null)
+  assert.equal(env2.guard.view().pendingRestores, 0)
+
+  // Recovery is stable and ready after polling, then the user picks another
+  // route before the next pre-step: the pending restore is dropped.
+  const reader3 = injectedReader(OVER_TEXT)
+  const env3 = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader3.readText })
+  const third = makeAgent({ id: 'restore-ready-manual', ctx: env3.ctx })
+  env3.guard.refresh()
+  const b1 = FIXED_NOW + 1000
+  env3.clock.now = b1
+  reader3.box.text = healthyText(b1, { used5h: 20 })
+  env3.guard.refresh()
+  const b2 = b1 + GUARD_RESTORE_STABLE_MS
+  env3.clock.now = b2
+  reader3.box.text = healthyText(b2, { used5h: 21 })
+  env3.guard.refresh()
+  assert.equal(env3.guard.view().pendingRestores, 1)
+  assert.deepEqual(third.state.selection, { ...GUARD_FALLBACK })
+  third.agent.model.select({ provider: 'vendor-late', model: 'late-manual' })
+  await waterfall(env3.ctx, 'agent/pre-step', { agent: third.agent }, () => 'ok')
+  assert.deepEqual(third.state.selection, { provider: 'vendor-late', model: 'late-manual' })
+  assert.equal(third.state.selected.length, 2)
+  assert.equal(env3.guard.view().pendingRestores, 0)
+  assert.equal(env3.guard.view().lastRestore, null)
+})
+
+test('autoRestore is dropped on agent disposal, list removal, preset/chain change, provider loss or policy change', async t => {
+  const setup = async (id) => {
+    const reader = injectedReader(OVER_TEXT)
+    const env = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader.readText })
+    const made = makeAgent({ id, ctx: env.ctx })
+    env.guard.refresh()
+    assert.deepEqual(made.state.selection, { ...GUARD_FALLBACK })
+    assert.equal(env.guard.view().pendingRestores, 1)
+    return { env, reader, made }
+  }
+  const makeHealthyStable = async ({ env, reader, made }) => {
+    const t1 = env.clock.now + 1000
+    env.clock.now = t1
+    reader.box.text = healthyText(t1, { used5h: 20 })
+    env.guard.refresh()
+    const t2 = t1 + GUARD_RESTORE_STABLE_MS
+    env.clock.now = t2
+    reader.box.text = healthyText(t2, { used5h: 21 })
+    env.guard.refresh()
+    await waterfall(env.ctx, 'agent/pre-step', { agent: made.agent }, () => 'ok')
+  }
+
+  // Preset change.
+  let ctx1 = await setup('restore-preset')
+  ctx1.made.agent.managedPreset = 'relay-other'
+  await makeHealthyStable(ctx1)
+  assert.equal(ctx1.env.guard.view().lastRestore, null)
+  assert.equal(ctx1.env.guard.view().pendingRestores, 0)
+
+  // Agent list removal (same object no longer an active session).
+  const ctx2 = await setup('restore-gone')
+  ctx2.env.ctx._state.agents = ctx2.env.ctx._state.agents.filter(a => a !== ctx2.made.agent)
+  await makeHealthyStable(ctx2)
+  assert.deepEqual(ctx2.made.state.selection, { ...GUARD_FALLBACK })
+  assert.equal(ctx2.env.guard.view().pendingRestores, 0)
+
+  // agent/disposed clears pending recovery.
+  const ctx3 = await setup('restore-disposed')
+  fire(ctx3.env.ctx, 'agent/disposed', { agent: ctx3.made.agent })
+  assert.equal(ctx3.env.guard.view().pendingRestores, 0)
+  await makeHealthyStable(ctx3)
+  assert.equal(ctx3.env.guard.view().lastRestore, null)
+
+  // Original provider becomes unregistered.
+  const ctx4 = await setup('restore-provider')
+  ctx4.env.state.providers.delete('magpie-responses')
+  await makeHealthyStable(ctx4)
+  assert.deepEqual(ctx4.made.state.selection, { ...GUARD_FALLBACK })
+  assert.equal(ctx4.env.guard.view().pendingRestores, 0)
+  assert.equal(ctx4.env.guard.view().lastRestore, null)
+
+  // Guard settings save invalidates pending recovery even if healthy afterwards.
+  const ctx5 = await setup('restore-settings')
+  const view5 = ctx5.env.guard.view()
+  const saved5 = await ctx5.env.guard.save({ ...view5.settings, reserve5hPercent: 15 }, view5.revision)
+  assert.equal(saved5.pendingRestores, 0)
+  await makeHealthyStable(ctx5)
+  assert.deepEqual(ctx5.made.state.selection, { ...GUARD_FALLBACK })
+  assert.equal(ctx5.env.guard.view().lastRestore, null)
+
+  // Role chain change invalidates recovery.
+  const reader6 = injectedReader(OVER_TEXT)
+  const env6 = await makeGuard(t, {
+    seed: validSettings({ autoRestore: true }), readText: reader6.readText,
+    providers: ['magpie-responses', 'deepseek-account', 'vendor-b', 'vendor-c'],
+  })
+  const A = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }
+  const B = { provider: 'vendor-b', model: 'model-b' }
+  const C = { provider: 'vendor-c', model: 'model-c' }
+  const chained = makeAgent({ id: 'restore-chain', ctx: env6.ctx, selection: A, roleChain: [A, B] })
+  env6.guard.refresh()
+  assert.deepEqual(chained.state.selection, B)
+  assert.equal(env6.guard.view().pendingRestores, 1)
+  chained.agent.roleChain = [A, C]
+  const c1 = env6.clock.now + 1000
+  env6.clock.now = c1
+  reader6.box.text = healthyText(c1, { used5h: 20 })
+  env6.guard.refresh()
+  const c2 = c1 + GUARD_RESTORE_STABLE_MS
+  env6.clock.now = c2
+  reader6.box.text = healthyText(c2, { used5h: 21 })
+  env6.guard.refresh()
+  await waterfall(env6.ctx, 'agent/pre-step', { agent: chained.agent }, () => 'ok')
+  assert.deepEqual(chained.state.selection, B)
+  assert.equal(env6.guard.view().pendingRestores, 0)
+  assert.equal(env6.guard.view().lastRestore, null)
+
+  // Cost scheduler policy change invalidates a pending restore.
+  const reader7 = injectedReader(OVER_TEXT)
+  const policyBox = { value: { enabled: true } }
+  const runtime7 = { ...GUARD_RUNTIME, costPolicy: () => policyBox.value }
+  const env7 = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader7.readText, runtime: runtime7 })
+  const costAgent = makeAgent({ id: 'restore-cost-policy', ctx: env7.ctx })
+  env7.guard.refresh()
+  assert.equal(env7.guard.view().pendingRestores, 1)
+  policyBox.value = { enabled: true, roleTiers: { executor: 2 } }
+  const p1 = env7.clock.now + 1000
+  env7.clock.now = p1
+  reader7.box.text = healthyText(p1, { used5h: 20 })
+  env7.guard.refresh()
+  const p2 = p1 + GUARD_RESTORE_STABLE_MS
+  env7.clock.now = p2
+  reader7.box.text = healthyText(p2, { used5h: 21 })
+  env7.guard.refresh()
+  await waterfall(env7.ctx, 'agent/pre-step', { agent: costAgent.agent }, () => 'ok')
+  assert.deepEqual(costAgent.state.selection, { ...GUARD_FALLBACK })
+  assert.equal(env7.guard.view().lastRestore, null)
+})
+
+test('autoRestore after forced QUOTA fallback needs fresh trusted time, ignores non-guarded originals, and is reentrancy safe', async t => {
+  // A pre-existing healthy snapshot at downgrade time must not count as fresh
+  // repeatedly; only newer trusted account updates spanning the window count.
+  const reader = injectedReader(healthyText(FIXED_NOW, { used5h: 20 }))
+  const env = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader.readText })
+  const { agent, state } = makeAgent({ id: 'restore-forced', ctx: env.ctx })
+  const original = { ...state.selection }
+  let nextCalls = 0
+  const result = waterfall(env.ctx, 'agent/request-error', {
+    agent, provider: 'magpie-responses', failure: { code: 'QUOTA' },
+  }, () => { nextCalls += 1; return 'retry' })
+  assert.equal(result, undefined)
+  assert.equal(nextCalls, 0)
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK })
+  assert.equal(env.guard.view().pendingRestores, 1)
+  for (let index = 0; index < 4; index += 1) {
+    env.clock.now += GUARD_RESTORE_STABLE_MS
+    env.guard.refresh()
+  }
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'repeated reads of a pre-existing snapshot never restore')
+  const t1 = env.clock.now + 1000
+  env.clock.now = t1
+  reader.box.text = healthyText(t1, { used5h: 21 })
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, { ...GUARD_FALLBACK }, 'one new fresh snapshot is not enough after forced fallback')
+  const t2 = t1 + GUARD_RESTORE_STABLE_MS
+  env.clock.now = t2
+  reader.box.text = healthyText(t2, { used5h: 22 })
+  env.guard.refresh()
+  await waterfall(env.ctx, 'agent/pre-step', { agent }, () => 'ok')
+  assert.deepEqual(state.selection, original)
+  assert.equal(env.guard.view().lastRestore.reason, 'quota-recovered')
+
+  // Forced rotation from a non-guarded (direct API) prompt is not auto-restored.
+  const reader2 = injectedReader(OVER_TEXT)
+  const env2 = await makeGuard(t, {
+    seed: validSettings({ autoRestore: true }), readText: reader2.readText,
+    providers: ['vendor-a', 'vendor-b', 'magpie-responses', 'deepseek-account'],
+  })
+  const V1 = { provider: 'vendor-a', model: 'model-a' }
+  const V2 = { provider: 'vendor-b', model: 'model-b' }
+  const direct = makeAgent({ id: 'restore-direct', ctx: env2.ctx, selection: V1, roleChain: [V1, V2] })
+  waterfall(env2.ctx, 'agent/request-error', { agent: direct.agent, provider: 'vendor-a', failure: { code: 'QUOTA' } }, () => 'retry')
+  assert.deepEqual(direct.state.selection, V2)
+  assert.equal(env2.guard.view().pendingRestores, 0, 'direct-provider originals have no trusted quota recovery signal')
+
+  // Reentrant refresh/status during the pre-step restore select cannot double-select.
+  const reader3 = injectedReader(OVER_TEXT)
+  const env3 = await makeGuard(t, { seed: validSettings({ autoRestore: true }), readText: reader3.readText })
+  const reentrant = makeAgent({ id: 'restore-reentrant', ctx: env3.ctx })
+  const restoreOriginal = { ...reentrant.state.selection }
+  env3.guard.refresh()
+  const r1 = FIXED_NOW + 1000
+  env3.clock.now = r1
+  reader3.box.text = healthyText(r1, { used5h: 20 })
+  env3.guard.refresh()
+  const r2 = r1 + GUARD_RESTORE_STABLE_MS
+  env3.clock.now = r2
+  reader3.box.text = healthyText(r2, { used5h: 21 })
+  env3.guard.refresh()
+  assert.deepEqual(reentrant.state.selection, { ...GUARD_FALLBACK }, 'poll built readiness without selecting')
+  const baseSelect = reentrant.agent.model.select
+  let reentrantSelects = 0
+  reentrant.agent.model.select = function (next) {
+    reentrantSelects += 1
+    baseSelect.call(this, next)
+    if (reentrantSelects === 1) {
+      env3.guard.refresh()
+      env3.guard.refresh()
+      fire(env3.ctx, 'agent/status', { agent: reentrant.agent, status: 'running' })
+    }
+  }
+  await waterfall(env3.ctx, 'agent/pre-step', { agent: reentrant.agent }, () => 'ok')
+  assert.deepEqual(reentrant.state.selection, restoreOriginal)
+  assert.equal(reentrant.state.selected.length, 2, 'fallback plus exactly one restore select')
+  assert.equal(reentrantSelects, 1)
+  assert.equal(env3.guard.view().lastRestore.to.provider, restoreOriginal.provider)
 })

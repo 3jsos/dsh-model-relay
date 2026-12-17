@@ -614,6 +614,7 @@ export const GUARD_DEFAULTS = Object.freeze({
   reserve5hPercent: 5,
   reserve7dPercent: 5,
   quotasPath: '~/.config/magpie/quotas.json',
+  autoRestore: false,
   fallback: Object.freeze({ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }),
 })
 
@@ -657,6 +658,7 @@ export function guardSnapshotView(raw) {
     reserve5hPercent: guardPercent(rawSettings.reserve5hPercent, GUARD_DEFAULTS.reserve5hPercent),
     reserve7dPercent: guardPercent(rawSettings.reserve7dPercent, GUARD_DEFAULTS.reserve7dPercent),
     quotasPath: guardText(rawSettings.quotasPath, 4096) || GUARD_DEFAULTS.quotasPath,
+    autoRestore: rawSettings.autoRestore === true,
   }
   const status = GUARD_STATUSES.has(raw.status) ? raw.status : 'unreadable'
   const pressureRaw = raw.pressure && typeof raw.pressure === 'object' && !Array.isArray(raw.pressure) ? raw.pressure : null
@@ -675,6 +677,18 @@ export function guardSnapshotView(raw) {
     reason: guardCopy(lastRaw.reason, 500),
     forced: lastRaw.forced === true,
   } : null
+  const lastRestoreRaw = raw.lastRestore && typeof raw.lastRestore === 'object' && !Array.isArray(raw.lastRestore) ? raw.lastRestore : null
+  let lastRestore = null
+  if (lastRestoreRaw && lastRestoreRaw.reason === 'quota-recovered' && typeof lastRestoreRaw.at === 'string') {
+    const restoredFrom = guardRouteValue(lastRestoreRaw.from)
+    const restoredTo = guardRouteValue(lastRestoreRaw.to)
+    if (restoredFrom && restoredTo && lastRestoreRaw.at.length > 0) {
+      lastRestore = { at: guardText(lastRestoreRaw.at, 80), from: restoredFrom, to: restoredTo, reason: 'quota-recovered' }
+    }
+  }
+  const pendingRestores = typeof raw.pendingRestores === 'number' && Number.isFinite(raw.pendingRestores) && raw.pendingRestores >= 0
+    ? Math.min(Math.floor(raw.pendingRestores), Number.MAX_SAFE_INTEGER)
+    : 0
   const providerSet = new Set()
   if (Array.isArray(raw.guardedProviders)) {
     for (const item of raw.guardedProviders) {
@@ -692,6 +706,8 @@ export function guardSnapshotView(raw) {
     issue: guardCopy(raw.issue, 1000),
     pressure,
     lastSwitch,
+    lastRestore,
+    pendingRestores,
   }
 }
 
@@ -704,6 +720,7 @@ export function guardFormFromSettings(settings) {
     reserve5hPercent: text(settings.reserve5hPercent, GUARD_DEFAULTS.reserve5hPercent),
     reserve7dPercent: text(settings.reserve7dPercent, GUARD_DEFAULTS.reserve7dPercent),
     quotasPath: typeof settings.quotasPath === 'string' ? settings.quotasPath : GUARD_DEFAULTS.quotasPath,
+    autoRestore: settings.autoRestore === true,
   }
 }
 
@@ -722,6 +739,9 @@ export function validateGuardForm(form) {
   }
   const reserve5hPercent = percent(form.reserve5hPercent, 'reserve5hPercent')
   const reserve7dPercent = percent(form.reserve7dPercent, 'reserve7dPercent')
+  let autoRestore = false
+  if (form.autoRestore !== undefined && typeof form.autoRestore !== 'boolean') errors.autoRestore = 'invalid'
+  else autoRestore = form.autoRestore === true
   const quotasPath = typeof form.quotasPath === 'string' ? form.quotasPath.trim() : ''
   if (!quotasPath) errors.quotasPath = 'required'
   else if (/[\u0000-\u001f\u007f]/.test(quotasPath)) errors.quotasPath = 'control'
@@ -735,6 +755,7 @@ export function validateGuardForm(form) {
       reserve5hPercent,
       reserve7dPercent,
       quotasPath,
+      autoRestore,
     },
     errors: {},
   }
@@ -781,6 +802,172 @@ export function guardRuleView(snapshot) {
 export function reconcileGuardForm({ localForm = null, baseRevision = null, snapshot = null, discard = false } = {}) {
   const safe = guardSnapshotView(snapshot)
   const incomingForm = safe ? guardFormFromSettings(safe.settings) : null
+  const incomingRevision = safe ? safe.revision : null
+  if (!localForm || !incomingForm || discard) {
+    return { form: incomingForm, baseRevision: incomingRevision, dirty: false, conflict: false }
+  }
+  const dirty = stableStringify(localForm) !== stableStringify(incomingForm)
+  if (!dirty) return { form: incomingForm, baseRevision: incomingRevision, dirty: false, conflict: false }
+  return {
+    form: { ...localForm },
+    baseRevision,
+    dirty: true,
+    conflict: typeof baseRevision === 'string' && baseRevision !== incomingRevision,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Per-root token budget and usage diagnostics (independent of model/guard drafts)
+// ---------------------------------------------------------------------------
+
+export const TOKEN_BUDGET_MAX = Number.MAX_SAFE_INTEGER
+export const USAGE_RETENTION_DEFAULTS = Object.freeze({ maxRoots: 100, maxSessionsPerRoot: 32 })
+
+function usagePlain(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+}
+
+function usageCount(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
+
+function usagePositiveCount(value, fallback) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : fallback
+}
+
+function usageBucketsOf(raw) {
+  const source = usagePlain(raw) || {}
+  return {
+    inputTokens: usageCount(source.inputTokens),
+    outputTokens: usageCount(source.outputTokens),
+    cacheReadTokens: usageCount(source.cacheReadTokens),
+    cacheWriteTokens: usageCount(source.cacheWriteTokens),
+    unattributedTokens: usageCount(source.unattributedTokens),
+    totalTokens: usageCount(source.totalTokens),
+    requests: usageCount(source.requests),
+  }
+}
+
+/**
+ * Project an untrusted usageLedger snapshot onto allow-listed, display-safe fields.
+ * Returns null for an old backend that has no usageLedger. Only a managed scope may
+ * carry usage; unmanaged/none results are forced to zero and the UI never renders
+ * them as a usage reading. Budget numbers are derived from the sanitized settings
+ * and usage, not trusted from raw budget fields.
+ */
+export function usageLedgerView(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const scope = raw.scope === 'managed' || raw.scope === 'unmanaged' || raw.scope === 'none' ? raw.scope : 'unmanaged'
+  const managed = scope === 'managed'
+  const role = managed && (raw.role === 'main' || raw.role === 'worker' || raw.role === 'critic') ? raw.role : null
+  const rawSettings = usagePlain(raw.settings) || {}
+  const maxTokens = usageCount(rawSettings.maxTokens)
+  const rawUsage = managed ? (usagePlain(raw.usage) || {}) : {}
+  const byRoleRaw = usagePlain(rawUsage.byRole) || {}
+  const missingRaw = usagePlain(rawUsage.missing) || {}
+  const missing = {
+    usage: usageCount(missingRaw.usage),
+    cacheRead: usageCount(missingRaw.cacheRead),
+    cacheWrite: usageCount(missingRaw.cacheWrite),
+    invalid: usageCount(missingRaw.invalid),
+  }
+  const usage = {
+    ...usageBucketsOf(rawUsage),
+    byRole: {
+      main: usageBucketsOf(byRoleRaw.main),
+      worker: usageBucketsOf(byRoleRaw.worker),
+      critic: usageBucketsOf(byRoleRaw.critic),
+    },
+    missing,
+    incomplete: missing.usage > 0 || missing.cacheRead > 0 || missing.cacheWrite > 0 || missing.invalid > 0,
+    trimmed: rawUsage.trimmed === true,
+    firstAt: typeof rawUsage.firstAt === 'string' ? guardText(rawUsage.firstAt, 80) || null : null,
+    lastAt: typeof rawUsage.lastAt === 'string' ? guardText(rawUsage.lastAt, 80) || null : null,
+  }
+  const enabled = maxTokens > 0
+  const used = usage.totalTokens
+  const exhausted = enabled && used >= maxTokens
+  const rawRetention = usagePlain(raw.retention) || {}
+  return {
+    scope,
+    managed,
+    role,
+    settings: { maxTokens },
+    revision: guardText(raw.revision, 256),
+    canSave: raw.canSave === true,
+    storageAvailable: raw.storageAvailable === true,
+    storage: raw.storage === 'profile' ? 'profile' : '',
+    issue: guardCopy(raw.issue, 1000),
+    usage,
+    budget: {
+      maxTokens,
+      enabled,
+      used,
+      remaining: enabled ? Math.max(0, maxTokens - used) : null,
+      exhausted,
+      blocking: exhausted,
+    },
+    retention: {
+      maxRoots: usagePositiveCount(rawRetention.maxRoots, USAGE_RETENTION_DEFAULTS.maxRoots),
+      maxSessionsPerRoot: usagePositiveCount(rawRetention.maxSessionsPerRoot, USAGE_RETENTION_DEFAULTS.maxSessionsPerRoot),
+    },
+    cost: null,
+    costNote: guardCopy(raw.costNote, 500),
+  }
+}
+
+/** Editable local form values for the independent token-budget draft (input stays text). */
+export function tokenBudgetFormFromView(view) {
+  const safe = usageLedgerView(view)
+  if (!safe) return null
+  return { maxTokens: String(safe.settings.maxTokens) }
+}
+
+/** Validate the local budget form; nonnegative safe integer, 0 = observation-only. */
+export function validateTokenBudgetForm(form) {
+  if (!form || typeof form !== 'object' || Array.isArray(form)) {
+    return { ok: false, settings: null, errors: { form: 'invalid' } }
+  }
+  const raw = form.maxTokens
+  let text = ''
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || !Number.isInteger(raw) || raw < 0) return { ok: false, settings: null, errors: { maxTokens: 'integer' } }
+    text = String(raw)
+  } else if (typeof raw === 'string') text = raw.trim()
+  if (!text) return { ok: false, settings: null, errors: { maxTokens: 'required' } }
+  if (!/^\d+$/.test(text)) return { ok: false, settings: null, errors: { maxTokens: 'integer' } }
+  const value = Number(text)
+  if (!Number.isSafeInteger(value) || value < 0 || value > TOKEN_BUDGET_MAX) {
+    return { ok: false, settings: null, errors: { maxTokens: 'range' } }
+  }
+  return { ok: true, settings: { maxTokens: value }, errors: {} }
+}
+
+/** Build the strict budgetSave RPC payload; include the current session only when it is a nonempty string. */
+export function budgetSavePayload(form, context = {}) {
+  const checked = validateTokenBudgetForm(form)
+  if (!checked.ok) return null
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return null
+  if (typeof context.revision !== 'string' || context.revision.length === 0) return null
+  const payload = { action: 'budgetSave', settings: checked.settings, revision: context.revision }
+  if (typeof context.session === 'string' && context.session.length > 0) payload.session = context.session
+  return payload
+}
+
+/** Merge a fresh usageLedger response into read data without touching config, guard or other fields. */
+export function mergeUsageLedgerSnapshot(data, usageLedger) {
+  const safe = usageLedgerView(usageLedger)
+  if (!data || typeof data !== 'object' || !safe) return data
+  return { ...data, usageLedger: safe }
+}
+
+/**
+ * Reconcile an incoming usageLedger snapshot with local budget edits. Local edits
+ * keep the revision they started from so a concurrent budget save is a conflict.
+ */
+export function reconcileTokenBudgetForm({ localForm = null, baseRevision = null, snapshot = null, discard = false } = {}) {
+  const safe = usageLedgerView(snapshot)
+  const incomingForm = safe ? tokenBudgetFormFromView(safe) : null
   const incomingRevision = safe ? safe.revision : null
   if (!localForm || !incomingForm || discard) {
     return { form: incomingForm, baseRevision: incomingRevision, dirty: false, conflict: false }

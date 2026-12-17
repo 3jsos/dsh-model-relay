@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-relay",
-  "version": "1.0.0-beta.8",
+  "version": "1.0.0-beta.10",
   "description": "模型协作中心 · 管理 model-relay 路由并核对当前会话",
   "private": true,
   "license": "MIT",

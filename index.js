@@ -13,6 +13,8 @@ import { directory, capabilities, probe, validate, logins } from './lib/provider
 import { createQuotaGuard } from './lib/quota-guard.js'
 import { createCostGuard } from './lib/cost-guard.js'
 import { createCostRouter } from './lib/cost-router.js'
+import { createUsageLedger } from './lib/usage-ledger.js'
+import { createReferenceFilter } from './lib/reference-filter.js'
 
 export const inject = ['connection', 'agentPresets', 'agents', 'commands', 'tools', 'llm']
 
@@ -81,6 +83,8 @@ export async function apply(ctx, options = {}) {
   let quotaGuard = null
   let costGuard = null
   let costRouter = null
+  let usageLedger = null
+  let referenceFilter = null
 
   ctx.effect(() => async () => {
     lifetime.abort()
@@ -93,6 +97,8 @@ export async function apply(ctx, options = {}) {
     try { if (costRouter) await costRouter.dispose() } catch {}
     try { if (costGuard) await costGuard.dispose() } catch {}
     try { if (quotaGuard) await quotaGuard.dispose() } catch {}
+    try { if (usageLedger) await usageLedger.dispose() } catch {}
+    try { if (referenceFilter) await referenceFilter.dispose() } catch {}
     try { await store.close() } catch {}
     await engine.dispose()
   }, 'model relay center')
@@ -169,6 +175,7 @@ export async function apply(ctx, options = {}) {
       },
       diagnostic: withDirectory ? engine.diagnostic(session) : null,
       quotaGuard: quotaGuard.view(),
+      usageLedger: usageLedgerView(session),
       telemetry: telemetrySnapshot(),
     }
   }
@@ -242,6 +249,16 @@ export async function apply(ctx, options = {}) {
     }
   }
 
+  // Hide subagent sessions from @ references only in managed relay main modes.
+  // The resolver service may arrive after this plugin; ctx.inject follows its
+  // lifecycle, and dispose restores the original instance method.
+  try {
+    referenceFilter = createReferenceFilter(ctx, { runtime: engine })
+    if (referenceFilter && referenceFilter.ready) await referenceFilter.ready
+  } catch {
+    referenceFilter = null
+  }
+
   // Cost guard (managed-subagent step budget + delegation dedupe/concurrency).
   // It is mounted at plugin startup even when no relay preset is applied and
   // only acts on agents whose current preset this runtime manages.
@@ -276,6 +293,25 @@ export async function apply(ctx, options = {}) {
       : {}
     quotaGuard = await createQuotaGuard(ctx, { ...guardOptions, runtime: engine })
     refreshGuard()
+  }
+
+  // Root-scoped token usage ledger and optional persisted per-root token budget.
+  // It lives in its own profile storage domain and only watches managed relay
+  // trees. Re-applying relay routes never touches it.
+  try {
+    const ledgerOptions = options && typeof options === 'object' && options.usageLedger && typeof options.usageLedger === 'object'
+      ? options.usageLedger
+      : {}
+    usageLedger = await createUsageLedger(ctx, { ...ledgerOptions, runtime: engine })
+  } catch {
+    usageLedger = null
+  }
+
+  function usageLedgerView(session) {
+    try {
+      if (usageLedger && typeof usageLedger.view === 'function') return usageLedger.view(session)
+    } catch {}
+    return null
   }
 
   function refreshGuard() {
@@ -361,6 +397,31 @@ export async function apply(ctx, options = {}) {
     return { message: (undo ? '已撤销并应用' : '已保存并应用') + '。请在新会话中选择接力预设。' }
   }
 
+  async function handleBudgetSave(input) {
+    for (const key of Object.keys(input)) {
+      if (key !== 'action' && key !== 'settings' && key !== 'revision' && key !== 'session') {
+        throw new Notice('参数无效：Token 预算保存只接受 settings、revision 与可选 session。')
+      }
+    }
+    if (typeof input.revision !== 'string' || input.revision.length === 0) {
+      throw new Notice('缺少有效的 Token 预算设置版本，请重新载入后再保存。')
+    }
+    if (input.session !== undefined && typeof input.session !== 'string') {
+      throw new Notice('session 参数必须为会话标识字符串。')
+    }
+    if (!usageLedger || typeof usageLedger.save !== 'function') {
+      throw new Notice('Token 预算账本当前不可用，未保存设置。')
+    }
+    let snapshot
+    try {
+      snapshot = await usageLedger.save(input.settings, input.revision, input.session)
+    } catch (error) {
+      if (error instanceof Notice) throw error
+      throw new Notice('无法保存 Token 预算设置，请检查 DSH 存储后重试。')
+    }
+    return { message: 'Token 预算设置已保存。', warn: false, usageLedger: snapshot }
+  }
+
   async function handleGuardSave(input) {
     for (const key of Object.keys(input)) {
       if (key !== 'action' && key !== 'settings' && key !== 'revision') {
@@ -378,6 +439,7 @@ export async function apply(ctx, options = {}) {
     signal.throwIfAborted()
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Notice('不支持的操作。')
     if (input.action === 'guardSave') return handleGuardSave(input)
+    if (input.action === 'budgetSave') return handleBudgetSave(input)
     if (input.action === 'login') return auth.begin(input.provider)
     if (input.action === 'authorization') return auth.update(input)
     if (input.action === 'model' || input.action === 'test') {

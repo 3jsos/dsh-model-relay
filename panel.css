@@ -260,6 +260,10 @@ textarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }
   .dmr-guard-metric strong { font-size: 17px; }
 }
 
+/* Token budget and usage diagnostics — reuse the guard metric/card/theme tokens. */
+.dmr-token-copy { margin: 0; color: var(--fg); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.dmr-token-total { font-variant-numeric: tabular-nums; }
+
 /* Candidate model editor inside each model alias. */
 .dmr-flow-candidates { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-top: 6px; border-top: 1px dashed var(--line); }
 .dmr-flow-candidates .dmr-sub { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }

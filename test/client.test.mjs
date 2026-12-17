@@ -33,6 +33,14 @@ import {
   costPeakState,
   costRoleTier,
   costPreview,
+  TOKEN_BUDGET_MAX,
+  USAGE_RETENTION_DEFAULTS,
+  usageLedgerView,
+  tokenBudgetFormFromView,
+  validateTokenBudgetForm,
+  budgetSavePayload,
+  mergeUsageLedgerSnapshot,
+  reconcileTokenBudgetForm,
 } from '../register.mjs'
 import { buildClientSource, checkClient } from '../build.mjs'
 
@@ -923,9 +931,17 @@ pass('approved+inactive is startup-failed, approved+active is applied, old activ
 
 
 // 4. Magpie Codex quota guard: defaults, validation, RPC payload, snapshot privacy and trigger states
-const guardDefaultSettings = { enabled: true, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json' }
+const guardDefaultSettings = { enabled: true, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json', autoRestore: false }
 const guardEditable = guardFormFromSettings(guardDefaultSettings)
-assert.deepEqual(guardEditable, { enabled: true, reserve5hPercent: '5', reserve7dPercent: '5', quotasPath: '~/.config/magpie/quotas.json' }, 'guard defaults must be enabled 5%/5% at the default Magpie path')
+assert.deepEqual(guardEditable, { enabled: true, reserve5hPercent: '5', reserve7dPercent: '5', quotasPath: '~/.config/magpie/quotas.json', autoRestore: false }, 'guard defaults must be enabled 5%/5% at the default Magpie path with opt-in autoRestore off')
+const legacyGuardSettings = { enabled: true, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json' }
+assert.equal(GUARD_DEFAULTS.autoRestore, false, 'legacy profiles default to autoRestore false')
+assert.deepEqual(guardFormFromSettings(legacyGuardSettings), guardEditable, 'legacy saved settings without autoRestore load with autoRestore false')
+assert.deepEqual(validateGuardForm({ ...guardEditable, autoRestore: undefined }), { ok: true, settings: guardDefaultSettings, errors: {} }, 'legacy form values without autoRestore validate as false')
+const legacyPayload = guardSavePayload({ enabled: true, reserve5hPercent: '5', reserve7dPercent: '5', quotasPath: '~/.config/magpie/quotas.json' }, { revision: 'legacy-rev' })
+assert.equal(legacyPayload.settings.autoRestore, false, 'new client sends an explicit boolean autoRestore even from a legacy form')
+assert.equal(validateGuardForm({ ...guardEditable, autoRestore: 'yes' }).errors.autoRestore, 'invalid', 'non-boolean autoRestore must be rejected')
+assert.deepEqual(validateGuardForm({ ...guardEditable, autoRestore: true }).settings, { ...guardDefaultSettings, autoRestore: true })
 assert.deepEqual(GUARD_DEFAULTS.fallback, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
 assert.equal(GUARD_DEFAULTS.quotasPath, '~/.config/magpie/quotas.json')
 assert.deepEqual(validateGuardForm(guardEditable), { ok: true, settings: guardDefaultSettings, errors: {} })
@@ -970,7 +986,7 @@ const guardBase = { settings: guardDefaultSettings, revision: 'guard-rev-7', can
 const guardPayload = guardSavePayload(guardEditable, guardBase)
 assert.deepEqual(guardPayload, { action: 'guardSave', settings: guardDefaultSettings, revision: 'guard-rev-7' })
 assert.deepEqual(Object.keys(guardPayload).sort(), ['action', 'revision', 'settings'])
-assert.deepEqual(Object.keys(guardPayload.settings).sort(), ['enabled', 'quotasPath', 'reserve5hPercent', 'reserve7dPercent'], 'guardSave settings must have exactly the four backend fields')
+assert.deepEqual(Object.keys(guardPayload.settings).sort(), ['autoRestore', 'enabled', 'quotasPath', 'reserve5hPercent', 'reserve7dPercent'], 'guardSave settings carry the four legacy fields plus boolean autoRestore')
 assert.equal(guardSavePayload({ ...guardEditable, reserve5hPercent: '101' }, guardBase), null)
 assert.equal(guardSavePayload(guardEditable, { ...guardBase, revision: 7 }), null)
 assert.equal(guardSavePayload(guardEditable, null), null)
@@ -1005,12 +1021,14 @@ const guardRaw = {
   issue: '提示：账号 user@example.com 无法读取；sk-abcdefghijklmnop',
   pressure: { over: true, accounts: 1, best5hRemaining: 4, best7dRemaining: 51, reason: '5h-reserve', accountsDetail: [{ email: 'user@example.com' }], raw: 'file text' },
   lastSwitch: { at: '2026-12-17T01:02:03.000Z', from: { provider: 'magpie-responses', model: 'codex/gpt-5', reasoningEffort: 'high', apiKey: 'sk-abcdefghijklmnop' }, to: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }, reason: 'quota-error', forced: true, email: 'user@example.com' },
+  pendingRestores: 2,
+  lastRestore: { at: '2026-12-17T01:05:06.000Z', from: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', apiKey: 'sk-abcdefghijklmnop' }, to: { provider: 'magpie-responses', model: 'codex/gpt-5', reasoningEffort: 'high' }, reason: 'quota-recovered', email: 'user@example.com', extra: 'drop' },
   accounts: [{ email: 'user@example.com' }],
   apiKey: 'sk-abcdefghijklmnop',
   fileText: 'raw secret file text',
 }
 const guardView = guardSnapshotView(guardRaw)
-assert.deepEqual(Object.keys(guardView).sort(), ['canSave', 'fallback', 'guardedProviders', 'issue', 'lastSwitch', 'pressure', 'revision', 'settings', 'status'], 'guard snapshot must be projected to allow-listed fields only')
+assert.deepEqual(Object.keys(guardView).sort(), ['canSave', 'fallback', 'guardedProviders', 'issue', 'lastRestore', 'lastSwitch', 'pendingRestores', 'pressure', 'revision', 'settings', 'status'], 'guard snapshot must be projected to allow-listed fields only')
 assert.deepEqual(guardView.settings, guardDefaultSettings)
 assert.deepEqual(guardView.fallback, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
 assert.deepEqual(guardView.guardedProviders, ['magpie-responses', 'magpie'])
@@ -1026,6 +1044,16 @@ assert.equal(guardView.lastSwitch.forced, true)
 assert.deepEqual(Object.keys(guardView.lastSwitch).sort(), ['at', 'forced', 'from', 'reason', 'to'])
 assert.deepEqual(guardView.lastSwitch.from, { provider: 'magpie-responses', model: 'codex/gpt-5', reasoningEffort: 'high' })
 assert.equal(guardView.lastSwitch.reason, 'quota-error')
+assert.equal(guardView.pendingRestores, 2)
+assert.deepEqual(guardView.lastRestore, { at: '2026-12-17T01:05:06.000Z', from: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }, to: { provider: 'magpie-responses', model: 'codex/gpt-5', reasoningEffort: 'high' }, reason: 'quota-recovered' }, 'lastRestore is projected to allow-listed fields only')
+assert.deepEqual(Object.keys(guardView.lastRestore).sort(), ['at', 'from', 'reason', 'to'])
+const legacyGuardView = guardSnapshotView({ settings: legacyGuardSettings, revision: 'old', canSave: true, status: 'ok', issue: '', pressure: null })
+assert.equal(legacyGuardView.settings.autoRestore, false, 'old snapshot without autoRestore reads as false')
+assert.equal(legacyGuardView.lastRestore, null)
+assert.equal(legacyGuardView.pendingRestores, 0, 'old snapshot without pendingRestores reads as 0')
+assert.equal(guardSnapshotView({ ...guardRaw, lastRestore: { ...guardRaw.lastRestore, reason: 'other' } }).lastRestore, null, 'unknown restoration reason is dropped')
+assert.equal(guardSnapshotView({ ...guardRaw, pendingRestores: -2 }).pendingRestores, 0)
+assert.equal(guardSnapshotView({ ...guardRaw, pendingRestores: '3' }).pendingRestores, 0)
 const guardViewText = JSON.stringify(guardView)
 for (const leaked of ['@', 'sk-', 'user@example.com', 'apiKey', 'accountsDetail', 'fileText', 'raw secret', 'extraSetting']) assert.equal(guardViewText.includes(leaked), false, 'guard snapshot leaked ' + leaked)
 assert.equal(JSON.stringify(guardRaw).includes('user@example.com'), true, 'fixture must contain an email so redaction is meaningful')
@@ -1069,7 +1097,7 @@ assert.equal(JSON.stringify(guardMerged).includes('sk-'), false, 'merged read da
 assert.equal(guardReadData.quotaGuard.accounts.length, 1, 'merge must not mutate the caller data')
 assert.deepEqual(guardReadData.config, guardDraftBefore, 'merge must not mutate the model config')
 assert.equal(guardSavePayload(guardFormFromSettings(guardBase.settings), guardMerged.quotaGuard).revision, 'guard-rev-7')
-const guardUpdatedRaw = { ...guardRaw, revision: 'guard-rev-8', settings: { ...guardDefaultSettings, reserve5hPercent: 12, enabled: false }, pressure: null, status: 'disabled', lastSwitch: null }
+const guardUpdatedRaw = { ...guardRaw, revision: 'guard-rev-8', settings: { ...guardDefaultSettings, reserve5hPercent: 12, enabled: false, autoRestore: true }, pressure: null, status: 'disabled', lastSwitch: null, lastRestore: null, pendingRestores: 0 }
 const guardAfterSave = mergeGuardSnapshot(guardReadData, guardUpdatedRaw)
 assert.equal(guardAfterSave.revision, guardReadData.revision)
 assert.equal(guardAfterSave.config, guardReadData.config, 'saving guard settings must leave the model draft/config path untouched')
@@ -1078,8 +1106,11 @@ assert.equal(guardAfterSave.quotaGuard.settings.reserve5hPercent, 12)
 assert.equal(guardAfterSave.quotaGuard.status, 'disabled')
 assert.equal(guardAfterSave.quotaGuard.canSave, true)
 assert.equal(guardAfterSave.quotaGuard.lastSwitch, null)
+assert.equal(guardAfterSave.quotaGuard.lastRestore, null)
+assert.equal(guardAfterSave.quotaGuard.pendingRestores, 0)
+assert.equal(guardAfterSave.quotaGuard.settings.autoRestore, true)
 assert.equal(stableStringify(guardAfterSave.config), guardDraftSignature)
-assert.deepEqual(guardFormFromSettings(guardAfterSave.quotaGuard.settings), { enabled: false, reserve5hPercent: '12', reserve7dPercent: '5', quotasPath: '~/.config/magpie/quotas.json' })
+assert.deepEqual(guardFormFromSettings(guardAfterSave.quotaGuard.settings), { enabled: false, reserve5hPercent: '12', reserve7dPercent: '5', quotasPath: '~/.config/magpie/quotas.json', autoRestore: true })
 assert.equal(mergeGuardSnapshot(null, guardRaw), null)
 assert.equal(mergeGuardSnapshot(guardReadData, null), guardReadData)
 pass('quota guard defaults are enabled 5%/5%, thresholds accept only integers 0..100, payload is exact, snapshots drop accounts/raw data, and draft/config identity is preserved')
@@ -1094,10 +1125,10 @@ for (const wiring of [
   "if (page === 'guard') return h(Guard, {",
   "mergeGuardSnapshot(dataRef.current, latest)",
   "guardSnapshotView(data && data.quotaGuard)",
-  "snapshot(reset, reset)",
+  "snapshot(reset, reset, reset)",
   "snapshot(true, false)",
-  "if (!dirty && !guardDirty) return undefined",
-  "[dirty, guardDirty]",
+  "if (!dirty && !guardDirty && !budgetDirty) return undefined",
+  "[dirty, guardDirty, budgetDirty]",
   "const guardDraftState = reconcileGuardForm({ localForm: guardForm, baseRevision: guardBaseRevision, snapshot: guardSnapshot })",
   "const guardConflict = guardDraftState.conflict",
   "conflict: guardConflict",
@@ -1133,6 +1164,16 @@ for (const wiring of [
   "draft && data && page !== 'guard' && box('dmr-actions'",
   "t('action.saveGuard')",
   "action: 'guardSave'",
+  "f.autoRestore = e.target.checked",
+  "t('guard.autoRestore')",
+  "t('guard.lastRestoreTitle')",
+  "snapshot.pendingRestores",
+  "t('guard.lastRestoreReasonValue')",
+  "t('action.saveBudget')",
+  "action: 'budgetSave'",
+  "mergeUsageLedgerSnapshot(dataRef.current, latest)",
+  "usageLedgerView(data && data.usageLedger)",
+  "h(TokenBudget, {",
 ]) assert.equal(client.includes(wiring), true, 'missing guard wiring: ' + wiring)
 assert.equal(client.includes('snapshot(true)'), false, 'draft save/apply/undo snapshots must preserve local guard edits')
 assert.equal(client.includes('snapshot(false, false, true)'), false, 'guard saves must not re-read and skip the model draft revision check')
@@ -1338,20 +1379,22 @@ assert.ok(guardDictZh['guard.reserveHint'].includes('整数 0–100') && guardDi
 assert.ok(guardDictEn['guard.reserveHint'].includes('Integer 0–100') && guardDictEn['guard.reserveHint'].includes('default 5'))
 assert.ok(guardDictZh['guard.pathHint'].includes('~/.config/magpie/quotas.json') && guardDictZh['guard.pathHint'].includes('用户主目录') && guardDictZh['guard.pathHint'].includes('自定义路径') && guardDictZh['guard.pathHint'].includes('只读'))
 assert.ok(guardDictEn['guard.pathHint'].includes('~/.config/magpie/quotas.json') && guardDictEn['guard.pathHint'].includes('home directory') && guardDictEn['guard.pathHint'].includes('custom paths') && guardDictEn['guard.pathHint'].includes('read-only'))
-for (const phrase of ['可选的 Magpie Codex 配额守卫', '默认启用', '5%', '不读取凭据', '不修改 Magpie', '不会自动升级回 GPT', '只读']) assert.equal(guardDictZh['guard.intro'].includes(phrase), true, 'zh intro missing ' + phrase)
-for (const phrase of ['optional Magpie Codex quota guard', 'enabled by default', '5%', 'does not read credentials', 'modify Magpie', 'automatically upgrade back to GPT', 'read-only']) assert.equal(guardDictEn['guard.intro'].includes(phrase), true, 'en intro missing ' + phrase)
+for (const phrase of ['可选的 Magpie Codex 配额守卫', '默认启用', '5%', '不读取凭据', '不修改 Magpie', '自动恢复默认关闭', '下一步前', '并非必然恢复', '只读']) assert.equal(guardDictZh['guard.intro'].includes(phrase), true, 'zh intro missing ' + phrase)
+for (const phrase of ['Optional Magpie Codex quota guard', 'enabled by default', '5%', 'never reads credentials', 'modifies Magpie', 'Automatic restoration is off by default', 'before a safe next step', 'never guaranteed', 'read-only']) assert.equal(guardDictEn['guard.intro'].includes(phrase), true, 'en intro missing ' + phrase)
+assert.equal(guardDictZh['guard.intro'].includes('也不会自动升级回 GPT'), false, 'absolute no-restore claim must be removed')
+assert.equal(guardDictEn['guard.intro'].includes('or automatically upgrade back to GPT'), false, 'absolute no-restore claim must be removed')
 for (const phrase of ['仅对此插件管理的 relay 预设', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', '所绑定模型别名内的候选顺序', '未配置额外候选', 'deepseek-account / deepseek-flash / high']) assert.equal(guardDictZh['guard.scope'].includes(phrase), true, 'zh scope missing ' + phrase)
 for (const phrase of ['relay presets managed by this plugin', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', 'candidate order inside the bound model alias', 'without extra candidates', 'deepseek-account / deepseek-flash / high']) assert.equal(guardDictEn['guard.scope'].includes(phrase), true, 'en scope missing ' + phrase)
 assert.equal(guardDictZh['guard.scope'].includes('回退目标固定为'), false, 'old fixed fallback copy must be gone')
 assert.equal(guardDictEn['guard.scope'].includes('fallback target is fixed'), false, 'old fixed fallback copy must be gone')
 assert.equal(guardDictZh['guard.fallbackTitle'], '默认兜底（别名未配置额外候选时）')
 assert.equal(guardDictEn['guard.fallbackTitle'], 'Default fallback (when the alias has no extra candidates)')
-for (const phrase of ['held', 'QUOTA', 'ACCOUNT_QUOTA', '不按阈值回退', '文件缺失或无效', '按别名候选顺序接替仅在配额守卫启用时生效', '关闭守卫不会自动切换', '不会自动切回原模型']) assert.equal(guardDictZh['guard.edges'].includes(phrase), true, 'zh edges missing ' + phrase)
-for (const phrase of ['all Codex accounts are held', 'QUOTA', 'ACCOUNT_QUOTA', 'does not trigger threshold fallback', 'missing or invalid', 'Following alias candidate order applies only while the quota guard is enabled', 'turning the guard off neither switches automatically nor restores the original model']) assert.equal(guardDictEn['guard.edges'].includes(phrase), true, 'en edges missing ' + phrase)
+for (const phrase of ['held', 'QUOTA', 'ACCOUNT_QUOTA', '不按阈值回退', '文件缺失或无效', '强制回退', '按别名候选顺序接替仅在守卫启用时生效', '关闭守卫不会自动切换或触发自动恢复']) assert.equal(guardDictZh['guard.edges'].includes(phrase), true, 'zh edges missing ' + phrase)
+for (const phrase of ['all Codex accounts are held', 'QUOTA', 'ACCOUNT_QUOTA', 'does not trigger threshold fallback', 'missing or invalid', 'force it', 'Following alias candidate order applies only while the guard is enabled', 'turning it off neither switches automatically nor triggers automatic restoration']) assert.equal(guardDictEn['guard.edges'].includes(phrase), true, 'en edges missing ' + phrase)
 for (const phrase of ['立即生效', '保存并应用', '模型草稿']) assert.equal(guardDictZh['guard.immediate'].includes(phrase), true, 'zh immediate missing ' + phrase)
 for (const phrase of ['takes effect immediately', 'Save & apply', 'model draft']) assert.equal(guardDictEn['guard.immediate'].includes(phrase), true, 'en immediate missing ' + phrase)
-for (const phrase of ['手动切回 GPT', '新建会话', '仍会接受守卫检查']) assert.equal(guardDictZh['guard.afterFallback'].includes(phrase), true, 'zh after-fallback missing ' + phrase)
-for (const phrase of ['manually switch back to GPT', 'new session', 'still checked by the guard']) assert.equal(guardDictEn['guard.afterFallback'].includes(phrase), true, 'en after-fallback missing ' + phrase)
+for (const phrase of ['手动切回 GPT', '新建会话', '仍受守卫检查', '自动恢复默认关闭', '下一步前', '并非保证', '仍可手动切回']) assert.equal(guardDictZh['guard.afterFallback'].includes(phrase), true, 'zh after-fallback missing ' + phrase)
+for (const phrase of ['switch back to GPT manually', 'new session', 'still checked by the guard', 'Automatic restoration is off by default', 'before a safe next step', 'never guaranteed', 'switch back manually']) assert.equal(guardDictEn['guard.afterFallback'].includes(phrase), true, 'en after-fallback missing ' + phrase)
 assert.equal(guardDictZh['guard.heldNote'].includes('held 账号已由 Magpie 排除'), true)
 assert.equal(guardDictEn['guard.heldNote'].includes('Held accounts are already excluded by Magpie'), true)
 assert.equal(guardDictZh['guard.formBadge'].includes('独立于模型配置草稿'), true)
@@ -1384,6 +1427,17 @@ assert.equal(guardDictEn['guard.best7d'], 'Best 7-day remaining')
 for (const keyName of ['guard.lastSwitchTitle', 'guard.lastSwitchNone', 'guard.lastSwitchAt', 'guard.lastSwitchRoute', 'guard.lastSwitchReason', 'guard.lastSwitchMode', 'guard.lastSwitchForced', 'guard.lastSwitchAuto', 'guard.lastSwitchNote']) {
   assert.ok(guardDictZh[keyName] && guardDictEn[keyName], 'missing last-switch copy ' + keyName)
 }
+for (const keyName of ['guard.autoRestore', 'guard.autoRestoreOn', 'guard.autoRestoreOff', 'guard.autoRestoreHint', 'guard.autoRestoreState', 'guard.pendingRestores', 'guard.lastRestoreTitle', 'guard.lastRestoreNone', 'guard.lastRestoreAt', 'guard.lastRestoreRoute', 'guard.lastRestoreReason', 'guard.lastRestoreReasonValue', 'guard.lastRestoreNote']) {
+  assert.ok(guardDictZh[keyName] && guardDictEn[keyName], 'missing autoRestore copy ' + keyName)
+}
+assert.equal(guardDictZh['guard.autoRestore'], '配额恢复后自动切回原模型')
+assert.equal(guardDictEn['guard.autoRestore'], 'Restore the original model after quota recovery')
+assert.equal(guardDictZh['guard.autoRestoreOn'], '已开启')
+assert.equal(guardDictEn['guard.autoRestoreOff'], 'Off (default)')
+for (const phrase of ['本守卫曾把会话自动降级', '仍保持该降级', '同一合格账号', '5 小时与 7 天', '高于各自保留阈值', '连续 2 次新鲜配额更新', '至少 60 秒', '下一次安全步骤前', '并非保证', '手动切换、策略变化、重载或重启会取消待恢复记录']) assert.equal(guardDictZh['guard.autoRestoreHint'].includes(phrase), true, 'zh autoRestore hint missing ' + phrase)
+for (const phrase of ['this guard itself downgraded', 'still uses that fallback', 'same eligible account', '5-hour and 7-day', 'above their reserve thresholds', '2 fresh updates', 'at least 60 seconds', 'before the next safe step', 'not guaranteed', 'manual switch, policy change, reload, or restart cancels pending restoration']) assert.equal(guardDictEn['guard.autoRestoreHint'].includes(phrase), true, 'en autoRestore hint missing ' + phrase)
+assert.ok(guardDictZh['guard.lastRestoreNone'].includes('尚未') && guardDictEn['guard.lastRestoreNone'].includes('No automatic restoration'))
+assert.ok(guardDictZh['guard.pendingRestores'].includes('待恢复') && guardDictEn['guard.pendingRestores'].includes('pending restoration'))
 assert.ok(guardDictZh['guard.lastSwitchForced'].includes('QUOTA 强制'))
 assert.equal(guardDictZh['guard.lastSwitchAuto'], '自动')
 assert.equal(guardDictEn['guard.lastSwitchAuto'], 'Automatic')
@@ -1596,4 +1650,718 @@ for (const [name, holder] of [['{count}', 'diag.telemetry.recentLimit'], ['{role
 assert.ok(guardDictZh['diag.telemetry.evaluated'].includes('已评估') && guardDictZh['diag.telemetry.changed'].includes('已切换') && guardDictZh['diag.telemetry.kept'].includes('保持原路由') && guardDictZh['diag.telemetry.unresolvedCount'].includes('未决'))
 assert.ok(guardDictEn['diag.telemetry.evaluated'].includes('Evaluated') && guardDictEn['diag.telemetry.changed'].includes('Changed') && guardDictEn['diag.telemetry.kept'].includes('Kept') && guardDictEn['diag.telemetry.unresolvedCount'].includes('Unresolved'))
 pass('bilingual beta.8 copy covers legacy coexistence warning, unresolved worker explanation, read-only in-memory telemetry disclaimer and placeholder fields')
+// 10. Per-root token budget and usage diagnostics helpers (new and legacy snapshots, privacy, unmanaged, empty)
+const zeroRoleTokens = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, unattributedTokens: 0, totalTokens: 0, requests: 0 }
+const tokenUsageFixture = {
+  inputTokens: 90, outputTokens: 35, cacheReadTokens: 20, cacheWriteTokens: 10, unattributedTokens: 5, totalTokens: 160, requests: 3,
+  byRole: {
+    main: { inputTokens: 60, outputTokens: 20, cacheReadTokens: 16, cacheWriteTokens: 8, unattributedTokens: 5, totalTokens: 109, requests: 2 },
+    worker: { inputTokens: 30, outputTokens: 15, cacheReadTokens: 4, cacheWriteTokens: 2, unattributedTokens: 0, totalTokens: 51, requests: 1 },
+    critic: { ...zeroRoleTokens },
+  },
+  missing: { usage: 1, cacheRead: 2, cacheWrite: 1, invalid: 1 },
+  incomplete: false, trimmed: true, firstAt: '2026-12-17T01:00:00.000Z', lastAt: '2026-12-17T02:00:00.000Z',
+  accountsDetail: [{ email: 'user@example.com' }], raw: 'raw secret prompt', extra: 'drop',
+}
+const tokenLedgerRaw = {
+  scope: 'managed', managed: false, role: 'main',
+  settings: { maxTokens: 1000, extra: 'drop' }, revision: 'budget-rev-1', canSave: true, storageAvailable: true, storage: 'profile',
+  issue: '提示：账号 user@example.com 不可用；sk-abcdefghijklmnop', usage: tokenUsageFixture,
+  budget: { maxTokens: 999999, used: 0, remaining: 0, exhausted: false, blocking: false },
+  retention: { maxRoots: 50, maxSessionsPerRoot: 8, extra: 9 },
+  cost: { usd: 123.45 }, costNote: 'raw cost user@example.com sk-abcdefghijklmnop',
+  accounts: [{ email: 'user@example.com' }], apiKey: 'sk-abcdefghijklmnop', fileText: 'raw secret file text', extra: 'drop',
+}
+const safeTokenView = usageLedgerView(tokenLedgerRaw)
+assert.deepEqual(Object.keys(safeTokenView).sort(), ['budget', 'canSave', 'cost', 'costNote', 'issue', 'managed', 'retention', 'revision', 'role', 'scope', 'settings', 'storage', 'storageAvailable', 'usage'], 'usage ledger view must be allow-listed')
+assert.deepEqual(Object.keys(safeTokenView.usage).sort(), ['byRole', 'cacheReadTokens', 'cacheWriteTokens', 'firstAt', 'incomplete', 'inputTokens', 'lastAt', 'missing', 'outputTokens', 'requests', 'totalTokens', 'trimmed', 'unattributedTokens'], 'usage projection must be allow-listed')
+assert.equal(safeTokenView.scope, 'managed')
+assert.equal(safeTokenView.managed, true)
+assert.equal(safeTokenView.role, 'main')
+assert.deepEqual(safeTokenView.settings, { maxTokens: 1000 })
+assert.equal(safeTokenView.revision, 'budget-rev-1')
+assert.equal(safeTokenView.canSave, true)
+assert.equal(safeTokenView.storageAvailable, true)
+assert.equal(safeTokenView.storage, 'profile')
+assert.deepEqual(safeTokenView.usage.missing, { usage: 1, cacheRead: 2, cacheWrite: 1, invalid: 1 })
+assert.equal(safeTokenView.usage.incomplete, true, 'incomplete is derived from sanitized missing counters, not trusted raw incomplete=false')
+assert.equal(safeTokenView.usage.trimmed, true)
+assert.equal(safeTokenView.usage.totalTokens, 160)
+assert.equal(safeTokenView.usage.unattributedTokens, 5)
+assert.equal(safeTokenView.usage.requests, 3)
+assert.equal(safeTokenView.usage.inputTokens + safeTokenView.usage.outputTokens + safeTokenView.usage.cacheReadTokens + safeTokenView.usage.cacheWriteTokens + safeTokenView.usage.unattributedTokens, safeTokenView.usage.totalTokens)
+assert.deepEqual(safeTokenView.usage.byRole.main, { inputTokens: 60, outputTokens: 20, cacheReadTokens: 16, cacheWriteTokens: 8, unattributedTokens: 5, totalTokens: 109, requests: 2 })
+assert.deepEqual(safeTokenView.usage.byRole.worker, { inputTokens: 30, outputTokens: 15, cacheReadTokens: 4, cacheWriteTokens: 2, unattributedTokens: 0, totalTokens: 51, requests: 1 })
+assert.deepEqual(safeTokenView.usage.byRole.critic, zeroRoleTokens)
+assert.deepEqual(safeTokenView.budget, { maxTokens: 1000, enabled: true, used: 160, remaining: 840, exhausted: false, blocking: false }, 'budget is derived from sanitized settings and usage, not raw budget fields')
+assert.deepEqual(safeTokenView.retention, { maxRoots: 50, maxSessionsPerRoot: 8 })
+assert.equal(safeTokenView.cost, null, 'cost is always null even if an untrusted snapshot supplies a cost object')
+assert.equal(safeTokenView.issue.includes('@'), false, 'issue email must be redacted')
+assert.equal(safeTokenView.issue.includes('sk-'), false, 'issue token-like secret must be redacted')
+assert.equal(safeTokenView.costNote.includes('@') || safeTokenView.costNote.includes('sk-'), false, 'costNote must be redacted')
+const safeTokenText = JSON.stringify(safeTokenView)
+for (const leaked of ['user@example.com', 'sk-abcdefghijklmnop', 'accountsDetail', 'apiKey', 'fileText', 'raw secret', 'extraSetting', '123.45']) {
+  assert.equal(safeTokenText.includes(leaked), false, 'usage ledger projection leaked ' + leaked)
+}
+assert.equal(Object.prototype.hasOwnProperty.call(safeTokenView, 'managed'), true)
+assert.equal(JSON.stringify(safeTokenView).includes('"raw":'), false)
+assert.equal(usageLedgerView(undefined), null, 'old backend without usageLedger is null, not fabricated zeros')
+assert.equal(usageLedgerView(null), null)
+assert.equal(usageLedgerView([]), null)
+const tokenUnmanagedView = usageLedgerView({ ...tokenLedgerRaw, scope: 'unmanaged', role: 'main' })
+assert.equal(tokenUnmanagedView.scope, 'unmanaged')
+assert.equal(tokenUnmanagedView.managed, false)
+assert.equal(tokenUnmanagedView.role, null)
+assert.equal(tokenUnmanagedView.usage.totalTokens, 0, 'unmanaged snapshots never expose usage numbers')
+assert.equal(tokenUnmanagedView.usage.requests, 0)
+assert.deepEqual(tokenUnmanagedView.usage.byRole, { main: zeroRoleTokens, worker: zeroRoleTokens, critic: zeroRoleTokens })
+assert.equal(tokenUnmanagedView.usage.incomplete, false)
+assert.equal(tokenUnmanagedView.budget.used, 0)
+assert.equal(tokenUnmanagedView.settings.maxTokens, 1000, 'global budget settings remain readable on an unmanaged session')
+assert.equal(tokenUnmanagedView.cost, null)
+const tokenNoneView = usageLedgerView({ ...tokenLedgerRaw, scope: 'none' })
+assert.equal(tokenNoneView.scope, 'none')
+assert.equal(tokenNoneView.managed, false)
+assert.equal(tokenNoneView.role, null)
+assert.equal(tokenNoneView.usage.totalTokens, 0, 'no-session snapshots never expose usage numbers')
+assert.equal(tokenNoneView.usage.requests, 0)
+const tokenUnknownScope = usageLedgerView({ ...tokenLedgerRaw, scope: 'something-else' })
+assert.equal(tokenUnknownScope.scope, 'unmanaged', 'unknown scope is conservatively treated as unmanaged')
+assert.equal(tokenUnknownScope.usage.totalTokens, 0)
+const tokenEmptyView = usageLedgerView({ scope: 'managed', role: 'worker', settings: { maxTokens: 0 }, revision: 'budget-rev-0', canSave: true, storageAvailable: true, storage: 'profile', usage: {}, retention: {} })
+assert.deepEqual(tokenEmptyView.settings, { maxTokens: 0 })
+assert.equal(tokenEmptyView.role, 'worker')
+assert.equal(tokenEmptyView.usage.totalTokens, 0)
+assert.equal(tokenEmptyView.usage.unattributedTokens, 0)
+assert.equal(tokenEmptyView.usage.requests, 0)
+assert.equal(tokenEmptyView.usage.incomplete, false)
+assert.equal(tokenEmptyView.usage.trimmed, false)
+assert.deepEqual(tokenEmptyView.usage.missing, { usage: 0, cacheRead: 0, cacheWrite: 0, invalid: 0 })
+assert.deepEqual(tokenEmptyView.usage.byRole, { main: zeroRoleTokens, worker: zeroRoleTokens, critic: zeroRoleTokens })
+assert.equal(tokenEmptyView.usage.firstAt, null)
+assert.equal(tokenEmptyView.usage.lastAt, null)
+assert.deepEqual(tokenEmptyView.budget, { maxTokens: 0, enabled: false, used: 0, remaining: null, exhausted: false, blocking: false })
+assert.deepEqual(tokenEmptyView.retention, { ...USAGE_RETENTION_DEFAULTS })
+assert.equal(USAGE_RETENTION_DEFAULTS.maxRoots, 100)
+assert.equal(USAGE_RETENTION_DEFAULTS.maxSessionsPerRoot, 32)
+const tokenBadCounts = usageLedgerView({ scope: 'managed', role: 'bogus', settings: { maxTokens: -5 }, revision: 'r', canSave: true, usage: { inputTokens: -1, outputTokens: 1.5, cacheReadTokens: '2', cacheWriteTokens: NaN, unattributedTokens: Infinity, totalTokens: -9, requests: -1, missing: { usage: -1, cacheRead: 1.2, cacheWrite: '3', invalid: null }, byRole: { main: { inputTokens: -4, totalTokens: 'x' }, worker: null } }, retention: { maxRoots: 0, maxSessionsPerRoot: -1 } })
+assert.equal(tokenBadCounts.role, null)
+assert.equal(tokenBadCounts.settings.maxTokens, 0)
+assert.equal(tokenBadCounts.usage.totalTokens, 0)
+assert.equal(tokenBadCounts.usage.outputTokens, 0)
+assert.equal(tokenBadCounts.usage.requests, 0)
+assert.deepEqual(tokenBadCounts.usage.missing, { usage: 0, cacheRead: 0, cacheWrite: 0, invalid: 0 })
+assert.equal(tokenBadCounts.usage.incomplete, false)
+assert.deepEqual(tokenBadCounts.usage.byRole.main, zeroRoleTokens)
+assert.deepEqual(tokenBadCounts.usage.byRole.worker, zeroRoleTokens)
+assert.deepEqual(tokenBadCounts.retention, { ...USAGE_RETENTION_DEFAULTS })
+// Budget form validation, exact payloads, conflict reconciliation and merge isolation.
+assert.deepEqual(tokenBudgetFormFromView(safeTokenView), { maxTokens: '1000' })
+assert.deepEqual(tokenBudgetFormFromView(tokenEmptyView), { maxTokens: '0' })
+assert.equal(tokenBudgetFormFromView(null), null)
+for (const [input, expected] of [['0', 0], ['1', 1], ['1000', 1000], [' 42 ', 42], [0, 0], [42, 42], ['9007199254740991', 9007199254740991], ['0007', 7], ['0'.repeat(20) + '5', 5]]) {
+  const checked = validateTokenBudgetForm({ maxTokens: input })
+  assert.equal(checked.ok, true, 'valid token budget ' + JSON.stringify(input))
+  assert.deepEqual(checked.settings, { maxTokens: expected })
+  assert.deepEqual(checked.errors, {})
+}
+for (const [input, code] of [['', 'required'], ['   ', 'required'], [null, 'required'], [undefined, 'required'], ['-1', 'integer'], ['1.5', 'integer'], ['1e3', 'integer'], ['+5', 'integer'], ['5,000', 'integer'], ['0x10', 'integer'], ['abc', 'integer'], ['5 tokens', 'integer'], ['9007199254740992', 'range'], ['99999999999999999999', 'range'], [-1, 'integer'], [1.5, 'integer'], [Infinity, 'integer']]) {
+  const checked = validateTokenBudgetForm({ maxTokens: input })
+  assert.equal(checked.ok, false, 'invalid token budget ' + JSON.stringify(input))
+  assert.equal(checked.settings, null)
+  assert.equal(checked.errors.maxTokens, code)
+}
+assert.equal(validateTokenBudgetForm(null).ok, false)
+assert.equal(validateTokenBudgetForm(null).errors.form, 'invalid')
+const tokenForm = { maxTokens: '2500', extra: 'drop' }
+assert.deepEqual(budgetSavePayload(tokenForm, { revision: 'budget-rev-1', session: 'session-main' }), { action: 'budgetSave', settings: { maxTokens: 2500 }, revision: 'budget-rev-1', session: 'session-main' })
+assert.deepEqual(Object.keys(budgetSavePayload(tokenForm, { revision: 'budget-rev-1', session: 'session-main' })).sort(), ['action', 'revision', 'session', 'settings'])
+assert.deepEqual(Object.keys(budgetSavePayload(tokenForm, { revision: 'budget-rev-1', session: 'session-main' }).settings), ['maxTokens'], 'budgetSave settings carry only maxTokens')
+assert.deepEqual(budgetSavePayload(tokenForm, { revision: 'budget-rev-1' }), { action: 'budgetSave', settings: { maxTokens: 2500 }, revision: 'budget-rev-1' })
+assert.equal('session' in budgetSavePayload(tokenForm, { revision: 'budget-rev-1', session: '' }), false, 'empty session is omitted')
+assert.equal('session' in budgetSavePayload(tokenForm, { revision: 'budget-rev-1', session: 7 }), false, 'non-string session is omitted')
+assert.equal(budgetSavePayload(tokenForm, { revision: '', session: 's' }), null)
+assert.equal(budgetSavePayload(tokenForm, { revision: 7, session: 's' }), null)
+assert.equal(budgetSavePayload(tokenForm, null), null)
+assert.equal(budgetSavePayload({ maxTokens: '1.5' }, { revision: 'r' }), null)
+assert.equal(budgetSavePayload({ maxTokens: '1', extra: true }, { revision: 'r' }).settings.extra, undefined)
+const budgetInitial = reconcileTokenBudgetForm({ snapshot: safeTokenView })
+assert.deepEqual(budgetInitial, { form: { maxTokens: '1000' }, baseRevision: 'budget-rev-1', dirty: false, conflict: false })
+const budgetEdit = { maxTokens: '2500' }
+const budgetSameRev = reconcileTokenBudgetForm({ localForm: budgetEdit, baseRevision: 'budget-rev-1', snapshot: safeTokenView })
+assert.deepEqual(budgetSameRev, { form: budgetEdit, baseRevision: 'budget-rev-1', dirty: true, conflict: false })
+const budgetExternalView = { ...tokenLedgerRaw, revision: 'budget-rev-2', settings: { maxTokens: 3000, extra: 'drop' } }
+const budgetConflict = reconcileTokenBudgetForm({ localForm: budgetEdit, baseRevision: 'budget-rev-1', snapshot: budgetExternalView })
+assert.equal(budgetConflict.dirty, true)
+assert.equal(budgetConflict.conflict, true, 'an external budget update while editing is a conflict')
+assert.deepEqual(budgetConflict.form, budgetEdit, 'conflict preserves local budget edits')
+assert.equal(budgetConflict.baseRevision, 'budget-rev-1', 'conflict keeps the base revision of local edits')
+assert.equal(budgetSavePayload(budgetConflict.form, { revision: budgetConflict.baseRevision, session: 's' }).revision, 'budget-rev-1')
+const budgetMatched = reconcileTokenBudgetForm({ localForm: { maxTokens: '3000' }, baseRevision: 'budget-rev-1', snapshot: budgetExternalView })
+assert.deepEqual(budgetMatched, { form: { maxTokens: '3000' }, baseRevision: 'budget-rev-2', dirty: false, conflict: false }, 'matching incoming budget rebases cleanly')
+assert.deepEqual(reconcileTokenBudgetForm({ localForm: budgetEdit, baseRevision: 'budget-rev-1', snapshot: budgetExternalView, discard: true }), { form: { maxTokens: '3000' }, baseRevision: 'budget-rev-2', dirty: false, conflict: false })
+assert.deepEqual(reconcileTokenBudgetForm({ snapshot: null }), { form: null, baseRevision: null, dirty: false, conflict: false })
+assert.equal(reconcileTokenBudgetForm({ localForm: budgetEdit, baseRevision: null, snapshot: safeTokenView }).conflict, false)
+assert.equal(reconcileTokenBudgetForm({ localForm: budgetEdit, baseRevision: 'budget-rev-1', snapshot: usageLedgerView({ ...tokenLedgerRaw, scope: 'unmanaged' }) }).conflict, false, 'scope-only changes with the same budget revision do not create a form conflict')
+const tokenMergeBase = { config: sample, revision: 'config-rev-9', canSave: true, canUndo: true, providers: [], diagnostic: null, runtime: {}, storage: 'profile', quotaGuard: guardView, usageLedger: tokenLedgerRaw }
+const configBeforeMerge = tokenMergeBase.config
+const guardBeforeMerge = tokenMergeBase.quotaGuard
+const tokenMerged = mergeUsageLedgerSnapshot(tokenMergeBase, budgetExternalView)
+assert.notEqual(tokenMerged, tokenMergeBase)
+assert.equal(tokenMerged.config, configBeforeMerge, 'budget merge preserves model config identity')
+assert.equal(tokenMerged.quotaGuard, guardBeforeMerge, 'budget merge preserves guard snapshot identity')
+assert.equal(tokenMerged.revision, 'config-rev-9', 'budget merge never changes config revision')
+assert.equal(tokenMerged.usageLedger.revision, 'budget-rev-2')
+assert.equal(tokenMerged.usageLedger.settings.maxTokens, 3000)
+assert.equal(tokenMergeBase.usageLedger.revision, 'budget-rev-1', 'merge does not mutate input read data')
+assert.equal(JSON.stringify(tokenMerged.usageLedger).includes('user@example.com'), false)
+assert.equal(mergeUsageLedgerSnapshot(tokenMergeBase, null), tokenMergeBase)
+assert.equal(mergeUsageLedgerSnapshot(null, tokenLedgerRaw), null)
+assert.equal(Object.prototype.hasOwnProperty.call(mergeGuardSnapshot(tokenMergeBase, guardUpdatedRaw), 'usageLedger'), true, 'guard merge keeps usageLedger intact')
+assert.equal(mergeGuardSnapshot(tokenMergeBase, guardUpdatedRaw).usageLedger, tokenLedgerRaw, 'guard merge must not alter the usage ledger')
+pass('token ledger projection drops raw ids/secrets/costs, treats unmanaged/none as no-usage and old snapshots as unavailable; budget form validation, strict payloads, conflicts and merge isolation hold')
+
+// 11. Interactive component harness: execute the real built bundle with stateful hooks and synthetic events (no DOM dependency).
+function createInteractivePanel({ responder, sessionId = 'session-main', locale = 'zh' } = {}) {
+  let loaded = null
+  const listeners = new Map()
+  const sandboxWindow = {
+    __ModuleLoader__: { load(entry) { loaded = entry } },
+    addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn) },
+    removeEventListener(type, fn) { if (listeners.has(type)) listeners.get(type).delete(fn) },
+  }
+  const sandbox = { window: sandboxWindow, console, TextEncoder, TextDecoder, Blob, URL, setTimeout, clearTimeout, structuredClone, AbortController }
+  sandbox.globalThis = sandbox
+  vm.runInNewContext(client, sandbox, { filename: 'client.js' })
+  assert.equal(loaded && loaded.id, 'dsh-model-relay')
+  let activeInstance = null
+  let needsRender = false
+  let tree = null
+  let mainPanel = null
+  let localeRegistration = null
+  let activeLocale = locale
+  const instances = new Map()
+  const calls = []
+  const state = { sessionId }
+  const Fragment = Symbol('InteractiveFragment')
+  function createElement(type, props, ...children) {
+    const next = { ...(props || {}) }
+    if (children.length === 1) next.children = children[0]
+    else if (children.length > 1) next.children = children
+    return { type, props: next }
+  }
+  function useState(initial) {
+    const inst = activeInstance
+    const index = inst.hookIndex++
+    if (!inst.hooks[index]) {
+      const slot = { value: typeof initial === 'function' ? initial() : initial }
+      slot.set = next => {
+        const value = typeof next === 'function' ? next(slot.value) : next
+        if (Object.is(value, slot.value)) return
+        slot.value = value
+        needsRender = true
+      }
+      inst.hooks[index] = slot
+    }
+    return [inst.hooks[index].value, inst.hooks[index].set]
+  }
+  function useRef(initial) {
+    const inst = activeInstance
+    const index = inst.hookIndex++
+    if (!inst.hooks[index]) inst.hooks[index] = { current: initial }
+    return inst.hooks[index]
+  }
+  function useEffect(fn, deps) {
+    const inst = activeInstance
+    const index = inst.hookIndex++
+    inst.pendingEffects.push({ index, fn, deps })
+  }
+  const React = { Fragment, createElement, useState, useRef, useEffect }
+  function renderNode(node, path, seen) {
+    if (node === null || node === undefined || typeof node === 'boolean') return null
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) {
+      const out = []
+      node.forEach((child, index) => { const rendered = renderNode(child, path + '/' + index, seen); if (rendered !== null) out.push(rendered) })
+      return out
+    }
+    if (node.type === Fragment) return renderNode(node.props.children, path + '/fragment', seen)
+    if (typeof node.type === 'function') {
+      const name = node.type.name || 'Anonymous'
+      const key = path + '/C:' + name
+      let inst = instances.get(key)
+      if (!inst || inst.type !== node.type) {
+        inst = { type: node.type, hooks: [], hookIndex: 0, pendingEffects: [], effectSlots: new Map() }
+        instances.set(key, inst)
+      }
+      seen.add(key)
+      const previous = activeInstance
+      activeInstance = inst
+      inst.hookIndex = 0
+      inst.pendingEffects = []
+      let output
+      try { output = node.type(node.props) } finally { activeInstance = previous }
+      return renderNode(output, key + '/out', seen)
+    }
+    const props = { ...(node.props || {}) }
+    const children = props.children
+    delete props.children
+    const renderedChildren = renderNode(children, path + '/' + String(node.type), seen)
+    const flat = []
+    const push = value => { if (value === null || value === undefined || typeof value === 'boolean') return; if (Array.isArray(value)) value.forEach(push); else flat.push(value) }
+    push(renderedChildren)
+    return { tag: String(node.type), props, children: flat }
+  }
+  function renderNow() {
+    let rounds = 0
+    do {
+      needsRender = false
+      const seen = new Set()
+      tree = renderNode(rootElement, 'root', seen)
+      for (const [key, inst] of [...instances]) {
+        if (seen.has(key)) continue
+        for (const slot of inst.effectSlots.values()) if (slot && typeof slot.cleanup === 'function') { try { slot.cleanup() } catch {} }
+        instances.delete(key)
+      }
+      const jobs = []
+      for (const key of seen) {
+        const inst = instances.get(key)
+        if (!inst) continue
+        const nextSlots = new Map()
+        for (const effect of inst.pendingEffects) {
+          const previous = inst.effectSlots.get(effect.index)
+          const same = previous && effect.deps && previous.deps && effect.deps.length === previous.deps.length && effect.deps.every((dep, index) => Object.is(dep, previous.deps[index]))
+          if (same) { nextSlots.set(effect.index, previous); continue }
+          if (previous && typeof previous.cleanup === 'function') { try { previous.cleanup() } catch {} }
+          const slot = { deps: effect.deps, cleanup: null }
+          nextSlots.set(effect.index, slot)
+          jobs.push(() => { const cleanup = effect.fn(); if (typeof cleanup === 'function') slot.cleanup = cleanup })
+        }
+        inst.effectSlots = nextSlots
+      }
+      for (const job of jobs) job()
+      if (++rounds > 80) throw new Error('interactive harness render did not settle')
+    } while (needsRender)
+  }
+  async function flush() {
+    for (let round = 0; round < 30; round += 1) {
+      if (needsRender) renderNow()
+      await Promise.resolve()
+      await new Promise(resolve => setImmediate(resolve))
+      if (needsRender) { renderNow(); continue }
+      await Promise.resolve()
+      if (!needsRender) break
+    }
+    if (needsRender) renderNow()
+  }
+  const collector = { nodes: [] }
+  function collect(node = tree, tag = null) {
+    const out = []
+    const walk = value => {
+      if (value === null || value === undefined || typeof value !== 'object') return
+      if (Array.isArray(value)) { value.forEach(walk); return }
+      if (value.tag) {
+        if (!tag || value.tag === tag) out.push(value)
+        value.children.forEach(walk)
+      }
+    }
+    walk(node)
+    return out
+  }
+  function textOf(node = tree) {
+    if (node === null || node === undefined) return ''
+    if (typeof node === 'string') return node
+    if (Array.isArray(node)) return node.map(textOf).join(' ')
+    if (typeof node === 'object' && (node.tag === 'style' || node.tag === 'script')) return ''
+    if (typeof node === 'object') return (node.children || []).map(textOf).join(' ')
+    return ''
+  }
+  const norm = value => String(value).replace(/\s+/g, ' ').trim()
+  function visibleText() { return norm(textOf()) }
+  function buttonNode(label, index = 0) {
+    const matches = collect(tree, 'button').filter(node => {
+      const own = norm(textOf(node))
+      return own === label || node.props['aria-label'] === label || own.includes(label)
+    })
+    const node = matches[index]
+    if (!node) throw new Error('button not found: ' + label + '; available: ' + collect(tree, 'button').map(b => norm(textOf(b))).join(' | '))
+    return node
+  }
+  function inputNode(label) {
+    const node = collect(tree, 'input').find(item => item.props['aria-label'] === label)
+    if (!node) throw new Error('input not found: ' + label + '; available aria labels: ' + collect(tree, 'input').map(i => i.props['aria-label']).join(' | '))
+    return node
+  }
+  async function click(label, index = 0) {
+    const node = buttonNode(label, index)
+    assert.notEqual(node.props.disabled, true, 'button is disabled: ' + label)
+    assert.equal(typeof node.props.onClick, 'function', 'button has no onClick: ' + label)
+    await node.props.onClick({ preventDefault() {}, stopPropagation() {}, target: {} })
+    await flush()
+  }
+  async function setInput(label, value) {
+    const node = inputNode(label)
+    assert.notEqual(node.props.disabled, true, 'input is disabled: ' + label)
+    await node.props.onChange({ target: { value }, currentTarget: { value } })
+    await flush()
+  }
+  async function toggle(label, checked) {
+    const node = inputNode(label)
+    assert.notEqual(node.props.disabled, true, 'checkbox is disabled: ' + label)
+    await node.props.onChange({ target: { checked }, currentTarget: { checked } })
+    await flush()
+  }
+  function inputValue(label) { return inputNode(label).props.value }
+  function buttonDisabled(label) { const matches = collect(tree, 'button').filter(node => norm(textOf(node)) === label || node.props['aria-label'] === label || norm(textOf(node)).includes(label)); if (!matches[0]) throw new Error('button not found: ' + label); return matches[0].props.disabled === true }
+  function checkboxChecked(label) { return inputNode(label).props.checked === true }
+  function hasText(part) { return visibleText().includes(norm(part)) }
+  function matches(pattern) { return pattern.test(visibleText()) }
+  const plugin = loaded.factory(name => { assert.equal(name, 'react'); return React })
+  const effectDisposers = []
+  const ctx = {
+    get() { return undefined },
+    effect(fn) { const dispose = fn(); effectDisposers.push(typeof dispose === 'function' ? dispose : () => {}); return dispose || (() => {}) },
+    slots: {
+      inject(_name, create) { return create() },
+      register(options, component) { if (options && options.name === 'main') mainPanel = component; return () => {} },
+      entries() { return [] },
+    },
+    locale: {
+      register(ns, dict) { localeRegistration = { ns, dict }; return () => {} },
+      bind() { return (keyName, params = {}) => { const raw = localeRegistration && localeRegistration.dict && localeRegistration.dict[activeLocale] && localeRegistration.dict[activeLocale][keyName]; if (raw === undefined) return keyName; return raw.replace(/\{(\w+)\}/g, (_, field) => params[field] === undefined ? '' : String(params[field])) } },
+    },
+    connection: { rpc: { call: async (url, endpoint, payload) => {
+      calls.push(payload)
+      assert.equal(endpoint, 'dsh-model-relay-v1')
+      const value = await responder(payload, harness)
+      if (value && value.rpcEnvelope === true) return value.envelope
+      return { ok: true, value }
+    } } },
+    layout: { selectPanel() {} },
+  }
+  const harness = {
+    calls,
+    text: visibleText,
+    hasText,
+    matches,
+    nodes(tag) { return collect(tree, tag) },
+    buttons() { return collect(tree, 'button').map(node => norm(textOf(node))) },
+    buttonNode,
+    inputNode,
+    inputValue,
+    checkboxChecked,
+    buttonDisabled,
+    click,
+    setInput,
+    toggle,
+    flush,
+    get sessionId() { return state.sessionId },
+    set sessionId(value) { state.sessionId = value },
+    async setLocale(value) { activeLocale = value; needsRender = true; await flush() },
+    dispose() {
+      for (const inst of instances.values()) for (const slot of inst.effectSlots.values()) if (slot && typeof slot.cleanup === 'function') { try { slot.cleanup() } catch {} }
+      instances.clear()
+      for (let i = effectDisposers.length - 1; i >= 0; i -= 1) { try { effectDisposers[i]() } catch {} }
+    },
+  }
+  const useSessions = selector => selector({ byId: state.sessionId ? { [state.sessionId]: { id: state.sessionId, retainedBy: { mainView: 1 } } } : {} })
+  let rootElement = null
+  plugin.apply(ctx)
+  rootElement = createElement(mainPanel, { useSessions })
+  renderNow()
+  return harness
+}
+// 12. Interactive: legacy guard autoRestore + independent budget editor (managed session).
+function makeInteractiveRead({ usageLedger, quotaGuard = null } = {}) {
+  return {
+    config: structuredClone(sample), revision: 'config-rev-1', canSave: true, canUndo: false, approved: true,
+    providers: [], diagnostic: null, runtime: { presets: [], appliedActive: false, active: false, foreign: false, issue: '' }, storage: 'profile',
+    quotaGuard: quotaGuard || guardRaw, usageLedger,
+  }
+}
+const legacyGuardRaw = {
+  settings: { enabled: true, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json' },
+  revision: 'guard-rev-legacy', canSave: true, guardedProviders: ['magpie-responses', 'magpie'], fallback: { ...GUARD_DEFAULTS.fallback }, status: 'ok', issue: '',
+  pressure: { over: false, accounts: 2, best5hRemaining: 60, best7dRemaining: 50, reason: 'ok' }, lastSwitch: null,
+}
+const managedServer = { guardRev: 'guard-rev-legacy', autoRestore: false, pending: 0, lastRestore: null, maxTokens: 1000, budgetRev: 'budget-rev-1' }
+const managedResponder = (payload, harness) => {
+  if (payload.action === 'read') {
+    assert.equal(payload.session, 'session-main', 'the initial read and every view refresh must send the current session')
+    const quotaGuard = { ...legacyGuardRaw, revision: managedServer.guardRev, settings: { ...legacyGuardRaw.settings, autoRestore: managedServer.autoRestore }, pendingRestores: managedServer.pending, lastRestore: managedServer.lastRestore }
+    return makeInteractiveRead({ quotaGuard, usageLedger: { ...tokenLedgerRaw, revision: managedServer.budgetRev, settings: { maxTokens: managedServer.maxTokens } } })
+  }
+  if (payload.action === 'guardSave') {
+    assert.deepEqual({ ...payload.settings }, { enabled: true, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: '~/.config/magpie/quotas.json', autoRestore: true })
+    assert.equal(payload.revision, 'guard-rev-legacy')
+    assert.equal('session' in payload, false)
+    managedServer.guardRev = 'guard-rev-new'
+    managedServer.autoRestore = payload.settings.autoRestore
+    managedServer.pending = 1
+    managedServer.lastRestore = { at: '2026-12-17T01:05:06.000Z', from: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }, to: { provider: 'magpie-responses', model: 'codex/gpt-5', reasoningEffort: 'high' }, reason: 'quota-recovered' }
+    const quotaGuard = { ...legacyGuardRaw, revision: managedServer.guardRev, settings: { ...legacyGuardRaw.settings, ...payload.settings }, pendingRestores: managedServer.pending, lastRestore: managedServer.lastRestore }
+    return { message: 'saved', warn: false, quotaGuard }
+  }
+  if (payload.action === 'budgetSave') {
+    assert.deepEqual({ ...payload.settings }, { maxTokens: 2600 })
+    assert.equal(payload.revision, 'budget-rev-1')
+    assert.equal(payload.session, 'session-main')
+    assert.equal(harness.sessionId, 'session-main')
+    managedServer.maxTokens = payload.settings.maxTokens
+    managedServer.budgetRev = 'budget-rev-2'
+    return { message: 'saved', warn: false, usageLedger: { ...tokenLedgerRaw, revision: managedServer.budgetRev, settings: { maxTokens: managedServer.maxTokens } } }
+  }
+  throw new Error('unexpected interactive RPC action: ' + payload.action)
+}
+const ui = createInteractivePanel({ responder: managedResponder })
+await ui.flush()
+assert.equal(ui.calls.filter(call => call.action === 'read').length, 1, 'initial mount reads once')
+assert.equal(ui.calls[0].session, 'session-main')
+await ui.click('配额守卫')
+assert.equal(ui.calls.filter(call => call.action === 'read').length, 1, 'switching tabs must not issue a stale read')
+assert.equal(ui.checkboxChecked('配额恢复后自动切回原模型'), false, 'legacy snapshot without autoRestore renders unchecked')
+assert.equal(ui.hasText('已关闭（默认）'), true)
+assert.equal(ui.hasText('待恢复的降级会话 0'), true)
+assert.equal(ui.hasText('尚未发生自动恢复'), true)
+await ui.toggle('配额恢复后自动切回原模型', true)
+assert.equal(ui.checkboxChecked('配额恢复后自动切回原模型'), true)
+assert.equal(ui.hasText('守卫设置未保存'), true)
+assert.equal(ui.buttonDisabled('保存守卫设置'), false)
+await ui.click('保存守卫设置')
+const guardSaveCalls = ui.calls.filter(call => call.action === 'guardSave')
+assert.equal(guardSaveCalls.length, 1)
+assert.equal(ui.checkboxChecked('配额恢复后自动切回原模型'), true, 'saved autoRestore stays checked')
+assert.equal(ui.hasText('已开启'), true)
+assert.equal(ui.hasText('待恢复的降级会话 1'), true)
+assert.equal(ui.hasText('2026-12-17T01:05:06.000Z'), true)
+assert.equal(ui.hasText('配额恢复（下一步前）'), true)
+assert.equal(ui.hasText('守卫设置未保存'), false)
+await ui.click('运行诊断')
+assert.equal(ui.calls.filter(call => call.action === 'budgetSave').length, 0, 'opening the editor must not auto-save')
+assert.equal(ui.calls.filter(call => call.action === 'read').length, 1, 'tab switching keeps the already loaded session snapshot')
+assert.equal(ui.hasText('Token 预算'), true)
+assert.equal(ui.hasText('同一上限分别用于每个受管根会话，主代理和子代理共用。保存不影响模型或配额守卫草稿。'), true)
+assert.equal(ui.hasText('Token 预算已保存') && ui.calls.some(call => call.action === 'budgetSave'), false)
+const budgetLabel = '每个受管根会话的 Token 上限（tokens）'
+assert.equal(ui.inputValue(budgetLabel), '1000', 'budget form starts from the saved snapshot')
+assert.equal(ui.hasText('160'), true, 'reported total is visible')
+assert.equal(ui.hasText('未细分 tokens'), true)
+assert.equal(ui.hasText('数据不完整'), true)
+assert.equal(ui.hasText('会话条目已裁剪'), true)
+assert.equal(ui.hasText('50 个根 / 每根 8 个会话'), true)
+assert.equal(ui.hasText('120'), false)
+assert.equal(ui.text().includes('budgetSave'), false, 'UI copy hides RPC names')
+assert.equal(ui.text().includes('usageLedger'), false, 'UI copy hides snapshot field names')
+assert.equal(ui.text().split('保存不影响模型或配额守卫草稿').length - 1, 1, 'shared per-root budget note appears once')
+await ui.setInput(budgetLabel, '2500')
+assert.equal(ui.inputValue(budgetLabel), '2500')
+assert.equal(ui.hasText('预算未保存'), true)
+assert.equal(ui.buttonDisabled('保存 Token 预算'), false)
+assert.equal(ui.calls.filter(call => call.action === 'budgetSave').length, 0, 'editing the budget never auto-saves')
+// Unsaved guard edits and budget edits are independent through tab switches and budget save.
+await ui.click('配额守卫')
+assert.equal(ui.calls.some(call => call.action === 'guardSave'), true)
+assert.equal(ui.hasText('2026-12-17T01:05:06.000Z'), true, 'guard snapshot stays current after budget editing starts')
+const guardReserveLabel = '5 小时窗口 · 剩余阈值 %'
+await ui.setInput(guardReserveLabel, '9')
+assert.equal(ui.inputValue(guardReserveLabel), '9')
+assert.equal(ui.hasText('守卫设置未保存'), true, 'unsaved guard edits are created before saving the budget')
+await ui.click('运行诊断')
+assert.equal(ui.inputValue(budgetLabel), '2500', 'budget draft survives switching tabs')
+assert.equal(ui.hasText('预算未保存'), true)
+await ui.setInput(budgetLabel, '2600')
+assert.equal(ui.inputValue(budgetLabel), '2600')
+await ui.click('保存 Token 预算')
+assert.equal(ui.calls.filter(call => call.action === 'budgetSave').length, 1, 'saving budget sends exactly one budgetSave')
+assert.equal(ui.calls.filter(call => call.action === 'guardSave').length, 1, 'saving budget must not save or alter guard settings')
+assert.equal(ui.inputValue(budgetLabel), '2600', 'saved budget becomes the clean form value')
+assert.equal(ui.hasText('预算未保存'), false)
+assert.equal(ui.hasText('Token 预算已保存'), true)
+assert.equal(ui.hasText('2600'), true)
+assert.equal(ui.hasText('2440'), true, 'remaining is derived from the updated budget snapshot')
+assert.deepEqual(ui.calls.filter(call => call.action === 'read').map(call => call.session), ['session-main'])
+assert.equal(ui.calls.some(call => call.action === 'save' || call.action === 'apply'), false, 'budget save never saves/applies model config')
+await ui.click('配额守卫')
+assert.equal(ui.inputValue(guardReserveLabel), '9', 'unsaved guard edits survive a budget save')
+assert.equal(ui.hasText('守卫设置未保存'), true)
+assert.equal(ui.calls.filter(call => call.action === 'guardSave').length, 1, 'budget save did not submit or discard guard changes')
+ui.dispose()
+pass('interactive managed page: legacy autoRestore defaults render unchecked, save sends explicit boolean, restored status renders; budget draft/save is independent of guard and model actions, read uses current session, and copy is user-facing')
+// 13. Bilingual token budget copy is complete, concise and hides implementation names.
+const tokenCopyKeys = ['heading', 'badgeIndependent', 'badgeReported', 'badgeNotBill', 'scope.managed', 'scope.unmanaged', 'scope.none', 'unavailableBackend', 'noneTitle', 'noneNote', 'nonManagedTitle', 'nonManagedNote', 'budgetTitle', 'formBadge', 'unsaved', 'savedState', 'saveHint', 'maxLabel', 'maxHint', 'maxPlaceholder', 'error.required', 'error.integer', 'error.range', 'error.invalid', 'saveDisabled.readOnly', 'saveDisabled.conflict', 'saveDisabled.invalid', 'saveDisabled.unchanged', 'conflictTitle', 'conflictBody', 'issueTitle', 'usageTitle', 'total', 'requests', 'input', 'output', 'cacheRead', 'cacheWrite', 'unattributed', 'role.main', 'role.worker', 'role.critic', 'roleTotal', 'rolesTitle', 'budgetStatusTitle', 'budgetOff', 'budgetActive', 'budgetExhaustedBadge', 'budgetBlockingBadge', 'budgetUsed', 'budgetMax', 'budgetRemaining', 'budgetRemainingUnlimited', 'budgetExhaustedNote', 'budgetActiveNote', 'offNote', 'usedNote', 'integrityTitle', 'integrityComplete', 'integrityIncomplete', 'integrityNoRecords', 'missing.usage', 'missing.cacheRead', 'missing.cacheWrite', 'missing.invalid', 'missingNote', 'noMissing', 'unattributedNote', 'trimmedBadge', 'trimmedNote', 'zeroNote', 'disclaimerTitle', 'disclaimerReported', 'disclaimerNonBill', 'disclaimerInFlight', 'disclaimerMissing', 'disclaimerRetention', 'retentionLabel', 'retentionValue']
+for (const suffix of tokenCopyKeys) {
+  assert.ok(guardDictZh['token.' + suffix], 'missing zh token copy ' + suffix)
+  assert.ok(guardDictEn['token.' + suffix], 'missing en token copy ' + suffix)
+}
+assert.equal(guardDictZh['token.usedNote'], '同一上限分别用于每个受管根会话，主代理和子代理共用。保存不影响模型或配额守卫草稿。')
+assert.equal(guardDictEn['token.usedNote'], 'The same limit applies separately to each managed root session, shared by the main agent and its subagents. Saving does not affect the model or quota guard drafts.')
+assert.equal(guardDictZh['token.saveHint'], '这里只编辑 Token 上限；保存后立即生效，不影响模型配置草稿或配额守卫设置。')
+assert.ok(guardDictEn['token.saveHint'].includes('does not affect the model draft or quota guard settings'))
+assert.equal(guardDictZh['token.maxLabel'].includes('每根受管根会话'), false, 'awkward phrase must be gone')
+assert.equal(guardDictZh['token.integrityNoRecords'], '无有效记录')
+assert.equal(guardDictEn['token.integrityNoRecords'], 'No valid records')
+for (const keyName of Object.keys(guardDictZh).filter(name => name.startsWith('token.') || /^guard\.(intro|afterFallback|edges|autoRestore|autoRestoreHint|lastRestore)/.test(name))) {
+  for (const internal of ['budgetSave', 'usageLedger', 'totalTokens', 'TokenUsage', 'autoRestore']) {
+    assert.equal(String(guardDictZh[keyName]).includes(internal), false, 'zh user copy must not expose ' + internal + ' in ' + keyName)
+    assert.equal(String(guardDictEn[keyName]).includes(internal), false, 'en user copy must not expose ' + internal + ' in ' + keyName)
+  }
+}
+for (const phrase of ['同一合格账号', '5 小时与 7 天', '保留阈值', '连续 2 次新鲜配额更新', '至少 60 秒', '下一次安全步骤前', '并非保证', '手动切换、策略变化、重载或重启会取消待恢复记录']) assert.equal(guardDictZh['guard.autoRestoreHint'].includes(phrase), true, 'zh concise hint missing ' + phrase)
+pass('bilingual token/autoRestore copy is complete, concise, user-facing and hides internal RPC/snapshot names')
+
+// 14. Interactive conflict, budget-only confirmations and session-matched reads.
+const switchUiSession = { label: '每个受管根会话的 Token 上限（tokens）' }
+const otherRootUsage = {
+  ...tokenLedgerRaw.usage, inputTokens: 20, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, unattributedTokens: 0, totalTokens: 30, requests: 1,
+  byRole: { main: { inputTokens: 20, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, unattributedTokens: 0, totalTokens: 30, requests: 1 }, worker: { ...zeroRoleTokens }, critic: { ...zeroRoleTokens } },
+  missing: { usage: 0, cacheRead: 0, cacheWrite: 0, invalid: 0 }, incomplete: false, trimmed: false,
+}
+const switchResponder = payload => {
+  if (payload.action === 'read') {
+    if (payload.session === 'session-main') return makeInteractiveRead({ usageLedger: { ...tokenLedgerRaw, revision: 'budget-rev-1', settings: { maxTokens: 1000 } } })
+    if (payload.session === 'session-other') return makeInteractiveRead({ usageLedger: { ...tokenLedgerRaw, revision: 'budget-rev-2', settings: { maxTokens: 500 }, usage: otherRootUsage } })
+    throw new Error('unexpected session ' + payload.session)
+  }
+  throw new Error('unexpected conflict-test RPC action: ' + payload.action)
+}
+const switchUi = createInteractivePanel({ responder: switchResponder })
+await switchUi.flush()
+await switchUi.click('运行诊断')
+await switchUi.setInput(switchUiSession.label, '2500')
+assert.equal(switchUi.hasText('预算未保存'), true)
+assert.equal(switchUi.buttonDisabled('保存 Token 预算'), false)
+await switchUi.click('刷新')
+assert.equal(switchUi.hasText('刷新并放弃未保存的 Token 预算修改？'), true, 'budget-only refresh must confirm and name only the budget draft')
+assert.equal(switchUi.hasText('模型配置草稿与配额守卫草稿保持不变'), true)
+assert.equal(switchUi.buttonDisabled('刷新并放弃'), false)
+await switchUi.click('取消')
+assert.equal(switchUi.hasText('刷新并放弃未保存的 Token 预算修改？'), false)
+assert.equal(switchUi.inputValue(switchUiSession.label), '2500')
+assert.equal(switchUi.hasText('预算未保存'), true)
+assert.equal(switchUi.calls.filter(call => call.action === 'read').length, 1, 'cancelled refresh performs no read')
+await switchUi.click('返回会话')
+assert.equal(switchUi.hasText('离开并放弃未保存的 Token 预算修改？'), true, 'budget-only exit must confirm and name only the budget draft')
+assert.equal(switchUi.hasText('尚未保存的 Token 预算会恢复为当前已保存的值'), true)
+await switchUi.click('取消')
+assert.equal(switchUi.hasText('离开并放弃未保存的 Token 预算修改？'), false)
+assert.equal(switchUi.inputValue(switchUiSession.label), '2500')
+switchUi.sessionId = 'session-other'
+await switchUi.click('配额守卫')
+await switchUi.flush()
+assert.deepEqual(switchUi.calls.filter(call => call.action === 'read').map(call => call.session), ['session-main', 'session-other'], 'switching session must read with the newly selected session and never the old one')
+await switchUi.click('运行诊断')
+assert.equal(switchUi.hasText('Token 预算版本冲突'), true, 'stale budget draft against a newer incoming revision shows a conflict')
+assert.equal(switchUi.hasText('保存已停用，不会覆盖外部更新'), true)
+assert.equal(switchUi.inputValue(switchUiSession.label), '2500', 'conflicting local budget draft is preserved')
+assert.equal(switchUi.hasText('预算未保存'), true)
+assert.equal(switchUi.buttonDisabled('保存 Token 预算'), true, 'conflicting budget cannot be saved')
+assert.equal(switchUi.buttonDisabled('载入最新预算'), false)
+assert.equal(switchUi.calls.some(call => call.action === 'budgetSave'), false)
+await switchUi.click('载入最新预算')
+assert.equal(switchUi.inputValue(switchUiSession.label), '500', 'reloading adopts the newer saved budget')
+assert.equal(switchUi.hasText('Token 预算版本冲突'), false)
+assert.equal(switchUi.hasText('预算未保存'), false)
+assert.equal(switchUi.buttonDisabled('保存 Token 预算'), true)
+assert.equal(switchUi.hasText('30'), true, 'usage shown after the session switch comes from the new root snapshot')
+switchUi.dispose()
+pass('interactive conflict: budget-only refresh/exit confirmations cancel safely; changing session sends the new session on read, preserves the stale draft, flags conflict, disables save and reload adopts the new budget')
+
+// 15. Interactive failures, read-only, old backend, unmanaged/none/empty and English runtime.
+const budgetLabelZh = '每个受管根会话的 Token 上限（tokens）'
+let failureSaveAttempts = 0
+const failureUi = createInteractivePanel({ responder: payload => {
+  if (payload.action === 'read') return makeInteractiveRead({ usageLedger: { ...tokenLedgerRaw, revision: 'fail-r', settings: { maxTokens: 1000 } } })
+  if (payload.action === 'budgetSave') { failureSaveAttempts += 1; return { rpcEnvelope: true, envelope: { ok: false, error: { message: '模拟预算写入失败' } } } }
+  throw new Error('unexpected failure-test RPC action: ' + payload.action)
+} })
+await failureUi.flush()
+await failureUi.click('运行诊断')
+await failureUi.setInput(budgetLabelZh, '500')
+assert.equal(failureUi.buttonDisabled('保存 Token 预算'), false)
+await failureUi.click('保存 Token 预算')
+assert.equal(failureSaveAttempts, 1)
+assert.equal(failureUi.hasText('模拟预算写入失败'), true, 'server failure is surfaced to the user')
+assert.equal(failureUi.inputValue(budgetLabelZh), '500', 'failed save keeps the local draft')
+assert.equal(failureUi.hasText('预算未保存'), true)
+assert.equal(failureUi.hasText('Token 预算已保存'), false)
+failureUi.dispose()
+
+const readOnlyUi = createInteractivePanel({ responder: payload => {
+  if (payload.action === 'read') return makeInteractiveRead({ usageLedger: { ...tokenLedgerRaw, revision: 'ro-r', canSave: false, storageAvailable: false, issue: '配置目录不可写', settings: { maxTokens: 1000 } } })
+  throw new Error('unexpected read-only RPC action: ' + payload.action)
+} })
+await readOnlyUi.flush()
+await readOnlyUi.click('运行诊断')
+assert.equal(readOnlyUi.inputNode(budgetLabelZh).props.disabled, true, 'read-only ledger disables budget input')
+assert.equal(readOnlyUi.buttonDisabled('保存 Token 预算'), true, 'read-only ledger disables budget save')
+assert.equal(readOnlyUi.hasText('Token 账本当前只读'), true)
+assert.equal(readOnlyUi.hasText('配置目录不可写'), true)
+assert.equal(readOnlyUi.hasText('已报告合计 tokens'), true, 'usage remains visible when the budget cannot be saved')
+readOnlyUi.dispose()
+
+const oldBackendUi = createInteractivePanel({ responder: payload => {
+  if (payload.action === 'read') return makeInteractiveRead({ usageLedger: undefined })
+  throw new Error('unexpected old-backend RPC action: ' + payload.action)
+} })
+await oldBackendUi.flush()
+await oldBackendUi.click('运行诊断')
+assert.equal(oldBackendUi.hasText('当前后端未返回用量账本数据'), true, 'old backend shows an unavailable state instead of fabricated zeros')
+assert.equal(oldBackendUi.nodes('input').some(node => node.props['aria-label'] === budgetLabelZh), false, 'old backend renders no editable budget')
+assert.equal(oldBackendUi.buttons().includes('保存 Token 预算'), false)
+assert.equal(oldBackendUi.hasText('已报告合计 tokens'), false)
+assert.equal(oldBackendUi.hasText('Token 预算'), true)
+oldBackendUi.dispose()
+
+async function openDiagnosticsFor(usageLedger, locale = 'zh') {
+  const h = createInteractivePanel({ responder: payload => { if (payload.action === 'read') return makeInteractiveRead({ usageLedger }); throw new Error('unexpected RPC action: ' + payload.action) }, locale })
+  await h.flush()
+  await h.click(locale === 'en' ? 'Diagnostics' : '运行诊断')
+  return h
+}
+const emptyRoleUsage = {
+  inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, unattributedTokens: 0, totalTokens: 0, requests: 0,
+  byRole: { main: { ...zeroRoleTokens }, worker: { ...zeroRoleTokens }, critic: { ...zeroRoleTokens } },
+  missing: { usage: 0, cacheRead: 0, cacheWrite: 0, invalid: 0 }, incomplete: false, trimmed: false, firstAt: null, lastAt: null,
+}
+const unmanagedUi = await openDiagnosticsFor({ ...tokenLedgerRaw, scope: 'unmanaged', revision: 'u-r', settings: { maxTokens: 1000 }, usage: { ...emptyRoleUsage, totalTokens: 987654321, inputTokens: 987654321, requests: 77 } })
+assert.equal(unmanagedUi.hasText('当前会话不受插件管理，不显示其用量'), true)
+assert.equal(unmanagedUi.hasText('非受管会话不会被计入，也不会显示为 0 用量'), true)
+assert.equal(unmanagedUi.hasText('987654321'), false, 'unmanaged session must not display misleading usage')
+assert.equal(unmanagedUi.hasText('当前受管根会话的已报告用量'), false)
+assert.equal(unmanagedUi.hasText('已报告合计 tokens'), false)
+assert.equal(unmanagedUi.inputValue(budgetLabelZh), '1000', 'budget can still be edited for managed roots from an unmanaged session')
+unmanagedUi.dispose()
+
+const noneUi = await openDiagnosticsFor({ ...tokenLedgerRaw, scope: 'none', revision: 'n-r', settings: { maxTokens: 0 } })
+assert.equal(noneUi.hasText('未选择当前会话，不显示用量'), true)
+assert.equal(noneUi.hasText('当前受管根会话的已报告用量'), false)
+assert.equal(noneUi.hasText('当前根的已报告用量为 0'), false, 'no-session state must not show fabricated zero usage')
+assert.equal(noneUi.inputValue(budgetLabelZh), '0')
+noneUi.dispose()
+
+const zeroUi = await openDiagnosticsFor({ ...tokenLedgerRaw, revision: 'zero-r', settings: { maxTokens: 0 }, usage: emptyRoleUsage })
+assert.equal(zeroUi.hasText('无有效记录'), true, 'zero settlements with no missing data are not badged as complete')
+assert.equal(zeroUi.hasText('已报告数据齐全'), false)
+assert.equal(zeroUi.hasText('数据不完整'), false)
+assert.equal(zeroUi.hasText('未启用拦截 · 仅观测'), true)
+assert.equal(zeroUi.hasText('当前根的已报告用量为 0'), true)
+assert.equal(zeroUi.hasText('没有记录到缺失或无效的结算'), true)
+zeroUi.dispose()
+
+const missingOnlyUi = await openDiagnosticsFor({ ...tokenLedgerRaw, revision: 'missing-r', settings: { maxTokens: 0 }, usage: { ...emptyRoleUsage, missing: { usage: 1, cacheRead: 0, cacheWrite: 0, invalid: 1 } } })
+assert.equal(missingOnlyUi.hasText('数据不完整'), true, 'zero valid settlements with missing/invalid samples keep the warning')
+assert.equal(missingOnlyUi.hasText('无有效记录'), false)
+assert.equal(missingOnlyUi.hasText('没有记录到缺失或无效的结算'), false)
+assert.equal(missingOnlyUi.hasText('缺失或无效的样本不会被冒充为 0 计入用量'), true)
+missingOnlyUi.dispose()
+
+const englishUi = await openDiagnosticsFor({ ...tokenLedgerRaw, revision: 'en-r', settings: { maxTokens: 1000 } }, 'en')
+assert.equal(englishUi.hasText('Session token budget and usage'), true)
+assert.equal(englishUi.hasText('The same limit applies separately to each managed root session, shared by the main agent and its subagents. Saving does not affect the model or quota guard drafts.'), true)
+assert.equal(englishUi.inputValue('Token limit per managed root session (tokens)'), '1000')
+assert.equal(englishUi.hasText('Data incomplete'), true)
+assert.equal(englishUi.hasText('Not a bill'), true)
+assert.equal(englishUi.hasText('Unattributed tokens'), true)
+englishUi.dispose()
+pass('interactive states: failed save keeps the draft and surfaces the error, read-only disables editing, old backend is unavailable, unmanaged/none hide usage, empty uses neutral no-records or warning, English runtime copy works')
 console.log('PASS  ' + checks + ' test groups passed (offline, Node built-ins only)')

@@ -11,7 +11,7 @@ import { runtime as createRelayRuntime } from '../lib/runtime.js'
 import { buildConfig } from '../lib/store.js'
 import { defaults as createDefaults } from '../lib/defaults.js'
 import { createCostGuard } from '../lib/cost-guard.js'
-import { createQuotaGuard } from '../lib/quota-guard.js'
+import { createQuotaGuard, GUARD_RESTORE_STABLE_MS } from '../lib/quota-guard.js'
 
 const MONDAY_OFFPEAK = Date.UTC(2024, 0, 1, 13, 0) // Monday 13:00 UTC, outside 09:00-12:00
 const MONDAY_PEAK = Date.UTC(2024, 0, 1, 10, 0)
@@ -137,7 +137,7 @@ test('non-peakAware candidates stay constant and helper threshold includes all h
 })
 
 function makeFakeAgent({ id, managedPreset = 'relay-quality', role = null, selection, candidateList } = {}) {
-  const state = { selection: selection ? { ...selection } : undefined, selected: [] }
+  const state = { selection: selection ? { ...selection } : undefined, selected: [], events: [] }
   const agent = {
     id,
     managedPreset,
@@ -145,10 +145,14 @@ function makeFakeAgent({ id, managedPreset = 'relay-quality', role = null, selec
     candidateList,
     memory: [],
     forgotten: 0,
-    session: { header: { agentPreset: managedPreset } },
+    session: { header: { agentPreset: managedPreset }, snapshotEvents: () => state.events },
     model: {
       current: () => state.selection ? { ...state.selection } : undefined,
-      select(next) { state.selection = { ...next }; state.selected.push({ ...next }) },
+      select(next) {
+        state.selection = { ...next }
+        state.selected.push({ ...next })
+        state.events.push({ type: 'model/selection', data: { ...next } })
+      },
     },
   }
   return { agent, state }
@@ -835,6 +839,174 @@ test('stats records selected/kept events with safe route details, caps recent en
   await h.router.dispose()
   assert.deepEqual(h.router.stats(), { counts: { evaluated: 0, changed: 0, kept: 0, unresolvedWorkers: 0 }, recent: [] })
 })
+
+test('autoRestore and cost router cooperate: restore original once, never let the router take it back or re-schedule it', async t => {
+  const config = createDefaults()
+  config.models.worker = {
+    candidates: [
+      { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high', tier: 3, price: 0.9 },
+      { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'high', tier: 3, price: 0.1 },
+      { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', tier: 3, price: 0.5 },
+    ],
+  }
+  config.costScheduler = { timezone: 'UTC' }
+  const { ctx, state } = makeRuntimeCtx({ providers: ['magpie-responses', 'deepseek-account'] })
+  const rt = createRelayRuntime(ctx)
+  const built = buildConfig(config)
+  await rt.publish(built, true)
+  let nowValue = MONDAY_OFFPEAK
+  const quotaText = (used5h, issuedAt) => JSON.stringify({
+    'codex/account@example.invalid': {
+      at: new Date(issuedAt).toISOString(),
+      quota: {
+        provider: 'codex',
+        readAt: new Date(issuedAt).toISOString(),
+        windows: [{ name: '5 hours', used: used5h }, { name: '7 days', used: 20 }],
+      },
+    },
+  })
+  const quotaState = { text: quotaText(95, nowValue) }
+  const settings = { enabled: true, reserve5hPercent: 5, reserve7dPercent: 5, quotasPath: 'unused-quotas.json', autoRestore: true }
+  const fakeStore = {
+    view: () => ({ settings, revision: 'r', canSave: true, issue: '' }),
+    async save() {},
+    async close() {},
+  }
+  const costGuard = createCostGuard(ctx, { runtime: rt, now: () => nowValue })
+  const router = createCostRouter(ctx, { runtime: rt, now: () => nowValue })
+  const quotaGuard = await createQuotaGuard(ctx, {
+    runtime: rt,
+    store: fakeStore,
+    readText: () => quotaState.text,
+    timers: { setInterval() { return { unref() {} } }, clearInterval() {} },
+    pollMs: 0,
+    now: () => nowValue,
+  })
+  t.after(async () => {
+    try { await router.dispose() } catch {}
+    try { await costGuard.dispose() } catch {}
+    try { await quotaGuard.dispose() } catch {}
+    try { await rt.dispose() } catch {}
+  })
+  const MAGPIE = { provider: 'magpie-responses', model: 'codex/gpt-6.2-sol', reasoningEffort: 'high' }
+  const DEEPSEEK_LOW = { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' }
+  const parent = createRealAgent(ctx, { id: 'auto-restore-parent', preset: 'relay-fast' })
+  await fireEvent(state, 'agent/created', { agent: parent.agent, source: 'startup' })
+  assert.deepEqual(parent.state.selection, DEEPSEEK_LOW, 'router selected Magpie, then the quota guard fell back within the alias')
+  assert.equal(quotaGuard.view().pendingRestores, 1)
+  const beforeRestore = parent.state.selected.length
+
+  nowValue += 1000
+  quotaState.text = quotaText(20, nowValue)
+  quotaGuard.refresh()
+  nowValue += GUARD_RESTORE_STABLE_MS
+  quotaGuard.refresh()
+  assert.deepEqual(parent.state.selection, DEEPSEEK_LOW, 'repeating one healthy snapshot never restores')
+  quotaState.text = quotaText(21, nowValue)
+  quotaGuard.refresh()
+  assert.deepEqual(parent.state.selection, DEEPSEEK_LOW, 'polling only makes recovery ready; it does not switch')
+  await firePreStep(state, { agent: parent.agent })
+  assert.deepEqual(parent.state.selection, MAGPIE, 'autoRestore returns to the router-scheduled original route at pre-step')
+  assert.equal(parent.state.selected.length, beforeRestore + 1)
+  assert.equal(quotaGuard.view().lastRestore.to.provider, 'magpie-responses')
+  assert.equal(quotaGuard.view().pendingRestores, 0)
+
+  const afterRestore = parent.state.selected.length
+  await fireEvent(state, 'agent/status', { agent: parent.agent, status: 'running' })
+  await firePreStep(state, { agent: parent.agent })
+  assert.deepEqual(parent.state.selection, MAGPIE, 'router does not take back or re-schedule after autoRestore')
+  assert.equal(parent.state.selected.length, afterRestore)
+
+  // A later quota dip safely falls back again and can recover again once fresh snapshots stabilize.
+  nowValue += 1000
+  quotaState.text = quotaText(99, nowValue)
+  quotaGuard.refresh()
+  assert.deepEqual(parent.state.selection, DEEPSEEK_LOW)
+  assert.equal(quotaGuard.view().pendingRestores, 1)
+  nowValue += 1000
+  quotaState.text = quotaText(30, nowValue)
+  quotaGuard.refresh()
+  nowValue += GUARD_RESTORE_STABLE_MS
+  quotaState.text = quotaText(31, nowValue)
+  quotaGuard.refresh()
+  await firePreStep(state, { agent: parent.agent })
+  assert.deepEqual(parent.state.selection, MAGPIE)
+  assert.equal(quotaGuard.view().pendingRestores, 0)
+})
+
+test('peak/offpeak scheduling never takes back manual choices, away-and-back external changes, or resumed sessions', async t => {
+  const initial = policy({
+    peak: { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '12:00' }], multiplier: 2 },
+  })
+  const candidates = [
+    { alias: 'peakAwareCheap', tier: 3, price: 0.3, peakAware: true, route: { provider: 'p-a', model: 'peak-aware' } },
+    { alias: 'steady', tier: 3, price: 0.5, peakAware: false, route: { provider: 'p-b', model: 'steady' } },
+    { alias: 'manual', tier: 3, price: 0.9, peakAware: false, route: { provider: 'p-c', model: 'manual' } },
+  ]
+  const h = makeHarness(t, { initialPolicy: initial, candidates })
+  h.clock.now = MONDAY_OFFPEAK
+  // Resumed/cleared/compacted sessions keep their durable (possibly manual) selection.
+  for (const source of ['resume', 'clear', 'compact']) {
+    const resumed = makeFakeAgent({ id: 'resume-' + source, role: 'executor', selection: { provider: 'p-c', model: 'manual-persisted' } })
+    await fireEvent(h.state, 'agent/created', { agent: resumed.agent, source })
+    await fireEvent(h.state, 'agent/status', { agent: resumed.agent, status: 'running' })
+    await firePreStep(h.state, { agent: resumed.agent })
+    assert.deepEqual(resumed.state.selection, { provider: 'p-c', model: 'manual-persisted' }, source + ' creation never overrides persisted selection')
+    assert.equal(resumed.state.selected.length, 0)
+  }
+  // Fresh startup still schedules and peak/offpeak still switches both ways.
+  const fresh = makeFakeAgent({ id: 'fresh-toggle', role: 'executor', selection: { provider: 'p-c', model: 'primary' } })
+  await fireEvent(h.state, 'agent/created', { agent: fresh.agent, source: 'startup' })
+  assert.deepEqual(fresh.state.selection, { provider: 'p-a', model: 'peak-aware' })
+  h.clock.now = MONDAY_PEAK
+  await fireEvent(h.state, 'agent/status', { agent: fresh.agent, status: 'running' })
+  assert.deepEqual(fresh.state.selection, { provider: 'p-b', model: 'steady' })
+  h.clock.now = MONDAY_OFFPEAK
+  await firePreStep(h.state, { agent: fresh.agent })
+  assert.deepEqual(fresh.state.selection, { provider: 'p-a', model: 'peak-aware' })
+  // A manual selection appends a model/selection event; the router lets go and
+  // even a later manual return to the old managed route is never reclaimed.
+  const beforeManual = fresh.state.selected.length
+  fresh.agent.model.select({ provider: 'p-c', model: 'manual' })
+  await fireEvent(h.state, 'agent/status', { agent: fresh.agent, status: 'running' })
+  await firePreStep(h.state, { agent: fresh.agent })
+  assert.deepEqual(fresh.state.selection, { provider: 'p-c', model: 'manual' })
+  fresh.agent.model.select({ provider: 'p-a', model: 'peak-aware' })
+  h.clock.now = MONDAY_PEAK
+  await fireEvent(h.state, 'agent/status', { agent: fresh.agent, status: 'running' })
+  await firePreStep(h.state, { agent: fresh.agent })
+  assert.deepEqual(fresh.state.selection, { provider: 'p-a', model: 'peak-aware' }, 'manual choice that happens to match an old managed route is not taken back')
+  assert.equal(fresh.state.selected.length, beforeManual + 2)
+
+  // External away-and-back events without a visible net route change are caught by the event anchor.
+  const h2 = makeHarness(t, { initialPolicy: initial, candidates })
+  h2.clock.now = MONDAY_OFFPEAK
+  const anchored = makeFakeAgent({ id: 'away-back', role: 'executor', selection: { provider: 'p-c', model: 'primary' } })
+  await fireEvent(h2.state, 'agent/created', { agent: anchored.agent, source: 'startup' })
+  assert.deepEqual(anchored.state.selection, { provider: 'p-a', model: 'peak-aware' })
+  anchored.agent.model.select({ provider: 'p-c', model: 'manual' })
+  anchored.agent.model.select({ provider: 'p-a', model: 'peak-aware' })
+  h2.clock.now = MONDAY_PEAK
+  await fireEvent(h2.state, 'agent/status', { agent: anchored.agent, status: 'running' })
+  await firePreStep(h2.state, { agent: anchored.agent })
+  assert.deepEqual(anchored.state.selection, { provider: 'p-a', model: 'peak-aware' }, 'away-and-back external selection blocks peak rescheduling')
+  assert.equal(anchored.state.selected.length, 3, 'router selected once; two manual selections were not followed by another router select')
+
+  // Manual selection that does not equal lastManaged is dropped immediately and remains dropped.
+  const h3 = makeHarness(t, { initialPolicy: initial, candidates })
+  h3.clock.now = MONDAY_OFFPEAK
+  const direct = makeFakeAgent({ id: 'manual-direct', role: 'executor', selection: { provider: 'p-c', model: 'primary' } })
+  await fireEvent(h3.state, 'agent/created', { agent: direct.agent, source: 'startup' })
+  direct.state.selection = { provider: 'p-b', model: 'manual-direct' }
+  await fireEvent(h3.state, 'agent/status', { agent: direct.agent, status: 'running' })
+  assert.deepEqual(direct.state.selection, { provider: 'p-b', model: 'manual-direct' })
+  direct.agent.model.select({ provider: 'p-a', model: 'peak-aware' })
+  h3.clock.now = MONDAY_PEAK
+  await firePreStep(h3.state, { agent: direct.agent })
+  assert.deepEqual(direct.state.selection, { provider: 'p-a', model: 'peak-aware' })
+  assert.equal(direct.state.selected.length, 2, 'only the initial schedule and explicit manual select ran')
+})
+
 
 test('unresolved relay-worker diagnostics are logged once per agent, cleared on dispose/reset, and ignore disabled policies or non-worker roles', async t => {
   const initial = policy({ peak: undefined })

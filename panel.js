@@ -347,14 +347,18 @@ window.__ModuleLoader__.load({
         'action.saveGuard': '保存守卫设置',
         'action.reloadGuard': '重新载入已保存设置',
         'action.discardGuard': '放弃守卫修改',
+        'action.saveBudget': '保存 Token 预算',
+        'action.reloadBudget': '载入最新预算',
+        'action.discardBudget': '放弃预算修改',
         'busy.guardSave': '正在保存配额守卫设置',
+        'busy.budgetSave': '正在保存 Token 预算',
         'guard.heading': 'Magpie Codex 配额守卫',
         'guard.optionalBadge': '可选功能',
-        'guard.intro': '这是可选的 Magpie Codex 配额守卫，默认启用，5 小时与 7 天窗口的剩余阈值均为 5%。它只读取本机 Magpie 配额快照（只读），不读取凭据、不修改 Magpie，也不会自动升级回 GPT。',
+        'guard.intro': '可选的 Magpie Codex 配额守卫，默认启用，5 小时与 7 天窗口的剩余阈值均为 5%。只读本机配额快照，不读取凭据、不修改 Magpie。自动恢复默认关闭；开启后仅在配额健康稳定且安全时、下一步前尝试切回，并非必然恢复。',
         'guard.scope': '仅对此插件管理的 relay 预设生效，且当前提供商必须属于 guardedProviders、模型 ID 以 codex/ 开头（例如 magpie-responses、magpie）。守卫按所绑定模型别名内的候选顺序（主模型 → 备选）接替；未配置额外候选的受保护 Magpie Codex 角色仍使用默认兜底 deepseek-account / deepseek-flash / high。',
         'guard.immediate': '保存守卫设置后立即生效，不需要“保存草稿”或“保存并应用”，也不会改动模型草稿。',
-        'guard.afterFallback': '回退后需要你手动切回 GPT，或新建会话，才有机会再次使用 GPT；新会话自身的主模型仍会接受守卫检查。',
-        'guard.edges': '所有 Codex 账号均为 held 时会回退；配额数据为空或无法识别时不按阈值回退。文件缺失或无效时也不按阈值回退，但明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发回退。按别名候选顺序接替仅在配额守卫启用时生效；关闭守卫不会自动切换，也不会自动切回原模型。',
+        'guard.afterFallback': '默认需手动切回 GPT 或新建会话才有机会再次使用 GPT；新会话的主模型仍受守卫检查。自动恢复默认关闭，开启后也只可能在下一步前按下方条件尝试，并非保证；不满足时仍可手动切回。',
+        'guard.edges': '所有 Codex 账号均为 held 时回退；配额数据为空或无法识别、文件缺失或无效时不按阈值回退，但明确的 QUOTA / ACCOUNT_QUOTA 错误仍可强制回退。按别名候选顺序接替仅在守卫启用时生效；关闭守卫不会自动切换或触发自动恢复。',
         'guard.reason.no-usable-codex-account': '没有可用或未被 held 的 Codex 账号',
         'guard.settingsTitle': '守卫设置',
         'guard.formBadge': '独立于模型配置草稿',
@@ -425,7 +429,20 @@ window.__ModuleLoader__.load({
         'guard.lastSwitchMode': '方式',
         'guard.lastSwitchForced': 'QUOTA 强制',
         'guard.lastSwitchAuto': '自动',
-        'guard.lastSwitchNote': '仅显示后端记录的最近一次切换；本页不会模拟模型调用。',
+        'guard.lastSwitchNote': '仅显示后端记录的最近一次回退切换；本页不会模拟模型调用，也不包含自动恢复记录。',
+        'guard.autoRestore': '配额恢复后自动切回原模型',
+        'guard.autoRestoreOn': '已开启',
+        'guard.autoRestoreOff': '已关闭（默认）',
+        'guard.autoRestoreHint': '仅当本守卫曾把会话自动降级、该会话仍保持该降级，且同一合格账号的 5 小时与 7 天剩余额度都高于各自保留阈值、连续 2 次新鲜配额更新稳定至少 60 秒时，才在下一次安全步骤前尝试切回原模型，并非保证。手动切换、策略变化、重载或重启会取消待恢复记录。',
+        'guard.autoRestoreState': '自动恢复设置',
+        'guard.pendingRestores': '待恢复的降级会话',
+        'guard.lastRestoreTitle': '最近一次自动恢复',
+        'guard.lastRestoreNone': '尚未发生自动恢复。',
+        'guard.lastRestoreAt': '时间',
+        'guard.lastRestoreRoute': '恢复',
+        'guard.lastRestoreReason': '原因',
+        'guard.lastRestoreReasonValue': '配额恢复（下一步前）',
+        'guard.lastRestoreNote': '仅显示最近一次成功自动恢复；不会即时切回，也不保证发生。',
         'guard.reason.5h-reserve': '5 小时窗口剩余达到或低于保留阈值',
         'guard.reason.7d-reserve': '7 天窗口剩余达到或低于保留阈值',
         'guard.reason.ok': '在保留阈值范围内',
@@ -435,6 +452,10 @@ window.__ModuleLoader__.load({
         'msg.guardSavedWarn': '配额守卫设置已保存，但后端返回了警告，请检查当前状态。',
         'msg.guardDiscarded': '已放弃未保存的守卫修改。',
         'error.guardSave': '保存配额守卫设置失败。',
+        'msg.budgetSaved': 'Token 预算已保存并立即生效；模型草稿与配额守卫草稿保持不变。',
+        'msg.budgetSavedWarn': 'Token 预算已保存，但后端返回了警告，请检查当前状态。',
+        'msg.budgetDiscarded': '已放弃未保存的 Token 预算修改。',
+        'error.budgetSave': '保存 Token 预算失败。',
         'confirm.guardRefresh.title': '刷新并放弃未保存的守卫修改？',
         'confirm.guardRefresh.body': '将重新读取当前状态，并重置守卫页里尚未保存的修改。模型配置草稿保持不变。',
         'confirm.guardRefresh.button': '刷新并放弃',
@@ -447,6 +468,97 @@ window.__ModuleLoader__.load({
         'confirm.exitBoth.title': '离开并放弃未保存的修改？',
         'confirm.exitBoth.body': '返回会话会丢弃当前模型配置草稿与尚未保存的守卫修改。',
         'confirm.exitBoth.button': '离开并放弃',
+        'confirm.budgetRefresh.title': '刷新并放弃未保存的 Token 预算修改？',
+        'confirm.budgetRefresh.body': '将重新读取当前状态，并重置 Token 预算草稿中尚未保存的修改。模型配置草稿与配额守卫草稿保持不变。',
+        'confirm.budgetRefresh.button': '刷新并放弃',
+        'confirm.budgetExit.title': '离开并放弃未保存的 Token 预算修改？',
+        'confirm.budgetExit.body': '尚未保存的 Token 预算会恢复为当前已保存的值。模型配置草稿与配额守卫草稿保持不变。',
+        'confirm.budgetExit.button': '离开并放弃',
+        'confirm.refreshAll.title': '刷新并放弃未保存的修改？',
+        'confirm.refreshAll.body': '将重新读取当前状态，并丢弃模型配置草稿、配额守卫修改以及 Token 预算草稿中的所有未保存内容。',
+        'confirm.refreshAll.button': '刷新并放弃',
+        'confirm.exitAll.title': '离开并放弃未保存的修改？',
+        'confirm.exitAll.body': '返回会话会丢弃当前模型配置草稿、未保存的配额守卫修改以及 Token 预算草稿。',
+        'confirm.exitAll.button': '离开并放弃',
+        'token.heading': '会话 Token 预算与用量',
+        'token.badgeIndependent': '独立于模型与守卫草稿',
+        'token.badgeReported': '已报告用量口径',
+        'token.badgeNotBill': '非账单',
+        'token.scope.managed': '受管根会话',
+        'token.scope.unmanaged': '非受管会话',
+        'token.scope.none': '未选择当前会话',
+        'token.unavailableBackend': '当前后端未返回用量账本数据，无法显示用量或编辑 Token 预算。请确认后端已更新后刷新。',
+        'token.noneTitle': '未选择当前会话，不显示用量',
+        'token.noneNote': '当前没有可用的会话选择。下面的 Token 上限仍可编辑，并适用于每个受管根会话。',
+        'token.nonManagedTitle': '当前会话不受插件管理，不显示其用量',
+        'token.nonManagedNote': 'Token 账本只统计本插件管理的接力根会话及其 relay-worker / relay-critic 子会话；非受管会话不会被计入，也不会显示为 0 用量。下面的 Token 上限仍可编辑，并适用于每个受管根会话。',
+        'token.budgetTitle': 'Token 预算',
+        'token.formBadge': '独立草稿 · 不自动保存',
+        'token.unsaved': '预算未保存',
+        'token.savedState': '预算已保存',
+        'token.saveHint': '这里只编辑 Token 上限；保存后立即生效，不影响模型配置草稿或配额守卫设置。',
+        'token.maxLabel': '每个受管根会话的 Token 上限（tokens）',
+        'token.maxHint': '非负安全整数；0 表示关闭拦截、仅观测（默认）。达到或超过上限后，下一次 agent 步骤在模型请求前被拦截。',
+        'token.maxPlaceholder': '0',
+        'token.error.required': '请填写 Token 上限（0 表示关闭拦截）。',
+        'token.error.integer': '请输入非负整数 Token 数，不能包含小数、负号、科学计数法或字母。',
+        'token.error.range': '数值超出安全整数范围（最大 9007199254740991）。',
+        'token.error.invalid': 'Token 预算输入无效，请修正后再保存。',
+        'token.saveDisabled.readOnly': 'Token 账本当前只读（存储不可用或写入失败），无法保存预算。',
+        'token.saveDisabled.conflict': 'Token 预算已在别处更新。请先载入最新预算，再重新编辑。',
+        'token.saveDisabled.invalid': '预算输入无效，修正后才能保存。',
+        'token.saveDisabled.unchanged': 'Token 预算没有修改。',
+        'token.conflictTitle': 'Token 预算版本冲突',
+        'token.conflictBody': '当前已保存的预算已在别处更新。你在本页的草稿仍基于旧版本且已保留，但保存已停用，不会覆盖外部更新；请载入最新预算后再编辑。',
+        'token.issueTitle': '账本提示',
+        'token.usageTitle': '当前受管根会话的已报告用量',
+        'token.total': '已报告合计 tokens',
+        'token.requests': '有效结算次数',
+        'token.input': '未缓存输入 tokens',
+        'token.output': '输出 tokens（含 reasoning）',
+        'token.cacheRead': '缓存读取 tokens',
+        'token.cacheWrite': '缓存写入 tokens',
+        'token.unattributed': '未细分 tokens',
+        'token.role.main': '主会话',
+        'token.role.worker': 'Worker 子会话',
+        'token.role.critic': 'Critic 子会话',
+        'token.roleTotal': '{role}：{total} tokens · {requests} 次有效结算',
+        'token.rolesTitle': '按角色拆分（主会话 + 各子会话）',
+        'token.budgetStatusTitle': '当前根的预算状态',
+        'token.budgetOff': '未启用拦截 · 仅观测',
+        'token.budgetActive': '已启用下一步拦截',
+        'token.budgetExhaustedBadge': '已达上限 · 新步骤被拦截',
+        'token.budgetBlockingBadge': '到上限后拦截',
+        'token.budgetUsed': '已用已报告 tokens',
+        'token.budgetMax': '每根上限',
+        'token.budgetRemaining': '剩余（仅显示）',
+        'token.budgetRemainingUnlimited': '—（未启用）',
+        'token.budgetExhaustedNote': '当前根已报告用量已达到或超过上限；该根的后续步骤会在模型请求前被拦截，直到提高上限或账本重置。',
+        'token.budgetActiveNote': '上限已启用：该根已报告用量达到上限后，下一步将在模型请求前被拦截。',
+        'token.offNote': '上限为 0：不拦截，只观测并累计。',
+        'token.usedNote': '同一上限分别用于每个受管根会话，主代理和子代理共用。保存不影响模型或配额守卫草稿。',
+        'token.integrityTitle': '数据完整性与缺失',
+        'token.integrityComplete': '已报告数据齐全',
+        'token.integrityIncomplete': '数据不完整',
+        'token.integrityNoRecords': '无有效记录',
+        'token.missing.usage': '缺少 usage 的结算',
+        'token.missing.cacheRead': '缺少缓存读取桶的结算',
+        'token.missing.cacheWrite': '缺少缓存写入桶的结算',
+        'token.missing.invalid': '无效 usage 结算',
+        'token.missingNote': '缺失或无效的样本不会被冒充为 0 计入用量；缺少缓存桶且没有报告总数时，合计只是已报告下界，真实消耗可能更高。',
+        'token.noMissing': '没有记录到缺失或无效的结算。',
+        'token.unattributedNote': '未细分 tokens：提供商报告的合计大于已知互斥桶之和（例如缓存未细分）；差额已计入合计与预算，不当作缺失，也不猜分桶。',
+        'token.trimmedBadge': '会话条目已裁剪',
+        'token.trimmedNote': '当前根的会话去重/替换槽条目曾因留存上限被淘汰；旧会话重放可能不再被去重。',
+        'token.zeroNote': '当前根的已报告用量为 0：可能尚未收到任何 usage 结算；若同时存在缺失样本，真实消耗可能高于 0。',
+        'token.disclaimerTitle': '口径、范围与限制',
+        'token.disclaimerReported': '这里只显示已报告的 Token 用量：来自宿主会话事件，各桶互斥，reasoning 属于 output 不重复相加；报告的合计优先于已知分桶之和。不是账单，不代表实际计费金额。',
+        'token.disclaimerNonBill': '非账单：cost 始终为 null，不显示货币金额，也不按相对单价推算真实费用。',
+        'token.disclaimerInFlight': '在途请求、并发 worker/critic，以及已准入步骤内的重试可能超过上限；守卫只在下一步的 pre-step 检查，不是单次调用的硬上限。',
+        'token.disclaimerMissing': '未报告或无效样本不会记作 0 消耗：会标记为缺失/不完整；没有报告总数时合计只是已报告下界。',
+        'token.disclaimerRetention': '留存有上限：最多保留 {maxRoots} 个根、每根 {maxSessions} 个会话条目，按最近触达淘汰最旧项。根被淘汰后，其用量与已消耗预算消失；若之后恢复该旧会话，会以新账本从 0 重新计数，可能绕过原预算。',
+        'token.retentionLabel': '账本留存上限',
+        'token.retentionValue': '{maxRoots} 个根 / 每根 {maxSessions} 个会话',
         'nav.cost': '成本调度',
         'cost.heading': '成本调度',
         'cost.badgeEnabled': '已开启',
@@ -724,14 +836,18 @@ window.__ModuleLoader__.load({
         'action.saveGuard': 'Save guard settings',
         'action.reloadGuard': 'Reload saved settings',
         'action.discardGuard': 'Discard guard edits',
+        'action.saveBudget': 'Save token budget',
+        'action.reloadBudget': 'Load latest budget',
+        'action.discardBudget': 'Discard budget edits',
         'busy.guardSave': 'Saving quota guard settings',
+        'busy.budgetSave': 'Saving token budget',
         'guard.heading': 'Magpie Codex quota guard',
         'guard.optionalBadge': 'Optional',
-        'guard.intro': 'This is the optional Magpie Codex quota guard. It is enabled by default with a 5% remaining threshold for both the 5-hour and 7-day windows. It only reads the local Magpie quota snapshot (read-only); it does not read credentials, modify Magpie, or automatically upgrade back to GPT.',
+        'guard.intro': 'Optional Magpie Codex quota guard, enabled by default with a 5% remaining threshold for both windows. It only reads the local quota snapshot (read-only), never reads credentials or modifies Magpie. Automatic restoration is off by default; when enabled, it is only attempted before a safe next step and is never guaranteed.',
         'guard.scope': 'It applies only to relay presets managed by this plugin, and only when the current provider is listed in guardedProviders and the model ID starts with codex/ (for example magpie-responses or magpie). The guard follows candidate order inside the bound model alias (primary → backups); protected Magpie Codex roles without extra candidates still use the default deepseek-account / deepseek-flash / high fallback.',
         'guard.immediate': 'Saving guard settings takes effect immediately. It does not require Save draft or Save & apply, and it never changes the model draft.',
-        'guard.afterFallback': 'After a fallback, you must manually switch back to GPT or start a new session to have a chance to use GPT again; a new session’s own primary model is still checked by the guard.',
-        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data does not trigger threshold fallback. A missing or invalid file also does not trigger threshold fallback, but explicit QUOTA or ACCOUNT_QUOTA errors can still trigger fallback. Following alias candidate order applies only while the quota guard is enabled; turning the guard off neither switches automatically nor restores the original model.',
+        'guard.afterFallback': 'By default you must switch back to GPT manually or start a new session; a new session is still checked by the guard. Automatic restoration is off by default and, when on, is only attempted before a safe next step under the conditions below. It is never guaranteed; you can still switch back manually.',
+        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data, or a missing or invalid file, does not trigger threshold fallback; explicit QUOTA or ACCOUNT_QUOTA errors can still force it. Following alias candidate order applies only while the guard is enabled; turning it off neither switches automatically nor triggers automatic restoration.',
         'guard.reason.no-usable-codex-account': 'No usable, non-held Codex account',
         'guard.settingsTitle': 'Guard settings',
         'guard.formBadge': 'Separate from model config drafts',
@@ -802,7 +918,20 @@ window.__ModuleLoader__.load({
         'guard.lastSwitchMode': 'Mode',
         'guard.lastSwitchForced': 'QUOTA forced',
         'guard.lastSwitchAuto': 'Automatic',
-        'guard.lastSwitchNote': 'This shows only the most recent switch recorded by the backend; this page never simulates model calls.',
+        'guard.lastSwitchNote': 'This shows only the most recent fallback switch recorded by the backend; this page never simulates model calls, and restoration records are shown separately.',
+        'guard.autoRestore': 'Restore the original model after quota recovery',
+        'guard.autoRestoreOn': 'On',
+        'guard.autoRestoreOff': 'Off (default)',
+        'guard.autoRestoreHint': 'Only if this guard itself downgraded the session and it still uses that fallback, and the same eligible account’s 5-hour and 7-day remaining quota are both above their reserve thresholds across 2 fresh updates stable for at least 60 seconds, may it try to restore the original model before the next safe step. Restoration is not guaranteed. A manual switch, policy change, reload, or restart cancels pending restoration.',
+        'guard.autoRestoreState': 'Automatic restoration setting',
+        'guard.pendingRestores': 'Downgraded sessions pending restoration',
+        'guard.lastRestoreTitle': 'Most recent automatic restoration',
+        'guard.lastRestoreNone': 'No automatic restoration has occurred yet.',
+        'guard.lastRestoreAt': 'Time',
+        'guard.lastRestoreRoute': 'Restore',
+        'guard.lastRestoreReason': 'Reason',
+        'guard.lastRestoreReasonValue': 'Quota recovered (before next step)',
+        'guard.lastRestoreNote': 'Shows only the most recent successful restoration. It is not an immediate switch and is not guaranteed.',
         'guard.reason.5h-reserve': '5-hour remaining reached or fell below the reserve threshold',
         'guard.reason.7d-reserve': '7-day remaining reached or fell below the reserve threshold',
         'guard.reason.ok': 'Within reserve thresholds',
@@ -812,6 +941,10 @@ window.__ModuleLoader__.load({
         'msg.guardSavedWarn': 'Quota guard settings saved, but the backend returned a warning. Check the current status.',
         'msg.guardDiscarded': 'Discarded unsaved guard edits.',
         'error.guardSave': 'Could not save quota guard settings.',
+        'msg.budgetSaved': 'Token budget saved and now in effect; the model draft and quota guard edits are unchanged.',
+        'msg.budgetSavedWarn': 'Token budget saved, but the backend returned a warning. Check the current status.',
+        'msg.budgetDiscarded': 'Discarded unsaved token budget edits.',
+        'error.budgetSave': 'Could not save the token budget.',
         'confirm.guardRefresh.title': 'Refresh and discard unsaved guard edits?',
         'confirm.guardRefresh.body': 'This rereads the current status and resets unsaved edits on the guard page. The model configuration draft is unchanged.',
         'confirm.guardRefresh.button': 'Refresh and discard',
@@ -824,6 +957,97 @@ window.__ModuleLoader__.load({
         'confirm.exitBoth.title': 'Leave and discard unsaved changes?',
         'confirm.exitBoth.body': 'Returning to chat discards the current model configuration draft and unsaved guard edits.',
         'confirm.exitBoth.button': 'Leave and discard',
+        'confirm.budgetRefresh.title': 'Refresh and discard unsaved token budget edits?',
+        'confirm.budgetRefresh.body': 'This re-reads the current state and resets unsaved token budget edits. The model configuration draft and quota guard edits are left unchanged.',
+        'confirm.budgetRefresh.button': 'Refresh and discard',
+        'confirm.budgetExit.title': 'Leave and discard unsaved token budget edits?',
+        'confirm.budgetExit.body': 'The unsaved token budget returns to its currently saved value. The model configuration draft and quota guard edits are left unchanged.',
+        'confirm.budgetExit.button': 'Leave and discard',
+        'confirm.refreshAll.title': 'Refresh and discard all unsaved changes?',
+        'confirm.refreshAll.body': 'This re-reads the current state and discards all unsaved model configuration draft, quota guard edits, and token budget edits.',
+        'confirm.refreshAll.button': 'Refresh and discard',
+        'confirm.exitAll.title': 'Leave and discard all unsaved changes?',
+        'confirm.exitAll.body': 'Returning to chat discards the current model configuration draft, unsaved quota guard edits, and token budget edits.',
+        'confirm.exitAll.button': 'Leave and discard',
+        'token.heading': 'Session token budget and usage',
+        'token.badgeIndependent': 'Separate from model and guard drafts',
+        'token.badgeReported': 'Reported usage only',
+        'token.badgeNotBill': 'Not a bill',
+        'token.scope.managed': 'Managed root session',
+        'token.scope.unmanaged': 'Unmanaged session',
+        'token.scope.none': 'No current session',
+        'token.unavailableBackend': 'The current backend did not return usage ledger data, so usage cannot be shown and the token budget cannot be edited. Confirm the backend is updated, then refresh.',
+        'token.noneTitle': 'No current session selected, so no usage is shown',
+        'token.noneNote': 'There is no current session selection. The token limit below can still be edited and applies to every managed root session.',
+        'token.nonManagedTitle': 'This session is not managed by the plugin, so its usage is not shown',
+        'token.nonManagedNote': 'The token ledger counts only relay root sessions managed by this plugin and their relay-worker / relay-critic child sessions. Unmanaged sessions are neither counted nor displayed as zero usage. The token limit below can still be edited and applies to every managed root session.',
+        'token.budgetTitle': 'Token budget',
+        'token.formBadge': 'Independent draft · never auto-saved',
+        'token.unsaved': 'Budget unsaved',
+        'token.savedState': 'Budget saved',
+        'token.saveHint': 'This form edits only the token limit. Saving takes effect immediately and does not affect the model draft or quota guard settings.',
+        'token.maxLabel': 'Token limit per managed root session (tokens)',
+        'token.maxHint': 'Nonnegative safe integer; 0 disables blocking and only observes (default). At or above the limit, the next agent step is blocked before its model request.',
+        'token.maxPlaceholder': '0',
+        'token.error.required': 'Enter a token limit (0 disables blocking).',
+        'token.error.integer': 'Enter a nonnegative whole number of tokens; decimals, signs, scientific notation, and letters are not allowed.',
+        'token.error.range': 'The value exceeds the safe integer range (maximum 9007199254740991).',
+        'token.error.invalid': 'The token budget input is invalid. Fix it before saving.',
+        'token.saveDisabled.readOnly': 'The token ledger is currently read-only (storage unavailable or a write failed), so the budget cannot be saved.',
+        'token.saveDisabled.conflict': 'The token budget changed elsewhere. Load the latest budget before editing again.',
+        'token.saveDisabled.invalid': 'Fix the invalid budget input before saving.',
+        'token.saveDisabled.unchanged': 'There are no token budget changes to save.',
+        'token.conflictTitle': 'Token budget version conflict',
+        'token.conflictBody': 'The saved budget changed elsewhere. Your local edits are still based on the older version and are kept, but saving is disabled so they cannot overwrite the external update. Load the latest budget before editing again.',
+        'token.issueTitle': 'Ledger notice',
+        'token.usageTitle': 'Reported usage for the current managed root session',
+        'token.total': 'Reported total tokens',
+        'token.requests': 'Counted settlements',
+        'token.input': 'Uncached input tokens',
+        'token.output': 'Output tokens (including reasoning)',
+        'token.cacheRead': 'Cache read tokens',
+        'token.cacheWrite': 'Cache write tokens',
+        'token.unattributed': 'Unattributed tokens',
+        'token.role.main': 'Main session',
+        'token.role.worker': 'Worker child session',
+        'token.role.critic': 'Critic child session',
+        'token.roleTotal': '{role}: {total} tokens · {requests} counted settlements',
+        'token.rolesTitle': 'Breakdown by role (main + children)',
+        'token.budgetStatusTitle': 'Budget status for the current root',
+        'token.budgetOff': 'Observation only · blocking off',
+        'token.budgetActive': 'Next-step blocking on',
+        'token.budgetExhaustedBadge': 'Limit reached · new steps blocked',
+        'token.budgetBlockingBadge': 'Blocks on reaching the limit',
+        'token.budgetUsed': 'Reported tokens used',
+        'token.budgetMax': 'Limit per root',
+        'token.budgetRemaining': 'Remaining (display only)',
+        'token.budgetRemainingUnlimited': '— (off)',
+        'token.budgetExhaustedNote': 'Reported usage for this root has reached or exceeded its limit. Later steps on this root are blocked before the model request until the limit is raised or the ledger resets.',
+        'token.budgetActiveNote': 'A limit is enabled. Once reported usage for this root reaches it, the next step is blocked before the model request.',
+        'token.offNote': 'Limit is 0: nothing is blocked; usage is only observed and accumulated.',
+        'token.usedNote': 'The same limit applies separately to each managed root session, shared by the main agent and its subagents. Saving does not affect the model or quota guard drafts.',
+        'token.integrityTitle': 'Data completeness and missing usage',
+        'token.integrityComplete': 'Reported data complete',
+        'token.integrityIncomplete': 'Data incomplete',
+        'token.integrityNoRecords': 'No valid records',
+        'token.missing.usage': 'Settlements missing usage',
+        'token.missing.cacheRead': 'Settlements missing the cache-read bucket',
+        'token.missing.cacheWrite': 'Settlements missing the cache-write bucket',
+        'token.missing.invalid': 'Invalid usage settlements',
+        'token.missingNote': 'Missing or invalid samples are never counted as zero usage. When cache buckets are missing and no total was reported, the sum is only a reported lower bound and actual consumption may be higher.',
+        'token.noMissing': 'No missing or invalid usage settlements were recorded.',
+        'token.unattributedNote': 'Unattributed tokens: the provider-reported total exceeds the sum of the known disjoint buckets (for example, un-itemized cache). The difference is included in the total and budget, is not treated as missing, and no bucket is guessed.',
+        'token.trimmedBadge': 'Session entries trimmed',
+        'token.trimmedNote': 'Session dedupe/replacement-slot entries for this root were evicted because of the retention cap; replay of old sessions may no longer be deduplicated.',
+        'token.zeroNote': 'Reported usage for this root is 0: no usage settlement may have arrived yet. If missing samples also exist, actual consumption may be above 0.',
+        'token.disclaimerTitle': 'Scope, accounting, and limitations',
+        'token.disclaimerReported': 'This shows only reported token usage from host session events. Buckets are disjoint, reasoning is part of output and never added twice, and a reported total takes precedence over the sum of known buckets. It is not a bill and does not represent actual billed amounts.',
+        'token.disclaimerNonBill': 'Not a bill: cost is always null; no currency amount is shown and real cost is never derived from relative prices.',
+        'token.disclaimerInFlight': 'In-flight requests, concurrent workers/critics, and retries inside an already admitted step may exceed the limit. The guard checks only at the next step’s pre-step, so this is not a hard per-call cap.',
+        'token.disclaimerMissing': 'Unreported or invalid samples are not recorded as zero consumption: they are flagged as missing/incomplete. Without a reported total, the sum is only a reported lower bound.',
+        'token.disclaimerRetention': 'Retention is bounded: at most {maxRoots} roots and {maxSessions} session entries per root, evicting the oldest-touched first. When a root is evicted, its usage and consumed budget disappear; resuming that old session later starts a new ledger at 0 and recounts usage, which can bypass the former budget.',
+        'token.retentionLabel': 'Ledger retention cap',
+        'token.retentionValue': '{maxRoots} roots / {maxSessions} sessions each',
         'nav.cost': 'Cost routing',
         'cost.heading': 'Cost routing',
         'cost.badgeEnabled': 'On',
@@ -1247,7 +1471,9 @@ window.__ModuleLoader__.load({
       const statusFacts = snapshot ? box('dmr-stack dmr-guard-section',
         box('dmr-fact', sub(t('guard.currentPath')), h('code', { className: 'dmr-guard-path' }, snapshot.settings.quotasPath)),
         box('dmr-fact', sub(t('guard.fallbackTitle')), h('span', { className: 'dmr-guard-route' }, fallbackText)),
-        box('dmr-fact', sub(t('guard.guardedProviders')), snapshot.guardedProviders.length > 0 ? wrap(...snapshot.guardedProviders.map(id => badge(id, 'blue'))) : sub(t('guard.noGuardedProviders')))) : null
+        box('dmr-fact', sub(t('guard.guardedProviders')), snapshot.guardedProviders.length > 0 ? wrap(...snapshot.guardedProviders.map(id => badge(id, 'blue'))) : sub(t('guard.noGuardedProviders'))),
+        box('dmr-fact', sub(t('guard.autoRestoreState')), badge(snapshot.settings.autoRestore ? t('guard.autoRestoreOn') : t('guard.autoRestoreOff'), snapshot.settings.autoRestore ? 'blue' : '')),
+        box('dmr-fact', sub(t('guard.pendingRestores')), h('span', null, String(snapshot.pendingRestores)))) : null
       const lastSwitch = snapshot ? box('dmr-stack dmr-guard-section',
         box('dmr-heading', strong(t('guard.lastSwitchTitle'))),
         snapshot.lastSwitch ? box('dmr-stack',
@@ -1256,6 +1482,13 @@ window.__ModuleLoader__.load({
           box('dmr-fact', sub(t('guard.lastSwitchReason')), h('span', null, guardReasonText(snapshot.lastSwitch.reason, t) || t('guard.unknown'))),
           box('dmr-fact', sub(t('guard.lastSwitchMode')), badge(snapshot.lastSwitch.forced ? t('guard.lastSwitchForced') : t('guard.lastSwitchAuto'), snapshot.lastSwitch.forced ? 'warn' : 'blue')),
           sub(t('guard.lastSwitchNote'))) : box('dmr-stack', sub(t('guard.lastSwitchNone')), sub(t('guard.lastSwitchNote')))) : null
+      const lastRestore = snapshot ? box('dmr-stack dmr-guard-section',
+        box('dmr-heading', strong(t('guard.lastRestoreTitle'))),
+        snapshot.lastRestore ? box('dmr-stack',
+          box('dmr-fact', sub(t('guard.lastRestoreAt')), h('span', null, snapshot.lastRestore.at)),
+          box('dmr-fact', sub(t('guard.lastRestoreRoute')), wrap(h('span', null, routeShort(snapshot.lastRestore.from)), glyph('next', 13), h('span', null, routeShort(snapshot.lastRestore.to)))),
+          box('dmr-fact', sub(t('guard.lastRestoreReason')), h('span', null, t('guard.lastRestoreReasonValue'))),
+          sub(t('guard.lastRestoreNote'))) : box('dmr-stack', sub(t('guard.lastRestoreNone')), sub(t('guard.lastRestoreNote')))) : null
       return box('dmr-stack',
         heading(t('guard.heading'), wrap(badge(t('guard.optionalBadge'), 'blue'), badge(statusLabel, statusTone))),
         box('dmr-card dmr-stack dmr-guard-intro',
@@ -1267,9 +1500,10 @@ window.__ModuleLoader__.load({
           !snapshot ? box('dmr-callout warn', t('guard.unavailableBackend')) : null,
           formReady ? box('dmr-stack',
             field(t('guard.enabled'), h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: !!form.enabled, disabled: locked || busy, onChange: e => change(f => { f.enabled = e.target.checked }) }), h('span', null, form.enabled ? t('guard.enabledOn') : t('guard.enabledOff'))), t('guard.enabledHint')),
+            field(t('guard.autoRestore'), h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: form.autoRestore === true, disabled: locked || busy, 'aria-label': t('guard.autoRestore'), onChange: e => change(f => { f.autoRestore = e.target.checked }) }), h('span', null, form.autoRestore ? t('guard.autoRestoreOn') : t('guard.autoRestoreOff'))), t('guard.autoRestoreHint')),
             box('dmr-guard-grid',
-              field(t('guard.reserve5h'), h(Fragment, null, input(form.reserve5hPercent, v => change(f => { f.reserve5hPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-invalid': errorOf('reserve5hPercent') ? 'true' : undefined }), errorsFor('reserve5hPercent')), t('guard.reserveHint')),
-              field(t('guard.reserve7d'), h(Fragment, null, input(form.reserve7dPercent, v => change(f => { f.reserve7dPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-invalid': errorOf('reserve7dPercent') ? 'true' : undefined }), errorsFor('reserve7dPercent')), t('guard.reserveHint'))),
+              field(t('guard.reserve5h'), h(Fragment, null, input(form.reserve5hPercent, v => change(f => { f.reserve5hPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-label': t('guard.reserve5h'), 'aria-invalid': errorOf('reserve5hPercent') ? 'true' : undefined }), errorsFor('reserve5hPercent')), t('guard.reserveHint')),
+              field(t('guard.reserve7d'), h(Fragment, null, input(form.reserve7dPercent, v => change(f => { f.reserve7dPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-label': t('guard.reserve7d'), 'aria-invalid': errorOf('reserve7dPercent') ? 'true' : undefined }), errorsFor('reserve7dPercent')), t('guard.reserveHint'))),
             field(t('guard.pathLabel'), h(Fragment, null, input(form.quotasPath, v => change(f => { f.quotasPath = v }), { placeholder: t('guard.pathPlaceholder'), maxLength: 4096, disabled: locked || busy, 'aria-invalid': errorOf('quotasPath') ? 'true' : undefined }), errorsFor('quotasPath')), t('guard.pathHint')),
             result.errors && result.errors.form ? box('dmr-callout warn', t('guard.error.' + result.errors.form)) : null) : snapshot ? box('dmr-callout warn', t('guard.error.invalid')) : null,
           locked && snapshot ? box('dmr-callout warn', t('guard.saveDisabled.readOnly')) : null,
@@ -1290,7 +1524,80 @@ window.__ModuleLoader__.load({
                   box('dmr-wrap', sub(t('guard.ruleTitle')), badge(ruleLabel, ruleTone))),
             snapshot.issue ? box('dmr-callout warn dmr-stack', strong(t('guard.issueTitle')), sub(snapshot.issue)) : null,
             statusFacts) : box('dmr-callout warn', t('guard.unavailableBackend')),
-          lastSwitch
+          lastSwitch,
+          lastRestore
+        )
+      )
+    }
+    function TokenBudget({ data, t, form, dirty, conflict, check, busy, canSave, change, save, discard }) {
+      const snapshot = usageLedgerView(data && data.usageLedger)
+      if (!snapshot) return box('dmr-stack',
+        heading(t('token.heading')),
+        box('dmr-card dmr-stack', box('dmr-callout warn', t('token.unavailableBackend')))
+      )
+      const usage = snapshot.usage
+      const budget = snapshot.budget
+      const locked = snapshot.canSave !== true
+      const formReady = !!form
+      const result = check || (formReady ? validateTokenBudgetForm(form) : { ok: false, errors: {} })
+      const errorOf = name => result.errors && result.errors[name] ? t('token.error.' + result.errors[name]) : ''
+      const errorsFor = name => errorOf(name) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorOf(name)) : null
+      const format = value => typeof value === 'number' && Number.isFinite(value) ? String(Math.floor(value)) : '0'
+      const metric = (label, value) => box('dmr-guard-metric', sub(label), strong(format(value)))
+      const saveTitle = locked ? t('token.saveDisabled.readOnly') : conflict ? t('token.saveDisabled.conflict') : !result.ok ? t('token.saveDisabled.invalid') : !dirty ? t('token.saveDisabled.unchanged') : t('token.saveHint')
+      const roleLine = role => { const roleUsage = usage.byRole[role]; return box('dmr-fact', sub(t('token.role.' + role)), h('span', null, t('token.roleTotal', { role: t('token.role.' + role), total: format(roleUsage.totalTokens), requests: format(roleUsage.requests) }))) }
+      return box('dmr-stack',
+        heading(t('token.heading'), wrap(badge(t('token.badgeIndependent'), 'blue'), badge(t('token.scope.' + snapshot.scope), snapshot.managed ? 'good' : ''))),
+        box('dmr-card dmr-stack',
+          box('dmr-heading', wrap(strong(t('token.budgetTitle')), badge(t('token.formBadge'), 'blue'), dirty && badge(t('token.unsaved'), 'warn')), !dirty && formReady && !locked && result.ok ? badge(t('token.savedState'), 'good') : null),
+          sub(t('token.saveHint')),
+          conflict ? box('dmr-callout warn dmr-stack', strong(t('token.conflictTitle')), sub(t('token.conflictBody')), wrap(btn(t('action.reloadBudget'), discard, { icon: 'refresh', disabled: busy }))) : null,
+          locked ? box('dmr-callout warn', t('token.saveDisabled.readOnly')) : null,
+          formReady ? box('dmr-stack',
+            field(t('token.maxLabel'), h(Fragment, null, input(form.maxTokens, value => change(value), { type: 'text', inputMode: 'numeric', placeholder: t('token.maxPlaceholder'), maxLength: 24, disabled: locked || busy, 'aria-label': t('token.maxLabel'), 'aria-invalid': errorOf('maxTokens') ? 'true' : undefined }), errorsFor('maxTokens')), t('token.maxHint')),
+            wrap(btn(t('action.saveBudget'), save, { kind: 'primary', icon: 'save', disabled: !canSave || busy, title: saveTitle }), btn(t('action.discardBudget'), discard, { kind: 'quiet', disabled: !dirty || busy }))
+          ) : box('dmr-callout warn', t('token.error.invalid')),
+          box('dmr-callout', t('token.usedNote'))
+        ),
+        snapshot.managed ? box('dmr-stack',
+          box('dmr-card dmr-stack',
+            box('dmr-heading', wrap(strong(t('token.usageTitle')), badge(t('token.badgeReported'), 'blue'), badge(t('token.badgeNotBill'), 'warn'), snapshot.role && badge(t('token.role.' + snapshot.role), 'good'))),
+            box('dmr-guard-metrics',
+              metric(t('token.total'), usage.totalTokens), metric(t('token.input'), usage.inputTokens), metric(t('token.output'), usage.outputTokens),
+              metric(t('token.cacheRead'), usage.cacheReadTokens), metric(t('token.cacheWrite'), usage.cacheWriteTokens), metric(t('token.unattributed'), usage.unattributedTokens),
+              metric(t('token.requests'), usage.requests)),
+            box('dmr-heading', strong(t('token.rolesTitle'))), roleLine('main'), roleLine('worker'), roleLine('critic')
+          ),
+          box('dmr-card dmr-stack',
+            box('dmr-heading', wrap(strong(t('token.budgetStatusTitle')), badge(budget.enabled ? t('token.budgetActive') : t('token.budgetOff'), budget.exhausted ? 'warn' : budget.enabled ? 'blue' : ''), budget.exhausted && badge(t('token.budgetExhaustedBadge'), 'warn'))),
+            box('dmr-fact', sub(t('token.budgetUsed')), h('strong', { className: 'dmr-token-total' }, format(budget.used))),
+            box('dmr-fact', sub(t('token.budgetMax')), h('span', null, format(budget.maxTokens))),
+            box('dmr-fact', sub(t('token.budgetRemaining')), h('span', null, budget.enabled ? format(budget.remaining) : t('token.budgetRemainingUnlimited'))),
+            budget.exhausted ? box('dmr-callout warn', t('token.budgetExhaustedNote')) : budget.enabled ? box('dmr-callout', t('token.budgetActiveNote')) : box('dmr-callout', t('token.offNote'))
+          ),
+          box('dmr-card dmr-stack',
+            box('dmr-heading', wrap(strong(t('token.integrityTitle')), badge(usage.incomplete ? t('token.integrityIncomplete') : usage.requests === 0 ? t('token.integrityNoRecords') : t('token.integrityComplete'), usage.incomplete ? 'warn' : usage.requests === 0 ? '' : 'good'), usage.trimmed && badge(t('token.trimmedBadge'), 'warn'))),
+            box('dmr-fact', sub(t('token.missing.usage')), h('span', null, format(usage.missing.usage))),
+            box('dmr-fact', sub(t('token.missing.cacheRead')), h('span', null, format(usage.missing.cacheRead))),
+            box('dmr-fact', sub(t('token.missing.cacheWrite')), h('span', null, format(usage.missing.cacheWrite))),
+            box('dmr-fact', sub(t('token.missing.invalid')), h('span', null, format(usage.missing.invalid))),
+            usage.incomplete ? box('dmr-callout warn', t('token.missingNote')) : sub(t('token.noMissing')),
+            usage.unattributedTokens > 0 ? box('dmr-callout', t('token.unattributedNote')) : null,
+            usage.trimmed ? box('dmr-callout warn', t('token.trimmedNote')) : null,
+            usage.totalTokens === 0 && usage.requests === 0 ? box('dmr-callout', t('token.zeroNote')) : null
+          )
+        ) : box('dmr-card dmr-stack',
+          box('dmr-callout warn dmr-stack', strong(t(snapshot.scope === 'none' ? 'token.noneTitle' : 'token.nonManagedTitle')), sub(t(snapshot.scope === 'none' ? 'token.noneNote' : 'token.nonManagedNote')))
+        ),
+        snapshot.issue ? box('dmr-callout warn dmr-stack', strong(t('token.issueTitle')), sub(snapshot.issue)) : null,
+        box('dmr-card dmr-stack',
+          box('dmr-heading', strong(t('token.disclaimerTitle'))),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerReported')),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerNonBill')),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerInFlight')),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerMissing')),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerRetention', { maxRoots: snapshot.retention.maxRoots, maxSessions: snapshot.retention.maxSessionsPerRoot })),
+          box('dmr-fact', sub(t('token.retentionLabel')), h('span', null, t('token.retentionValue', { maxRoots: snapshot.retention.maxRoots, maxSessions: snapshot.retention.maxSessionsPerRoot })))
         )
       )
     }
@@ -1408,6 +1715,8 @@ window.__ModuleLoader__.load({
       const [importPreview, setImportPreview] = useState(null)
       const [guardForm, setGuardForm] = useState(null)
       const [guardBaseRevision, setGuardBaseRevision] = useState(null)
+      const [budgetForm, setBudgetForm] = useState(null)
+      const [budgetBaseRevision, setBudgetBaseRevision] = useState(null)
       const bodyRef = useRef(null)
       const lock = useRef(false)
       const dataRef = useRef(null)
@@ -1417,6 +1726,9 @@ window.__ModuleLoader__.load({
       const guardRef = useRef(null)
       const guardDirtyRef = useRef(false)
       const guardBaseRevisionRef = useRef(null)
+      const budgetRef = useRef(null)
+      const budgetDirtyRef = useRef(false)
+      const budgetBaseRevisionRef = useRef(null)
       const fileRef = useRef(null)
       const downloadRef = useRef(null)
       const mountedRef = useRef(true)
@@ -1443,6 +1755,12 @@ window.__ModuleLoader__.load({
       const guardConflict = guardDraftState.conflict
       const guardCheck = guardForm && guardSnapshot ? validateGuardForm(guardForm) : { ok: false, settings: null, errors: {} }
       const canSaveGuard = !!guardSnapshot && guardSnapshot.canSave === true && guardCheck.ok === true && guardDirty && !guardConflict && !busyKey
+      const budgetSnapshot = data ? usageLedgerView(data.usageLedger) : null
+      const budgetDraftState = reconcileTokenBudgetForm({ localForm: budgetForm, baseRevision: budgetBaseRevision, snapshot: budgetSnapshot })
+      const budgetDirty = budgetDraftState.dirty
+      const budgetConflict = budgetDraftState.conflict
+      const budgetCheck = budgetForm && budgetSnapshot ? validateTokenBudgetForm(budgetForm) : { ok: false, settings: null, errors: {} }
+      const canSaveBudget = !!budgetSnapshot && budgetSnapshot.canSave === true && budgetCheck.ok === true && budgetDirty && !budgetConflict && !busyKey
       const runBadge = runState.kind === 'applied' ? { text: t('status.applied'), tone: 'good' }
         : runState.kind === 'startup-failed' ? { text: t('status.startupFailed'), tone: 'warn' }
         : runState.kind === 'old-running' ? { text: t('status.oldRunning'), tone: 'warn' }
@@ -1464,6 +1782,9 @@ window.__ModuleLoader__.load({
       guardRef.current = guardForm
       guardDirtyRef.current = guardDirty
       guardBaseRevisionRef.current = guardBaseRevision
+      budgetRef.current = budgetForm
+      budgetDirtyRef.current = budgetDirty
+      budgetBaseRevisionRef.current = budgetBaseRevision
       const report = (text, warn = false) => setMessage({ text, warn })
       const applyValidation = next => { validationRef.current = next; setValidation(next) }
       const errorText = error => error && error.message ? error.message : t('error.unknown')
@@ -1483,6 +1804,14 @@ window.__ModuleLoader__.load({
         guardBaseRevisionRef.current = next.baseRevision
         setGuardForm(next.form)
         setGuardBaseRevision(next.baseRevision)
+      }
+
+      function applyBudgetDraft(next) {
+        budgetRef.current = next.form
+        budgetDirtyRef.current = next.dirty
+        budgetBaseRevisionRef.current = next.baseRevision
+        setBudgetForm(next.form)
+        setBudgetBaseRevision(next.baseRevision)
       }
 
       function normalizeDraftForSubmit() {
@@ -1509,10 +1838,10 @@ window.__ModuleLoader__.load({
         return { ok: true }
       }
 
-      async function snapshot(reset = false, discardGuard = false) {
+      async function snapshot(reset = false, discardGuard = false, discardBudget = false) {
         const raw = await call({ action: 'read', session })
         if (!raw || typeof raw.config !== 'object') throw new Error(t('error.loadTitle'))
-        const result = { ...raw, quotaGuard: guardSnapshotView(raw.quotaGuard) }
+        const result = { ...raw, quotaGuard: guardSnapshotView(raw.quotaGuard), usageLedger: usageLedgerView(raw.usageLedger) }
         const hadData = !!dataRef.current
         if (!reset && dirtyRef.current && hadData && result.revision !== dataRef.current.revision) throw new Error(t('msg.externalChanged'))
         dataRef.current = result
@@ -1532,12 +1861,18 @@ window.__ModuleLoader__.load({
           snapshot: result.quotaGuard,
           discard: discardGuard,
         }))
+        applyBudgetDraft(reconcileTokenBudgetForm({
+          localForm: budgetDirtyRef.current && !discardBudget ? budgetRef.current : null,
+          baseRevision: budgetBaseRevisionRef.current,
+          snapshot: result.usageLedger,
+          discard: discardBudget,
+        }))
         return result
       }
 
       function refreshFromServer(reset = false, noticeKey = null) {
         return run('busy.read', async () => {
-          await snapshot(reset, reset)
+          await snapshot(reset, reset, reset)
           if (noticeKey) report(t(noticeKey), false)
         })
       }
@@ -1597,6 +1932,45 @@ window.__ModuleLoader__.load({
         })
       }
 
+      function changeBudget(value) {
+        if (lock.current || !budgetRef.current || !dataRef.current) return
+        const next = { ...budgetRef.current, maxTokens: value }
+        const snapshot = usageLedgerView(dataRef.current.usageLedger)
+        const wasDirty = budgetDirtyRef.current
+        const baseRevision = wasDirty ? budgetBaseRevisionRef.current : (snapshot ? snapshot.revision : null)
+        applyBudgetDraft(reconcileTokenBudgetForm({ localForm: next, baseRevision, snapshot }))
+        setMessage(null)
+        setConfirm(null)
+      }
+
+      function discardBudget() {
+        if (lock.current || !dataRef.current) return
+        applyBudgetDraft(reconcileTokenBudgetForm({ snapshot: dataRef.current.usageLedger, discard: true }))
+        report(t('msg.budgetDiscarded'), false)
+      }
+
+      function saveBudget() {
+        if (lock.current || !dataRef.current) return
+        const snapshot = usageLedgerView(dataRef.current.usageLedger)
+        if (!snapshot) { report(t('token.unavailableBackend'), true); return }
+        const state = reconcileTokenBudgetForm({ localForm: budgetRef.current, baseRevision: budgetBaseRevisionRef.current, snapshot })
+        if (state.conflict) { report(t('token.saveDisabled.conflict'), true); return }
+        const payload = budgetSavePayload(budgetRef.current, { revision: budgetBaseRevisionRef.current, session })
+        if (!payload) { report(t('token.error.invalid'), true); return }
+        if (snapshot.canSave !== true) { report(t('token.saveDisabled.readOnly'), true); return }
+        return run('busy.budgetSave', async () => {
+          const outcome = (await call(payload)) || {}
+          const latest = usageLedgerView(outcome.usageLedger)
+          if (!latest) throw new Error(t('error.budgetSave'))
+          const merged = mergeUsageLedgerSnapshot(dataRef.current, latest)
+          dataRef.current = merged
+          setData(merged)
+          applyBudgetDraft(reconcileTokenBudgetForm({ snapshot: latest }))
+          if (outcome.warn === true) report(t('msg.budgetSavedWarn'), true)
+          else report(t('msg.budgetSaved'), false)
+        })
+      }
+
       function go(id, part) {
         if (lock.current) return
         if (part) setSection(part)
@@ -1617,8 +1991,9 @@ window.__ModuleLoader__.load({
 
       function requestExit() {
         if (lock.current) return
-        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current
-        if (draftEdited && guardEdited) setConfirm({ kind: 'exitBoth' })
+        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current, budgetEdited = budgetDirtyRef.current
+        if (budgetEdited) setConfirm({ kind: draftEdited || guardEdited ? 'exitAll' : 'budgetExit' })
+        else if (draftEdited && guardEdited) setConfirm({ kind: 'exitBoth' })
         else if (draftEdited) setConfirm({ kind: 'exit' })
         else if (guardEdited) setConfirm({ kind: 'guardExit' })
         else exitCenter()
@@ -1626,8 +2001,9 @@ window.__ModuleLoader__.load({
 
       function requestRefresh() {
         if (lock.current) return
-        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current
-        if (draftEdited && guardEdited) setConfirm({ kind: 'refreshBoth' })
+        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current, budgetEdited = budgetDirtyRef.current
+        if (budgetEdited) setConfirm({ kind: draftEdited || guardEdited ? 'refreshAll' : 'budgetRefresh' })
+        else if (draftEdited && guardEdited) setConfirm({ kind: 'refreshBoth' })
         else if (draftEdited) setConfirm({ kind: 'refresh' })
         else if (guardEdited) setConfirm({ kind: 'guardRefresh' })
         else refreshFromServer(false)
@@ -1715,8 +2091,8 @@ window.__ModuleLoader__.load({
         if (kind === 'apply') applyDraft()
         else if (kind === 'undo') undoChange()
         else if (kind === 'discard') discardDraft()
-        else if (kind === 'refresh' || kind === 'refreshBoth' || kind === 'guardRefresh') refreshFromServer(true)
-        else if (kind === 'exit' || kind === 'exitBoth' || kind === 'guardExit') exitCenter()
+        else if (kind === 'refresh' || kind === 'refreshBoth' || kind === 'guardRefresh' || kind === 'budgetRefresh' || kind === 'refreshAll') refreshFromServer(true)
+        else if (kind === 'exit' || kind === 'exitBoth' || kind === 'guardExit' || kind === 'budgetExit' || kind === 'exitAll') exitCenter()
         else if (kind === 'import' && fileRef.current) fileRef.current.click()
       }
 
@@ -1781,11 +2157,11 @@ window.__ModuleLoader__.load({
       }, [session])
 
       useEffect(() => {
-        if (!dirty && !guardDirty) return undefined
+        if (!dirty && !guardDirty && !budgetDirty) return undefined
         const handler = event => { event.preventDefault(); event.returnValue = '' }
         window.addEventListener('beforeunload', handler)
         return () => window.removeEventListener('beforeunload', handler)
-      }, [dirty, guardDirty])
+      }, [dirty, guardDirty, budgetDirty])
 
       useEffect(() => {
         if (!confirm) return undefined
@@ -1858,7 +2234,7 @@ window.__ModuleLoader__.load({
 
         if (page === 'cost') return h(Cost, { draft, t, change, check: costCheckResult, onEditAlias: openAlias })
 
-        if (page === 'diagnostics') return h(Diagnostics, { data, t })
+        if (page === 'diagnostics') return box('dmr-stack', h(Diagnostics, { data, t }), h(TokenBudget, { data, t, form: budgetForm, dirty: budgetDirty, conflict: budgetConflict, check: budgetCheck, busy: !!busyKey, canSave: canSaveBudget, change: changeBudget, save: saveBudget, discard: discardBudget }))
 
         if (page === 'models') {
           return box('dmr-stack',

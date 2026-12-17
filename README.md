@@ -1,8 +1,10 @@
 # 模型协作中心 · dsh-model-relay
 
-`v1.0.0-beta.8` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
+`v1.0.0-beta.10` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
 
-> beta.8 增加旧新协作插件共存提示与仅内存的运行观察，并修复候选编辑器在增删/排序后状态跟错候选的问题；配置 schema 与 beta.5 契约不变。完整复盘、已验证范围与仍待改进见 [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md)。
+> beta.10 在 beta.9 候选基础上，为接力主对话的 @ 引用候选隐藏所有子代理会话（直接、嵌套、其他会话）；仅影响候选列表，不删除或修改会话，不阻止手输 mention、拖拽引用、已有引用或 prepare 内容，不是权限隔离。其余沿用 beta.9 的 Token 用量账本与默认关闭的每受管 root 预算、默认关闭的配额守卫自动回升（`autoRestore`）、子代理等待与唤醒提示及更严格的成本调度手动选择保护；配置 schema 与 beta.5 契约不变。完整复盘、已验证范围与仍待改进见 [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md)（beta.8 历史条目与 beta.9/beta.10 补充说明均保留）。
+>
+> **验收状态（2026-12-17）：** beta.10 是本地候选，已在本机 Desktop profile 从本地 beta.10 tgz 安装并应用（`application: applied`）：`list_bundles` 显示 `dsh-model-relay` 1.0.0-beta.10 且 enabled/installed 均为 true，旧 `@local/dsh-ai-collab` 停用，`selectedDefault` 仍为 `relay-quality`，`dsh_relay_config read` 显示 `runtime.active`/`appliedActive` 为 true、`legacy.detected` 为 false。已完成一次真实 UI 的只读核对：新开会话的预设下拉只显示内置模式与新版接力预设；在空输入框仅键入 `@` 后，引用菜单分组为“文件与文件夹”“对话”“插件”，未出现“子智能体”会话分组，未出现 `origin=subagent` 的会话候选（菜单 50 条对话候选均对应非 subagent 根会话；磁盘上 241 个 `origin=subagent` 会话中有标题者无一出现），普通根会话与文件引用仍可见；“插件”分组仍列出已安装插件入口。验证后已清空输入并退出草稿，未发送消息、未发起模型请求。真实模型 E2E 尚未验证/未通过，其他手工核对项仍未验收；未发布到 npm。GitHub 发布由标签 `v1.0.0-beta.10` 的 Release 工作流生成，发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。
 
 模型协作中心是 DeepSeek Harness（DSH）的本地插件：把不同模型按角色组织成“接力”协作模式，在界面里管理模型别名、角色绑定与运行诊断，并核对当前会话实际使用的模型。它不提供模型，也不代理模型请求；模型接入、协议、凭据、沙箱与计费仍由 DSH 和你配置的提供商负责。
 
@@ -47,7 +49,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 其他来源：
 
-- **GitHub Release 压缩包**：标签 [`v1.0.0-beta.8`](https://github.com/3jsos/dsh-model-relay/releases/tag/v1.0.0-beta.8) 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.8.tgz` 与 `dsh-model-relay-1.0.0-beta.8.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
+- **GitHub Release 压缩包**：从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 列表查看并下载与本版本对应的 `dsh-model-relay-1.0.0-beta.10.tgz` 与 `dsh-model-relay-1.0.0-beta.10.tgz.sha256`（beta.10 是本地候选，已在本机 Desktop profile 本地安装验证；GitHub 发布由标签 `v1.0.0-beta.10` 的 Release 工作流生成，是否已有该版本资产以 Releases 页面为准）。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。
 - **本地源码目录**（开发者）：把仓库的**绝对目录路径**填入**添加插件**。DSH 以链接方式使用目录；修改 `panel.js`、`panel.css` 或 `register.mjs` 后要运行 `node build.mjs`，并按需重新启用或重启 DSH。
 - **不要从 npm 安装**：包标记为 `private`，本版本不发布到 npm，也没有插件市场条目。
 
@@ -76,8 +78,8 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 在模型协作中心窗口打开**配额守卫**页；若当前安装版本没有该页，以实际界面为准。守卫默认启用，读取**本地 Magpie 配额快照**（默认 `~/.config/magpie/quotas.json`，`~` 为用户主目录，可在页内修改路径），只查看 `codex/*` 条目中 `quota.windows` 的 5 小时 / 7 天窗口数据和可选 `held` 标记；它不向 Magpie 发起实时查询。
 
-1. 确认启用；按需设置 5 小时和 7 天窗口各自的保留阈值（0–100 的整数，默认都是 **5%**）和本地配额文件路径。
-2. 保存设置。设置按当前 DSH Profile 存储，与模型草稿、已应用配置和应用历史相互独立；**保存即生效，无需保存模型草稿或重启 DSH**。
+1. 确认启用；按需设置 5 小时和 7 天窗口各自的保留阈值（0–100 的整数，默认都是 **5%**）、本地配额文件路径，以及是否开启**配额恢复后自动回升**（`autoRestore`，默认**关闭**）。
+2. 保存设置。设置按当前 DSH Profile 存储于独立的 `_guard` 存储域，与模型草稿、已应用配置、应用历史及 Token 账本的 `_usage` 域相互独立；**保存即生效，无需保存模型草稿或重启 DSH**。兼容旧版四字段设置：`autoRestore` 缺省为 `false`；若之前已显式开启，旧客户端只提交其余四字段时会保留开启状态。
 
 配额守卫只处理 Magpie Codex 的 5%/5% 阈值与明确配额错误切换；它与固定成本护栏、可选成本调度相互独立。成本护栏自动生效且没有单独设置页；成本调度的配置随模型草稿校验、保存并应用，不在配额守卫页保存。
 
@@ -87,7 +89,14 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 - **阈值**：5 小时和 7 天窗口分别取可用账号中的最大剩余，任一窗口不高于自己的阈值即触发。例如默认 5%/5% 时，按 5 小时 / 7 天顺序，剩余 15% / 81% 不切，5% / 81% 切（5≤5）。`held: true` 的账号被排除，不计入可用余额或最大剩余；若已识别到 `codex/*` 账号且全部明确为 `held: true`，可回退。
 - **别名候选链与默认兜底**：别名有多个候选（`candidates` 长度 >1）即显式备选；阈值触发后按绑定别名的主候选→备选顺序选择第一个已注册且不是受保护 Magpie Codex 的候选，**不会追加旧的固定 DeepSeek 默认**，全部候选不可用或耗尽时就不切。只有单候选别名（旧单路由简写或 `candidates` 长度 1）才保留原行为：仅当前受保护 Magpie Codex 回退到固定 `deepseek-account / deepseek-flash / reasoningEffort high`（须已注册）。守卫页的“fallback”标注为“默认兜底（别名未配置额外候选时）”。
 - **阈值不触发时与明确配额错误**：快照为空、没有 `codex/*` 账号、无可识别数据，或快照缺失、无效、不可读时，不按阈值回退。任何本插件管理的接力会话遇到明确的 `QUOTA` 或 `ACCOUNT_QUOTA` 错误时，即使直连、快照缺失/无效或当前不在受保护 Magpie Codex 上，也可在守卫启用且设置存储可写时按**绑定别名的候选链**轮流尝试下一个已注册候选；错误轮转不按同池压力跳过，`RATE_LIMIT` 不触发。**守卫关闭、设置存储只读或不可用时完全不切换**（包括错误轮转）。
-- **切换时机与后续去向**：阈值检查可在新步骤前主动切换，不需等当前模型请求结束；直连 API / Token Plan 无法预读余额，只在明确的配额错误后选备选。失败的那一步不会用旧模型重试，也不会原地用备选重发；切换只影响后续步骤、下一轮或新调用，若本次 turn 因错误结束，继续或重试后使用备选。不会自动升回原模型（包括 GPT/Codex）；手动选择后按绑定别名的候选链重新判断，需要时也可手动切回或新建会话（配额仍低时可能再次切换）。**切换后的后续请求及上下文会发往实际接替的模型提供商**（可能是别名内备选提供商，单候选时才是固定 DeepSeek），不再发给原上游；不希望跨提供商发送上下文时，请先关闭守卫。
+- **切换时机与后续去向**：阈值检查可在新步骤前主动切换，不需等当前模型请求结束；直连 API / Token Plan 无法预读余额，只在明确的配额错误后选备选。失败的那一步不会用旧模型重试，也不会原地用备选重发；切换只影响后续步骤、下一轮或新调用，若本次 turn 因错误结束，继续或重试后使用备选。**默认不会自动升回原模型（包括 GPT/Codex）**；手动选择后按绑定别名的候选链重新判断，需要时也可手动切回或新建会话（配额仍低时可能再次切换）。**切换后的后续请求及上下文会发往实际接替的模型提供商**（可能是别名内备选提供商，单候选时才是固定 DeepSeek），不再发给原上游；不希望跨提供商发送上下文时，请先关闭守卫。
+- **可选自动回升（`autoRestore`，默认关闭）**：默认 `false` 时额度恢复也不切回；仅显式开启且守卫仍启用时，才可能从本守卫自己写入的降级 fallback 回到原路由（在 `agent/pre-step` 边界，切换前同步复核）。
+  - **启用**：需 `autoRestore: true` 且 `enabled: true`。旧四字段设置缺省为 `false`；旧客户端只提交四字段时保留已开启状态。只回升本守卫自己从受保护 Magpie Codex 降级到别名备选或固定兜底前的同一原路由。
+  - **何时恢复**（需同时满足）：
+    - 当前选择仍是该次降级写入的 fallback，且未检测到额外 `model/selection` 事件（手动、外部、成本调度或其它改写，改走再改回也作废）；托管预设、原 provider 注册、角色候选链、守卫策略与成本调度策略未变，agent 仍存活且在列表中。
+    - 快照为 `ok` 且未超任一阈值；**同一个**非 `held` 的 `codex/*` 账号的 5 小时与 7 天剩余均严格高于各自阈值（不可拼接账号）。可信更新时间（`quota.readAt` 存在时只认它且无效不回退，否则 `entry.at`）须带时区、不早于降级超过 5 秒、不超前观察 5 秒以上、距观察不超过 120 秒。
+    - 同一账号须有**两次不同的更新时间观察，且首次与最后一次新鲜观察跨至少 60 秒**（同一时间重复不算）。轮询/状态/定时器仅累计恢复健康、不主动回升（超过阈值时仍可能触发降级）；实际回升只在下一次 `agent/pre-step`。
+  - **取消与边界**：超阈值、快照缺失/无效、健康账号或时间源变化、时间倒退/过期、预设/链/provider/策略变化、agent 释放或移出列表会清零稳定进度；实际改变守卫设置会清空待恢复。待恢复状态、`pendingRestores` 与 `lastRestore` 仅在当前进程内存，重载/重启丢失。当前实现中手动或外部选择优先；成本调度检测到额外选择事件后放弃接管。恢复后额度仍可能不足并再次降级；以上由离线测试覆盖，不代表安装后的在线验证结果。
 - **边界与旧守卫**：不调用 Magpie HTTP API、不修改 Magpie 的账号或配额、不消耗 reset credits、不读取密钥，也**不读取、不控制直接 API 或 Token Plan 的余额**。旧 `dsh-ai-collab` 的守卫是独立实现，更新后的旧守卫也已采用 5%/5%，早期版本可能仍是 15%，以实际安装版本为准；安装或启用本插件**不会同时停用**旧插件、旧守卫或旧预设。迁移时先备份、等现有任务结束，手动停用旧守卫/旧预设，再在模型协作中心校验并应用新预设。
 
 完整规则、额度核对与排查见 [docs/PROVIDERS.md](docs/PROVIDERS.md)。
@@ -148,13 +157,41 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 ## 成本调度（可选）
 
-成本调度是可选的**有效成本启发式路由**：只在角色所绑定别名内，按其候选的 `tier`、`price`、`peakAware` 与全局分时规则选择；不读取真实账单、实际 token 花费或官方价目，也不是精确费用预测。顶层 `costScheduler` 只保留 `enabled`、`timezone`、`peak`、`roleTiers`；旧的全局 `candidates` 已移除并被拒绝。在 **成本调度** 页编辑全局规则、角色最低档位并查看当前预览，候选则在 **模型与账号 → 模型别名** 配置；它们随模型草稿校验、保存并应用、历史与导入/导出保留，未应用不生效。
+成本调度是可选的**有效成本启发式路由**：只在角色所绑定别名内，按其候选的 `tier`、`price`、`peakAware` 与全局分时规则选择；`price` 只是用户自定义的**相对权重**（有效成本单位），不是货币金额、官方价目或账单，调度不读取真实账单、Token 用量、实际花费或官方价目，也不是精确费用预测。顶层 `costScheduler` 只保留 `enabled`、`timezone`、`peak`、`roleTiers`；旧的全局 `candidates` 已移除并被拒绝。在 **成本调度** 页编辑全局规则、角色最低档位并查看当前预览，候选则在 **模型与账号 → 模型别名** 配置；它们随模型草稿校验、保存并应用、历史与导入/导出保留，未应用不生效。
 
 - **初次启用**：页内首次启用会生成 `enabled: true`、`timezone: "Asia/Shanghai"`、默认峰时（周一至周五、09:00–12:00 与 14:00–18:00、倍率 2）、`skipDates: []`、`roleTiers: {"executor":3,"helper":1}` 的草稿；不包含候选。未配置或关闭 `costScheduler`（`enabled: false`）时不调度。
 - **全局字段**：`timezone` 为有效 IANA 时区（默认 `Asia/Shanghai`）。可选 `peak` 含 `weekdays`（1=周一…7=周日）、`windows`（每项 `{start,end}`，本地 `HH:MM`，同日左闭右开 `[start,end)` 且 `start < end`，不支持跨午夜）、`multiplier`（大于 0 的有限数）与可空 `skipDates`（`YYYY-MM-DD`）。`skipDates` 必须手动维护法定节假日，不会自动判断。`roleTiers` 可设 `executor` / `helper` 最低档位，默认 3 与 1。
-- **候选选择**：只看当前角色所绑定别名的候选。仅 `price` 为有限非负数且 `tier >=` 对应角色最低档的候选参与；缺少 `price` 的候选不参与成本调度（但仍可作为显式备选或回退）。峰时（本地星期命中、日期不在 `skipDates`、本地时间落入某窗口）仅 `peakAware: true` 候选按 `price × multiplier` 计算，其余始终为 `price`；取最低有效价，**同价按候选顺序**。候选 `provider` 未注册或无法确认时跳过；没有合格且已定价的候选时不改动当前模型。
+- **候选选择**：只看当前角色所绑定别名的候选。仅 `price` 为有限非负数且 `tier >=` 对应角色最低档的候选参与；缺少 `price` 的候选不参与成本调度（但仍可作为显式备选或回退）。峰时（本地星期命中、日期不在 `skipDates`、本地时间落入某窗口）仅 `peakAware: true` 候选按 `price × multiplier` 计算，其余始终为 `price`；取最低有效价，**同价按候选顺序**。`price × multiplier` 始终只是相对权重，不代表金额或实际支出。候选 `provider` 未注册或无法确认时跳过；没有合格且已定价的候选时不改动当前模型。
 - **角色范围**：`mode.role === "execute"` 的主代理与 `relay_execute` 的 executor 目标使用 `executor` 档；`relay_quick` 的 helper 目标使用 `helper` 档。`lead` / `review` 主代理及 `relay_review` 的 reviewer / critic 不调度。worker 与 helper 各自只在绑定别名内选择，不跨别名混选。
-- **生效与优先级**：需校验并保存并应用。**新建**受管 execute / executor / helper 首次创建时即按当前有效成本选择别名内候选（可能不是主候选）；之后仅当当前模型仍等于上次调度选择时，才随峰谷或已应用策略变化重选。手工选择模型或配额守卫回退后不会抢回；已存在会话在首次应用时不会被改动，未应用草稿不生效。调度器目前不跟踪实际花费。
+- **生效与优先级（换档规则）**：需校验并保存并应用。**新建**受管 execute / executor / helper 在真实宿主 `startup` 创建时按当前有效成本选择别名内候选（可能不是主候选）；之后仅当当前模型仍等于上次调度选择，**且该 agent 的会话 `model/selection` 日志自调度器写入后没有额外事件**时，才随峰谷或已应用策略变化重选。任何手工选择或外部变更都会让调度器放弃对该 agent 的接管，即使之后又选回原路由也不会抢回；配额守卫写入的降级/回升同样不会被抢回，且成本策略变化会使相关自动回升失效。恢复（resume）、清理或压缩后加载的会话保留其持久选择，不会仅因加载被重新调度。已存在会话在首次应用时不会被改动，未应用草稿不生效。调度器不跟踪实际花费，也不读取 Token 账本。
+
+## 子代理等待与唤醒（提示词约定）
+
+`relay-quality` 与 `relay-fast` 的预设提示词已按 DSH `0.3.0-rc.3` 的宿主语义改写；这是**提示词层面的行为约定**，不是本插件新增的等待工具或强制调度，也不改变 DSH 工具本身。要点：
+
+- 委派后先做独立可做的工作；若只剩等待，优先**直接结束当前轮次**，由运行时在子代理结算后把完成通知投递到下一步输入并唤醒空闲父代理（仅父代理在线时递送）。不要用 `list_agents`、短 `wait_agent` 或 sleep 反复轮询。
+- 只有必须在同一轮次或同一次工具调用内收齐结果时，才调用 `wait_agent`；一次给足 `timeout_ms`（`10000`–`3600000` 的整数，按任务规模设长）。收到 `{timedOut:false}` 后立即结束等待与本次代码执行，让待处理通知交给模型。`wait_agent` **只返回是否超时，不返回正文也不消费输入**，不能据此宣称子代理成功。
+- 若超时或宿主未自动递送完成通知，改用一次长阻塞；返回后核对 `list_agents`、实际工具记录与交付物，收齐全部结果，不丢结果。收到报告后仍要实际读取文件/diff/日志并核对命令与测试输出。只读审阅、worker、critic 没有委派工具，其提示词不教导 `wait_agent`。
+- 固定成本护栏拒绝重复/并发委派时仍会建议用 `wait_agent` 等待或 `send_message` 追加要求；两者不矛盾：拒绝提示只是可选处理方式，协作提示词才规定上面的优先等待策略。
+
+## 接力主对话的 @ 引用候选（beta.10）
+
+`lib/reference-filter.js` 是面向 DSH `0.3.0-rc.3` 的 Host 侧 **process-local** 适配：通过 `ctx.inject(['sessionReferenceResolver'], ...)` 跟随服务生命周期，只包装该解析器实例的 `listCandidates`，不修改 DSH 安装文件。
+
+- **生效范围**：仅当 `runtime.managedPresetFor(agent)` 返回本插件托管的接力主预设（排除内部 `relay-worker`、`relay-critic`）时，按会话 `header.origin === 'subagent'` 过滤候选，隐藏直接、嵌套与其他会话的子代理会话；普通用户会话（即使有 `parentSession`）保留。保持原排序、查询、自身排除、`limit` 重填及取消语义；`Remote('candidates')` 经 `remoteExportCandidates` 动态调用 `this.listCandidates`，同样经过包装。
+- **不改动的路径与失败处理**：普通非接力会话、内部 `relay-worker` / `relay-critic` 与未托管预设直接委托原方法，不额外查询来源。来源查询服务缺失、同步抛错、异步拒绝、返回非数组或结构无效时 fail-open，返回原候选；真实候选错误与取消继续传播。`dispose` 或服务替换恢复原方法，重复安装/释放以引用计数共享同一包装。
+- **边界**：只改变本插件进程内的候选列表，**不删除或修改会话**，不阻止手动输入 mention、拖拽引用、已有引用或 `prepare` 内容（本实现未处理这些路径），**不是权限隔离**。它依赖 DSH `0.3.0-rc.3` 的 `sessionReferenceResolver`、`sessionQuery` 与 gateway 结构，DSH 升级后需重新验证。以上为本地源码与进程内测试说明。2026-12-17 已在本机 Desktop profile 安装并应用 beta.10，并完成真实 UI 的只读核对：新建会话（预设“接力 · 质量协作”）仅键入 `@` 后，引用菜单分组为“文件与文件夹”“对话”“插件”，未出现“子智能体”会话分组或 `origin=subagent` 会话候选，文件引用可见；验证后已清空输入并退出草稿，未发送消息或发起模型请求。真实模型 E2E 仍未验证/未通过，其他手工项见 docs/RELEASE.md。
+
+## Token 用量账本与每受管 root 预算（beta.9）
+
+Token 账本只统计本插件管理的接力树，不改变路由、不查询余额、不计算金额。数据源是 DSH 会话事件中由提供商报告并持久化的 `TokenUsage`：`assistant/message` 的 `data.usage`（缺失时取最后一个内嵌 `usage` 流式块）与 `assistant/attempt` 的最后一个 `usage` 流式块。只观察当前会话能解析到受管 root 的事件；非受管会话、孤儿或外来父链不计入。
+
+- **范围与口径**：一个受管 root（顶层由本插件管理的接力预设；`relay-worker` / `relay-critic` 子代理不当作 root）汇总自身（main）与后代 `relay-worker`（worker）/ `relay-critic`（critic）的用量。`inputTokens` 是未缓存输入，`outputTokens`、`cacheReadTokens`、`cacheWriteTokens` 分列；`reasoningTokens` 是输出子集，不重复相加。报告了 `totalTokens` 时以它为准，大于分项和的部分记为 `unattributedTokens`，避免少计；未报告时按已知分项合计，缺少缓存字段时计入 `usage.missing.cacheRead` / `usage.missing.cacheWrite`。`usage` 返回各分项、`totalTokens`、`requests`、`byRole`（main/worker/critic）、`missing`（usage/cacheRead/cacheWrite/invalid）与 `incomplete`；`incomplete: true` 表示存在缺失或无效报告，合计只是已观测到的下界，**不会伪造缺失用量**。
+- **去重、替换与重试**：按会话哈希标签与事件 `seq` 去重并持久化 `lastSeq`；同一会话同一 `turn`/`step` 的后到用量结算**替换**上一份贡献（各桶、total、unattributed、requests 与缺失标记），而不是叠加。持久化的 `llm/retry-started` 会关闭该槽位的替换，使重试尝试重新累加；之后再次报告同槽位用量仍按替换处理。没有用量样本的结算不会抹掉已计入的样本；持续无样本或样本无效会记入 `missing`。
+- **预算（默认关闭）**：全局只有一项持久化设置 `maxTokens`（大于等于 0 的安全整数，**默认 `0` 表示仅观测、不拦截**）。同一个全局上限**独立适用于每一个受管 root**：每个 root 从自己的已报告 `totalTokens` 起算，不是所有 root 共享额度。`maxTokens > 0` 且某 root 的 `totalTokens >= maxTokens` 时，该 root 的主代理、worker 与 critic 在 `agent/pre-step` 抛出错误码 `MODEL_RELAY_TOKEN_BUDGET`，本次模型请求不会发送；调高上限或设为 `0` 立即解除拦截并保留已观测用量。**它不是硬性实时上限**：只在下一次模型请求前检查，已在途或并发通过检查的请求、以及等待用量事件到达的请求仍可让实际总量超过 `maxTokens`；重试同样可能继续超出。它也不是 USD/账单上限，非受管会话不受影响。
+- **保存与持久化**：用量与预算保存在当前 DSH Profile 的独立 `_usage` 存储域（与草稿/已应用/历史及配额守卫的 `_guard` 域分开）；事件先同步更新内存，再按单一队列串行写整份状态；重新应用接力配置不会重置账本。RPC `read` 快照返回 `usageLedger`（`scope` 为 `managed` / `unmanaged` / `none`、`role`、`settings`、`revision`、`canSave`、`storageAvailable`、`storage`、`issue`、`usage`、`budget`、`retention`、`cost: null`、`costNote`）；保存预算使用 `budgetSave` 动作，载荷含 `settings: { maxTokens }`、当前 `revision` 与可选 `session` 字符串，有修订号冲突检查，且不改变模型草稿/应用状态。存储缺失、打开失败或写入失败时降级为只读的内存观测：本进程内继续统计但不持久化，新的预算设置不能保存；未检测到存储或读取失败时预算保持关闭。模型只读工具 `dsh_relay_config` 不返回 `usageLedger`。
+- **留存与淘汰**：账本最多保留 **100 个 root**，每个 root 最多 **32 个会话去重条目**，超出按最久未触碰（`lastAt`）先淘汰；`retention` 暴露这两个上限。**root 被淘汰后其合计与已消耗预算一并消失**：旧的受管会话之后恢复时从空账本开始，因此触碰超过 100 个其它受管 root 后旧会话可能绕过原预算上限。会话条目被淘汰时该 root 标记 `trimmed: true`，被淘汰会话的重放去重不再有保证。这是有界的观测/预算辅助，不是完整历史或审计账本。
+- **金额边界**：DSH `TokenUsage` 没有可靠的宿主机计费字段；`usageLedger.cost` 恒为 `null`，不记录或推算任何金额，也不使用成本调度的 `price` 相对权重折算费用。
 
 ## 草稿、应用、历史与备份
 
@@ -167,7 +204,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 持久化通过 DSH 原生 `ctx.storageDomain` 完成，并按 Profile 身份隔离；本插件不把手写记录写进 Profile 的 `package.json` 或 `cordis.patch.yml`。存储不可用时页面为只读，不会自动应用默认配置。若同一 DSH 运行实例中的另一个页面已先改动状态，会提示配置冲突而不会静默覆盖；请保存所需草稿或放弃修改后刷新。
 
-可选的 `costScheduler` 随模型草稿一起校验、保存、应用和回退历史，也随 JSON 导入/导出；固定成本护栏不写入配置，其计数与去重状态只在内存，不新增存储域。
+可选的 `costScheduler` 随模型草稿一起校验、保存、应用和回退历史，也随 JSON 导入/导出；固定成本护栏不写入配置，其计数与去重状态只在内存。配额守卫设置与 Token 账本/预算分别使用独立的 `_guard` 与 `_usage` 存储域（见上文），不写入模型草稿，也不随其历史回退。
 
 ### 导入旧 v1、导出与撤销
 
@@ -179,7 +216,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 ### 冲突、停用与卸载
 
 - **注册冲突**：本插件只管理自己编译出的 `relay-*` 预设和 `/relay_status` 命令。若检测到外部 `relay-*` 预设、外部 `relay_status` 或其他 `@local/dsh-model-relay` 提供方，它**不会替换**冲突注册：诊断会显示“外部注册”或冲突提示，新路由可能未加载，保存也可能只停在草稿。请先停用或移除冲突的来源，再刷新并重新校验、应用。不要为此手改或删除整个 DSH Profile 配置。
-- **卸载或停用**：在 **插件** 页面关闭 `dsh-model-relay` 组合包，或按插件管理器提示卸载。停用/卸载会释放本插件注册的路由、预设、工具守卫和命令；不删除 DSH 的提供商、密钥、模型设置或其他插件，也不改写其他插件的条目。**当前 Profile 的 `storageDomain` 中草稿、已应用配置与历史会保留**：同一 Profile 重新启用或重装时，插件会尝试恢复最后一次明确应用过的版本，但不会自动应用未保存草稿或默认示例。已有会话可能继续保留原绑定，新会话不再提供接力预设；旧页面仍显示入口时请刷新或重启 DSH。当前没有单独的“清除接力持久化记录”按钮。
+- **卸载或停用**：在 **插件** 页面关闭 `dsh-model-relay` 组合包，或按插件管理器提示卸载。停用/卸载会释放本插件注册的路由、预设、工具守卫和命令；不删除 DSH 的提供商、密钥、模型设置或其他插件，也不改写其他插件的条目。**当前 Profile 的 `storageDomain` 中草稿、已应用配置、历史与 Token 账本/预算（`_usage`）会保留**（配额守卫设置 `_guard` 同样保留）：同一 Profile 重新启用或重装时，插件会尝试恢复最后一次明确应用过的版本与账本，但不会自动应用未保存草稿或默认示例。已有会话可能继续保留原绑定，新会话不再提供接力预设；旧页面仍显示入口时请刷新或重启 DSH。当前没有单独的“清除接力持久化记录”按钮；如需清除，请按 DSH 的 Profile 存储管理方式自行处理。
 - **卸载失败或提示仍需生效**：先确认没有其他插件正在占用同名预设/命令，关闭其他插件操作后重试。若提示需要重启或配置被更高层覆盖，按提示重启或使用插件页处理你自己的冲突覆盖；不要直接改 Profile 文件来强制删除。
 
 ## 如何验证生效
@@ -194,18 +231,19 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 ## 运行观察（仅内存，只读展示）
 
-**运行诊断**显示本插件当前运行实例的观察数据；它们不持久化、不上传，也不读取真实账单、实际 token 用量或官方价目。插件重载、重新应用或 DSH 重启后清零，仅用于排查路由与护栏行为。
+**运行诊断**中的 `telemetry` 观察数据只属于当前运行实例；它们不持久化、不上传，也不读取真实账单或官方价目，`telemetry` 本身只统计路由与护栏计数，不含 Token 用量。Token 用量来自独立的 `usageLedger` 账本（读取 DSH 报告并持久化的 `TokenUsage`，见上文；仍不读取金额或账单）。`telemetry` 在插件重载、重新应用或 DSH 重启后清零，仅用于排查路由与护栏行为。
 
 - **实际路由决策**：`telemetry.router.counts` 统计 `evaluated`（已评估）、`changed`（已切换）、`kept`（保持原路由）、`unresolvedWorkers`（未决 worker）。内存保留最近 20 条 `selected` / `kept` / `unresolved` 记录（界面显示最近 8 条），含时间、`preset`、`role`、`alias` 与 `from → to` 路由。未决 worker 指共享主路由或无法辨认 executor/helper 的 `relay-worker`，成本调度不会接管；修复模式绑定或区分角色路由后重新验证。
 - **子代理预算统计**：`telemetry.guard.limits` 显示步数、并发、去重与 pending 等限制，`counts` 统计 `trackedChildren`（已跟踪子代理）、`pendingDelegations`（等待中委派）、`budgetDenied`（预算拒绝）、`concurrencyDenied`（并发拒绝）、`duplicateDenied`（重复拒绝）。这些是**请求次数与护栏计数**，不是 token 或 USD 预算，也不是账单。
 
-观察只展示计数与路由元数据，不保存完整提示或会话内容；调度与配额切换的既有优先级、状态仅内存和限制见下节与 [SECURITY.md](SECURITY.md)。
+观察只展示计数与路由元数据，不保存完整提示或会话内容；`usageLedger` 只保存哈希标签、数字分桶、时间与预算设置（上限 100 root / 32 会话每 root，root 淘汰会使旧会话预算从零开始），不保存原始会话 id、模型、提供商或提示。调度与配额切换的优先级、状态仅内存和限制见下节与 [SECURITY.md](SECURITY.md)。
 
 ## 费用与隐私
 
-- **费用**：所有模型调用都计入你所配置提供商的额度与账单，包括子代理使用的模型。“测试连接”会发送真实请求，可能消耗额度或产生最低计费；推理令牌和请求开销以提供商为准。固定成本护栏的 200 请求步、调度的自定义单价/峰时倍率和预览都不是 USD 账单、实际 token 统计或费用上限，不能替代提供商的额度与账单。
+- **费用**：所有模型调用都计入你所配置提供商的额度与账单，包括子代理使用的模型。“测试连接”会发送真实请求，可能消耗额度或产生最低计费；推理令牌和请求开销以提供商为准。固定成本护栏的 200 请求步、成本调度的相对权重/峰时倍率和预览、Token 预算都不是 USD 账单或费用上限，不能替代提供商的额度与账单；Token 预算只能按已报告的 DSH `TokenUsage` 在下一步前拦截后续请求，无法阻止在途/并发/重试请求带来的超额，也不按金额计费。
 - **会话内容**：实际任务会把 DSH 正常发送的提示、上下文、工具结果与必要文件内容发往所选提供商；接力模式可能调用多个模型。若绑定别名有多个候选且配额守卫触发切换，后续请求及上下文会发往实际接替的候选提供商；只有单候选并保留旧兜底时才是固定 DeepSeek（见上文）。成本调度也可能为新建或仍受调度的 agent 选择绑定别名内的其他候选（可能更换提供商）并发送后续上下文；手工选择与配额守卫回退优先，调度器不会抢回。不要把密钥写进补充要求、`instruction` 或 JSON；疑似凭据会被拒绝，但这只是防护而非完整脱敏。
-- **调度与护栏状态**：`costScheduler` 保存在模型草稿、已应用配置与历史（复用现有 `storageDomain`，无额外存储域）；运行期上次调度选择、目标槽位记忆、步数计数与去重/并发状态只在内存，不持久化，插件重载或 DSH 重启后清零。成本调度不联网查询价目、不读取账单或实际 token 用量；去重记录不保存 prompt 全文。详见 [SECURITY.md](SECURITY.md)。
+- **调度与护栏状态**：`costScheduler` 与候选保存在模型草稿、已应用配置与历史（复用现有配置 `storageDomain`）；运行期上次调度选择、目标槽位记忆、步数计数与去重/并发状态只在内存，不持久化，插件重载或 DSH 重启后清零。成本调度不联网查询价目、不读取账单或 Token 用量，`price` 只是相对权重而非金额；去重记录不保存 prompt 全文。
+- **Token 用量与预算**：账本只读取受管接力树会话事件中由提供商报告并经 DSH 持久化的 `TokenUsage`（不含提示/回复文本），把哈希化 root/会话标签、分桶数字、时间、`lastSeq` 与全局 `maxTokens` 设置保存在当前 Profile 独立的 `_usage` 存储域；不上传、不读凭据、不查余额、不记录或推算金额（`cost` 为 `null`）。它跨插件重载/重启保留、重新应用配置不清零；最多 100 个 root、每 root 32 个会话条目，按最久未触碰淘汰，root 淘汰后旧会话从空账本开始（可能绕过原预算），会话淘汰后重放去重不保证（`trimmed: true`）。待恢复/自动回升状态、调度记忆与护栏计数均不在这个域中。详见 [SECURITY.md](SECURITY.md)。
 - **配额快照**：包含配额守卫的版本只读本机的 Magpie 配额快照（默认 `~/.config/magpie/quotas.json`，可在“配额守卫”页改路径）；它不联网查询 Magpie、不上传该文件。快照通常含账号标识与用量，请按敏感本地数据保护；见 [SECURITY.md](SECURITY.md)。
 - **本插件**：没有外部后端、遥测或上传服务；CLI 只读写本地 JSON，不联网。提供商、协议、密钥和账号授权由 DSH 原生设置/凭据管理；中心的账号授权、模型目录/能力查询由 DSH 服务处理，仅用于界面状态、校验和连接测试，不会发给插件自设服务器。第三方提供商如何处理数据适用其自身条款。
 
@@ -220,7 +258,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 5. **Token Plan 分两种。** 若厂商提供兼容的 API key/endpoint/协议/模型目录，可按上述方式直接配置；若只支持官方客户端、OAuth 或专有协议，则不能直接作为 DSH provider：不要用非官方逆向或提取 Cookie，可改用厂商官方客户端、DSH 已支持的原生登录，或确认支持该计划的 Magpie 等桥接（**不保证覆盖所有计划**）；若 DSH 尚未提供对应原生支持，请等待后续集成。
 6. **省额度地协作。** 让强模型负责分析、审阅与验收，经济模型负责执行与测试，简单任务优先用 `fast` 模式，不要频繁点测试连接。每个别名、子代理、审阅或助手调用都可能计入相应模型的额度或账单。
 
-**配额守卫不读取直连 API / Token Plan 的余额，也不能在请求前按额度切换**；请用厂商的预算、告警，并按需在模型别名内配置候选或成本调度。若收到明确的 `QUOTA` / `ACCOUNT_QUOTA`，启用守卫且设置存储可写的受管接力会话可在失败后按绑定别名的候选链轮转（见《为模型别名配置候选模型》）。成本调度与固定成本护栏同样不查询余额或账单。完整步骤、核对表与排查见 [docs/PROVIDERS.md](docs/PROVIDERS.md)。
+**配额守卫不读取直连 API / Token Plan 的余额，也不能在请求前按额度切换**；请用厂商的预算、告警，并按需在模型别名内配置候选或成本调度。若收到明确的 `QUOTA` / `ACCOUNT_QUOTA`，启用守卫且设置存储可写的受管接力会话可在失败后按绑定别名的候选链轮转（见《为模型别名配置候选模型》）。成本调度与固定成本护栏同样不查询余额或账单；Token 账本/预算只统计 DSH 报告的 token 数并在达到每受管 root 上限后于下一步前拦截，不查询账户余额，也不能替代厂商账单上限。完整步骤、核对表与排查见 [docs/PROVIDERS.md](docs/PROVIDERS.md)。
 
 ## CLI 与可选 skill
 
@@ -243,6 +281,21 @@ node cli.mjs help
 
 推荐流程：在中心导出已验证草稿 → 用 CLI 或文本编辑修改并 `check` → 回到中心手动**导入**预览 → 校验 → **保存并应用**。
 
+### 离线会话记录检查（`tools/check-relay-e2e.mjs`，不随包分发）
+
+仓库另带一个只读的离线验收脚本 `tools/check-relay-e2e.mjs`，用于核对**已经保存**的 DSH v4 会话记录是否符合最小 `relay-quality → relay_quick → relay-worker` 接力链。它属于仓库测试工具，**不在 npm 包/Release 资产内**，不会由 `verify.mjs` 自动对真实记录运行（`verify.mjs` 只加载其离线夹具测试 `test/relay-e2e.test.mjs`）。实际用法：
+
+```text
+node tools/check-relay-e2e.mjs --root <根会话目录或文件> --child <子会话目录或文件> --phrase <本次随机短语>
+node tools/check-relay-e2e.mjs <根会话记录> <子会话记录> <随机短语>
+node tools/check-relay-e2e.mjs --help
+```
+
+- `--root`（别名 `--session`）、`--child`、`--phrase` 各自带值，也可用上述三个位置参数；`--json` 被接受但输出始终是 JSON，`--help`/`-h` 只打印帮助。记录可以是 `session.v4.jsonl`、`session.v4.jsonl.zstd`（含多帧 zstd）或包含它们的会话目录（优先 `.zstd`）。
+- 它只读传入的本地记录，不联系模型、不读取凭据、不写 Profile、不安装任何东西、不联网。成功输出脱敏 JSON 报告（`ok: true`、`schema`、`chain`、`summary`，不包含提示、回复、路径或短语原文）并以 `0` 退出；任何缺失、不匹配、伪造或模拟链路都以 `1` 退出并给出失败码。
+- 检查内容：根会话为顶层、有效预设与唯一真实 `relay_quick` 工具调用（根只允许 `relay_quick` 一次及 `wait_agent` / `list_agents` / `send_message` 协作控制）；激活回执、子代理目录/描述符与父子关系一致；worker 为 `relay-worker`、收到含短语的 relay 任务、不使用任何工具、最终回复等于短语并以 `completed` 结束；根记录收到关联的 `subagent-settled` 通知与对应 inbox 注入，通知后的最终回复包含短语且 turn 完成。`summary.wakePath` 会区分 `wait_agent`、`native-auto-wake` 与 `in-turn-delivery`，只是对已保存记录的描述，不是对真实运行的证明。
+- **验收状态（2026-12-17）**：beta.10 是本地候选，已在本机 Desktop profile 从本地 beta.10 tgz 安装并应用（`application: applied`）：`list_bundles` 显示 `dsh-model-relay` 1.0.0-beta.10 且 enabled/installed 均为 true，旧 `@local/dsh-ai-collab` 停用，`selectedDefault` 仍为 `relay-quality`，`dsh_relay_config read` 显示 `runtime.active`/`appliedActive` 为 true、`legacy.detected` 为 false。已完成一次真实 UI 的只读核对：新开会话的预设下拉只显示内置模式与新版接力预设；在空输入框仅键入 `@` 后，引用菜单分组为“文件与文件夹”“对话”“插件”，未出现“子智能体”会话分组，未出现 `origin=subagent` 的会话候选（菜单 50 条对话候选均对应非 subagent 根会话；磁盘上 241 个 `origin=subagent` 会话中有标题者无一出现），普通根会话与文件引用仍可见；“插件”分组仍列出已安装插件入口。验证后已清空输入并退出草稿，未发送消息、未发起模型请求。真实模型 E2E 尚未验证/未通过，其他手工核对项仍未验收；未发布到 npm。GitHub 发布由标签 `v1.0.0-beta.10` 的 Release 工作流生成，发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。 该脚本存在、夹具测试通过或帮助信息正确只说明离线检查可用，不等于安装后的在线验证通过。
+
 ## 开发者验证
 
 在仓库根目录用 Node.js 22+ 运行（本地、无需真实模型，不会安装插件或改 Profile）：
@@ -252,6 +305,8 @@ node build.mjs           # 从 panel.js、panel.css、register.mjs 生成 client
 node build.mjs --check   # 只检查 client.js 是否与确定性构建一致，不写入
 node verify.mjs          # 清单/隐私扫描/确定性构建/零依赖/CLI 与编译测试
 node cli.mjs check       # 校验默认 examples/relay.json
+node tools/package.mjs --tag v1.0.0-beta.10 --out dist  # 仅打包预检，不生成归档
+node tools/check-relay-e2e.mjs --help                   # 查看离线记录检查脚本用法
 ```
 
-`npm test` 等价于 `node verify.mjs`，`npm run build` 等价于 `node build.mjs`。GitHub Actions 在 Ubuntu 和 Windows 的 Node 22 上做同样检查；发布前打包预检、`.tgz` 与 SHA-256 生成、标签发布、可选的 Windows 本机 Desktop 离线检查（`tools/check-desktop.ps1`，不属于 CI）以及本地测试流程见 [docs/RELEASE.md](docs/RELEASE.md)。安全边界与漏洞报告见 [SECURITY.md](SECURITY.md)，beta.8 及此前问题的公开复盘与待验证项见 [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md)，许可证为 [MIT](LICENSE)。
+`npm test` 等价于 `node verify.mjs`，`npm run build` 等价于 `node build.mjs`。`verify.mjs` 在同一进程加载全部 `test/*.test.mjs`（包括 `reference-filter.test.mjs`、`usage-ledger.test.mjs`、`quota-guard.test.mjs`、`cost-router.test.mjs`、`relay-e2e.test.mjs` 等离线夹具）；`tools/check-relay-e2e.mjs` 与 `tools/check-desktop.*` 等测试工具不随 npm 包分发。GitHub Actions 在 Ubuntu 和 Windows 的 Node 22 上做同样检查；发布前打包预检、`.tgz` 与 SHA-256 生成、标签发布、可选的 Windows 本机 Desktop 离线检查（`tools/check-desktop.ps1`，不属于 CI）以及本地测试流程见 [docs/RELEASE.md](docs/RELEASE.md)。安全边界与漏洞报告见 [SECURITY.md](SECURITY.md)，公开复盘与待验证项见 [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md)（beta.8 历史条目与 beta.9/beta.10 补充说明均保留），许可证为 [MIT](LICENSE)。

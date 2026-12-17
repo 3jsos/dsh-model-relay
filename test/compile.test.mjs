@@ -1325,3 +1325,39 @@ test('collaboration personas teach factual discipline without giving read-only/w
     assert.equal(text.includes('send_message'), false, id + ' persona must not mention send_message');
   }
 });
+
+test('wait guidance follows installed DSH 0.3.0-rc.3 semantics: native completion wake first, single long wait_agent only when blocked in-turn', () => {
+  const insert = insertOf(fresh(), { platform: 'win32' });
+  const persona = id => personaOf(findPreset(insert, id));
+  for (const id of ['relay-quality', 'relay-fast']) {
+    const text = persona(id);
+    for (const token of [
+      '等待与唤醒',
+      '优先直接结束当前轮次',
+      '自动把完成通知投递到你的下一步输入并唤醒空闲父代理',
+      '仅父代理在线时递送',
+    ]) assert.ok(text.includes(token), id + ' waiting guidance must mention ' + token);
+    for (const token of [
+      '不要用 list_agents、短 wait_agent 或 sleep 反复轮询',
+      '不要用连续',
+      '不要用连续 `wait_agent` 空转轮询',
+      '只有必须在同一轮次或同一次工具调用内收齐结果时，才调用 `wait_agent`',
+      'timeout_ms`（10000–3600000 的整数',
+      '`{timedOut:false}` 后立即结束等待和本次代码执行',
+      '只返回是否超时，不返回正文也不消费输入',
+      '不能据此宣称子代理成功',
+      '若超时或本宿主未自动递送完成通知，改用一次长阻塞',
+      '核对 list_agents、实际工具记录与交付物，收齐全部结果，不丢结果',
+    ]) assert.ok(text.includes(token), id + ' waiting guidance must include host fact: ' + token);
+  }
+  for (const id of ['relay-review', 'relay-worker', 'relay-critic']) {
+    const text = persona(id);
+    assert.equal(text.includes('wait_agent'), false, id + ' must not teach wait_agent without delegation tools');
+    assert.equal(text.includes('优先直接结束当前轮次'), false, id + ' does not delegate so must not mention waiting for child results');
+  }
+  // The control row stays mounted but without interrupt; DSH still registers wait_agent for it.
+  for (const id of ['relay-quality', 'relay-fast']) {
+    const row = findPreset(insert, id);
+    assert.deepEqual(plugin(row, 'tool-subagent-control').config, { interrupt: false });
+  }
+});

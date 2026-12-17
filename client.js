@@ -620,6 +620,7 @@ const GUARD_DEFAULTS = Object.freeze({
   reserve5hPercent: 5,
   reserve7dPercent: 5,
   quotasPath: '~/.config/magpie/quotas.json',
+  autoRestore: false,
   fallback: Object.freeze({ provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }),
 })
 
@@ -663,6 +664,7 @@ function guardSnapshotView(raw) {
     reserve5hPercent: guardPercent(rawSettings.reserve5hPercent, GUARD_DEFAULTS.reserve5hPercent),
     reserve7dPercent: guardPercent(rawSettings.reserve7dPercent, GUARD_DEFAULTS.reserve7dPercent),
     quotasPath: guardText(rawSettings.quotasPath, 4096) || GUARD_DEFAULTS.quotasPath,
+    autoRestore: rawSettings.autoRestore === true,
   }
   const status = GUARD_STATUSES.has(raw.status) ? raw.status : 'unreadable'
   const pressureRaw = raw.pressure && typeof raw.pressure === 'object' && !Array.isArray(raw.pressure) ? raw.pressure : null
@@ -681,6 +683,18 @@ function guardSnapshotView(raw) {
     reason: guardCopy(lastRaw.reason, 500),
     forced: lastRaw.forced === true,
   } : null
+  const lastRestoreRaw = raw.lastRestore && typeof raw.lastRestore === 'object' && !Array.isArray(raw.lastRestore) ? raw.lastRestore : null
+  let lastRestore = null
+  if (lastRestoreRaw && lastRestoreRaw.reason === 'quota-recovered' && typeof lastRestoreRaw.at === 'string') {
+    const restoredFrom = guardRouteValue(lastRestoreRaw.from)
+    const restoredTo = guardRouteValue(lastRestoreRaw.to)
+    if (restoredFrom && restoredTo && lastRestoreRaw.at.length > 0) {
+      lastRestore = { at: guardText(lastRestoreRaw.at, 80), from: restoredFrom, to: restoredTo, reason: 'quota-recovered' }
+    }
+  }
+  const pendingRestores = typeof raw.pendingRestores === 'number' && Number.isFinite(raw.pendingRestores) && raw.pendingRestores >= 0
+    ? Math.min(Math.floor(raw.pendingRestores), Number.MAX_SAFE_INTEGER)
+    : 0
   const providerSet = new Set()
   if (Array.isArray(raw.guardedProviders)) {
     for (const item of raw.guardedProviders) {
@@ -698,6 +712,8 @@ function guardSnapshotView(raw) {
     issue: guardCopy(raw.issue, 1000),
     pressure,
     lastSwitch,
+    lastRestore,
+    pendingRestores,
   }
 }
 
@@ -710,6 +726,7 @@ function guardFormFromSettings(settings) {
     reserve5hPercent: text(settings.reserve5hPercent, GUARD_DEFAULTS.reserve5hPercent),
     reserve7dPercent: text(settings.reserve7dPercent, GUARD_DEFAULTS.reserve7dPercent),
     quotasPath: typeof settings.quotasPath === 'string' ? settings.quotasPath : GUARD_DEFAULTS.quotasPath,
+    autoRestore: settings.autoRestore === true,
   }
 }
 
@@ -728,6 +745,9 @@ function validateGuardForm(form) {
   }
   const reserve5hPercent = percent(form.reserve5hPercent, 'reserve5hPercent')
   const reserve7dPercent = percent(form.reserve7dPercent, 'reserve7dPercent')
+  let autoRestore = false
+  if (form.autoRestore !== undefined && typeof form.autoRestore !== 'boolean') errors.autoRestore = 'invalid'
+  else autoRestore = form.autoRestore === true
   const quotasPath = typeof form.quotasPath === 'string' ? form.quotasPath.trim() : ''
   if (!quotasPath) errors.quotasPath = 'required'
   else if (/[\u0000-\u001f\u007f]/.test(quotasPath)) errors.quotasPath = 'control'
@@ -741,6 +761,7 @@ function validateGuardForm(form) {
       reserve5hPercent,
       reserve7dPercent,
       quotasPath,
+      autoRestore,
     },
     errors: {},
   }
@@ -801,6 +822,172 @@ function reconcileGuardForm({ localForm = null, baseRevision = null, snapshot = 
   }
 }
 
+// ---------------------------------------------------------------------------
+// Per-root token budget and usage diagnostics (independent of model/guard drafts)
+// ---------------------------------------------------------------------------
+
+const TOKEN_BUDGET_MAX = Number.MAX_SAFE_INTEGER
+const USAGE_RETENTION_DEFAULTS = Object.freeze({ maxRoots: 100, maxSessionsPerRoot: 32 })
+
+function usagePlain(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+}
+
+function usageCount(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
+
+function usagePositiveCount(value, fallback) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : fallback
+}
+
+function usageBucketsOf(raw) {
+  const source = usagePlain(raw) || {}
+  return {
+    inputTokens: usageCount(source.inputTokens),
+    outputTokens: usageCount(source.outputTokens),
+    cacheReadTokens: usageCount(source.cacheReadTokens),
+    cacheWriteTokens: usageCount(source.cacheWriteTokens),
+    unattributedTokens: usageCount(source.unattributedTokens),
+    totalTokens: usageCount(source.totalTokens),
+    requests: usageCount(source.requests),
+  }
+}
+
+/**
+ * Project an untrusted usageLedger snapshot onto allow-listed, display-safe fields.
+ * Returns null for an old backend that has no usageLedger. Only a managed scope may
+ * carry usage; unmanaged/none results are forced to zero and the UI never renders
+ * them as a usage reading. Budget numbers are derived from the sanitized settings
+ * and usage, not trusted from raw budget fields.
+ */
+function usageLedgerView(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const scope = raw.scope === 'managed' || raw.scope === 'unmanaged' || raw.scope === 'none' ? raw.scope : 'unmanaged'
+  const managed = scope === 'managed'
+  const role = managed && (raw.role === 'main' || raw.role === 'worker' || raw.role === 'critic') ? raw.role : null
+  const rawSettings = usagePlain(raw.settings) || {}
+  const maxTokens = usageCount(rawSettings.maxTokens)
+  const rawUsage = managed ? (usagePlain(raw.usage) || {}) : {}
+  const byRoleRaw = usagePlain(rawUsage.byRole) || {}
+  const missingRaw = usagePlain(rawUsage.missing) || {}
+  const missing = {
+    usage: usageCount(missingRaw.usage),
+    cacheRead: usageCount(missingRaw.cacheRead),
+    cacheWrite: usageCount(missingRaw.cacheWrite),
+    invalid: usageCount(missingRaw.invalid),
+  }
+  const usage = {
+    ...usageBucketsOf(rawUsage),
+    byRole: {
+      main: usageBucketsOf(byRoleRaw.main),
+      worker: usageBucketsOf(byRoleRaw.worker),
+      critic: usageBucketsOf(byRoleRaw.critic),
+    },
+    missing,
+    incomplete: missing.usage > 0 || missing.cacheRead > 0 || missing.cacheWrite > 0 || missing.invalid > 0,
+    trimmed: rawUsage.trimmed === true,
+    firstAt: typeof rawUsage.firstAt === 'string' ? guardText(rawUsage.firstAt, 80) || null : null,
+    lastAt: typeof rawUsage.lastAt === 'string' ? guardText(rawUsage.lastAt, 80) || null : null,
+  }
+  const enabled = maxTokens > 0
+  const used = usage.totalTokens
+  const exhausted = enabled && used >= maxTokens
+  const rawRetention = usagePlain(raw.retention) || {}
+  return {
+    scope,
+    managed,
+    role,
+    settings: { maxTokens },
+    revision: guardText(raw.revision, 256),
+    canSave: raw.canSave === true,
+    storageAvailable: raw.storageAvailable === true,
+    storage: raw.storage === 'profile' ? 'profile' : '',
+    issue: guardCopy(raw.issue, 1000),
+    usage,
+    budget: {
+      maxTokens,
+      enabled,
+      used,
+      remaining: enabled ? Math.max(0, maxTokens - used) : null,
+      exhausted,
+      blocking: exhausted,
+    },
+    retention: {
+      maxRoots: usagePositiveCount(rawRetention.maxRoots, USAGE_RETENTION_DEFAULTS.maxRoots),
+      maxSessionsPerRoot: usagePositiveCount(rawRetention.maxSessionsPerRoot, USAGE_RETENTION_DEFAULTS.maxSessionsPerRoot),
+    },
+    cost: null,
+    costNote: guardCopy(raw.costNote, 500),
+  }
+}
+
+/** Editable local form values for the independent token-budget draft (input stays text). */
+function tokenBudgetFormFromView(view) {
+  const safe = usageLedgerView(view)
+  if (!safe) return null
+  return { maxTokens: String(safe.settings.maxTokens) }
+}
+
+/** Validate the local budget form; nonnegative safe integer, 0 = observation-only. */
+function validateTokenBudgetForm(form) {
+  if (!form || typeof form !== 'object' || Array.isArray(form)) {
+    return { ok: false, settings: null, errors: { form: 'invalid' } }
+  }
+  const raw = form.maxTokens
+  let text = ''
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || !Number.isInteger(raw) || raw < 0) return { ok: false, settings: null, errors: { maxTokens: 'integer' } }
+    text = String(raw)
+  } else if (typeof raw === 'string') text = raw.trim()
+  if (!text) return { ok: false, settings: null, errors: { maxTokens: 'required' } }
+  if (!/^\d+$/.test(text)) return { ok: false, settings: null, errors: { maxTokens: 'integer' } }
+  const value = Number(text)
+  if (!Number.isSafeInteger(value) || value < 0 || value > TOKEN_BUDGET_MAX) {
+    return { ok: false, settings: null, errors: { maxTokens: 'range' } }
+  }
+  return { ok: true, settings: { maxTokens: value }, errors: {} }
+}
+
+/** Build the strict budgetSave RPC payload; include the current session only when it is a nonempty string. */
+function budgetSavePayload(form, context = {}) {
+  const checked = validateTokenBudgetForm(form)
+  if (!checked.ok) return null
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return null
+  if (typeof context.revision !== 'string' || context.revision.length === 0) return null
+  const payload = { action: 'budgetSave', settings: checked.settings, revision: context.revision }
+  if (typeof context.session === 'string' && context.session.length > 0) payload.session = context.session
+  return payload
+}
+
+/** Merge a fresh usageLedger response into read data without touching config, guard or other fields. */
+function mergeUsageLedgerSnapshot(data, usageLedger) {
+  const safe = usageLedgerView(usageLedger)
+  if (!data || typeof data !== 'object' || !safe) return data
+  return { ...data, usageLedger: safe }
+}
+
+/**
+ * Reconcile an incoming usageLedger snapshot with local budget edits. Local edits
+ * keep the revision they started from so a concurrent budget save is a conflict.
+ */
+function reconcileTokenBudgetForm({ localForm = null, baseRevision = null, snapshot = null, discard = false } = {}) {
+  const safe = usageLedgerView(snapshot)
+  const incomingForm = safe ? tokenBudgetFormFromView(safe) : null
+  const incomingRevision = safe ? safe.revision : null
+  if (!localForm || !incomingForm || discard) {
+    return { form: incomingForm, baseRevision: incomingRevision, dirty: false, conflict: false }
+  }
+  const dirty = stableStringify(localForm) !== stableStringify(incomingForm)
+  if (!dirty) return { form: incomingForm, baseRevision: incomingRevision, dirty: false, conflict: false }
+  return {
+    form: { ...localForm },
+    baseRevision,
+    dirty: true,
+    conflict: typeof baseRevision === 'string' && baseRevision !== incomingRevision,
+  }
+}
+
 /** Model-alias page default: first mode's executor-bound alias, otherwise the first model alias. */
 function preferredModelAlias(models, modes) {
   const names = models && typeof models === 'object' && !Array.isArray(models) ? Object.keys(models) : []
@@ -833,7 +1020,7 @@ function createRelayExport(draft, validation, signature, revision) {
   }
 }
     const endpoint = 'dsh-model-relay-v1'
-    const css = "/* Model relay center — all colors resolve through DSH theme tokens. */\n.dmr-center {\n  --fg: var(--dsw-alias-label-primary);\n  --muted: var(--dsw-alias-label-secondary);\n  --subtle: var(--dsw-alias-label-tertiary);\n  --base: var(--dsw-alias-bg-base);\n  --card: var(--dsw-alias-bg-layer-1);\n  --line: var(--dsw-alias-border-l1);\n  --edge: var(--dsw-alias-border-l2);\n  --edge-strong: var(--dsw-alias-border-l3);\n  --accent: var(--dsw-alias-brand-primary);\n  --primary: var(--dsw-alias-button-primary-fill);\n  --primary-hover: var(--dsw-alias-button-primary-hover);\n  --on-primary: var(--dsw-alias-label-primary-inverted);\n  --hover: var(--dsw-alias-button-ghost-active-fill);\n  --hover-strong: var(--dsw-alias-button-ghost-active-hover);\n  --good: var(--dsw-alias-state-success-primary);\n  --warn: var(--dsw-alias-state-warn-primary);\n  --danger: var(--dsw-alias-state-error-primary);\n  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--base));\n  --good-soft: color-mix(in srgb, var(--good) 10%, var(--base));\n  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--base));\n  --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--base));\n  container: dmr / inline-size;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  max-height: 100%;\n  width: 100%;\n  overflow: hidden;\n  color: var(--fg);\n  background: var(--base);\n  font: inherit;\n  font-size: 14px;\n  line-height: 1.55;\n  overflow-wrap: anywhere;\n}\n.dmr-body { flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-padding-bottom: 72px; }\n.dmr-width { box-sizing: border-box; width: 100%; max-width: 1000px; margin: auto; padding-inline: clamp(20px, 4vw, 44px); }\n.dmr-center h1, .dmr-center h2 { margin: 0; color: var(--fg); font-weight: 600; line-height: 1.4; }\n.dmr-center h1 { font-size: 24px; letter-spacing: 0.01em; }\n.dmr-center h2 { font-size: 16px; }\n.dmr-center strong { font-weight: 600; }\n.dmr-center a { color: var(--accent); }\n.dmr-center p { margin: 0; }\n.dmr-center summary { cursor: pointer; font-weight: 500; }\n.dmr-center pre { box-sizing: border-box; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dmr-center progress { accent-color: var(--accent); }\n.dmr-hidden { display: none !important; }\n.dmr-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-top: max(28px, var(--dsh-frame-top-clearance, 0px)); padding-bottom: 16px; }\n.dmr-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }\n.dmr-brand-mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--dsw-radius-md); color: var(--accent); background: var(--accent-soft); }\n.dmr-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-brand-copy .dmr-sub { font-size: 13px; }\n.dmr-tabs { display: flex; gap: 26px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }\n.dmr-tabs button { appearance: none; flex: none; padding: 8px 0 11px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; white-space: nowrap; transition: color 0.12s, border-color 0.12s; }\n.dmr-tabs button[aria-current='page'] { border-color: var(--accent); color: var(--fg); font-weight: 600; }\n.dmr-tabs button:disabled { opacity: 0.5; cursor: default; }\n.dmr-content { display: block; box-sizing: border-box; min-width: 0; margin: 0; padding: 22px 0 72px; border: 0; }\n.dmr-navwrap { position: sticky; top: 0; z-index: 3; padding-top: 2px; background: var(--base); }\n.dmr-steps { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 8px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }\n.dmr-step { white-space: nowrap; }\n.dmr-stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }\n.dmr-stack > .dmr-heading:not(:first-child) { margin-top: 6px; }\n.dmr-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-row, .dmr-wrap, .dmr-btn { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dmr-wrap { flex-wrap: wrap; }\n.dmr-row > svg, .dmr-wrap > svg, .dmr-line > svg, .dmr-btn > svg { flex: none; }\n.dmr-row > svg { color: var(--muted); }\n.dmr-sub { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.55; }\n.dmr-description { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-description > .dmr-sub { font-size: 12px; }\n.dmr-card, .dmr-list { box-sizing: border-box; min-width: 0; padding: 20px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-lg); background: var(--card); }\n.dmr-list { padding: 0; overflow: hidden; }\n.dmr-list:empty { display: none; }\n.dmr-line { appearance: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 14px 18px; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-line + .dmr-line { border-top: 1px solid var(--line); }\n.dmr-line > .dmr-description { flex: 1 1 120px; }\n.dmr-line > strong, .dmr-line > .dmr-sub { flex: 1 1 auto; min-width: 0; }\n.dmr-line > svg { color: var(--muted); }\n.dmr-line > svg:last-child { color: var(--subtle); }\n.dmr-stat { appearance: none; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-stat > .dmr-sub { font-size: 12px; }\n.dmr-stat strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-stats .dmr-row { justify-content: space-between; }\n.dmr-btn { appearance: none; justify-content: center; flex-shrink: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }\n.dmr-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }\n.dmr-btn.quiet, .dmr-btn.link { border-color: transparent; background: transparent; }\n.dmr-btn.quiet { color: var(--muted); }\n.dmr-btn.link { padding: 4px 6px; color: var(--accent); }\n.dmr-btn.quiet, .dmr-btn.link { min-height: 30px; }\n.dmr-btn:disabled, .dmr-segments button:disabled, .dmr-input:disabled, .dmr-line:disabled, .dmr-stat:disabled { opacity: 0.5; cursor: default; }\n.dmr-center :is(.dmr-btn, .dmr-input, .dmr-line, .dmr-stat, .dmr-tabs button, .dmr-segments button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }\n.dmr-callout { box-sizing: border-box; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); color: var(--fg); font-size: 13px; }\n.dmr-callout.info { border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); background: var(--accent-soft); }\n.dmr-callout.good { border-color: color-mix(in srgb, var(--good) 24%, var(--line)); background: var(--good-soft); }\n.dmr-callout.warn { border-color: color-mix(in srgb, var(--warn) 28%, var(--line)); background: var(--warn-soft); }\n.dmr-callout.dmr-stack { gap: 10px; }\n.dmr-badge { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }\n.dmr-badge.good, .dmr-badge.warn, .dmr-badge.blue { color: var(--fg); background: var(--hover); }\n.dmr-badge.good { background: var(--good-soft); }\n.dmr-badge.warn { background: var(--warn-soft); }\n.dmr-badge.blue { background: var(--accent-soft); }\n.dmr-badge.good::before, .dmr-badge.warn::before, .dmr-badge.blue::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }\n.dmr-badge.good::before { background: var(--good); }\n.dmr-badge.warn::before { background: var(--warn); }\n.dmr-badge.blue::before { background: var(--accent); }\n.dmr-summary { display: flex; flex-direction: column; gap: 16px; background: linear-gradient(115deg, var(--accent-soft), var(--card) 72%); }\n.dmr-summary-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-summary-copy { flex: 1 1 280px; gap: 10px; }\n.dmr-summary-copy .dmr-heading { justify-content: flex-start; }\n.dmr-summary-copy strong { font-size: 16px; }\n.dmr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-stats .dmr-sub { font-size: 12px; }\n.dmr-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr); gap: 12px; }\n.dmr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }\n.dmr-field-label { font-weight: 500; }\n.dmr-input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.45; text-overflow: ellipsis; }\n.dmr-input::placeholder { color: var(--subtle); }\ntextarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }\n.dmr-segments { display: flex; gap: 4px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--hover); overflow-x: auto; }\n.dmr-segments button { appearance: none; flex: none; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; transition: background-color 0.12s, color 0.12s; }\n.dmr-segments button[aria-pressed='true'] { border-color: var(--line); background: var(--base); color: var(--fg); font-weight: 600; }\n.dmr-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 64px; padding: 20px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: radial-gradient(var(--line) 0.85px, transparent 0.95px) 0 0 / 15px 15px, var(--base); }\n.dmr-node { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-md); background: var(--card); }\n.dmr-node.primary { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }\n.dmr-node.primary > .dmr-row svg { color: var(--accent); }\n.dmr-node.optional { border-style: dashed; }\n.dmr-node > .dmr-row { flex-wrap: wrap; }\n.dmr-node > strong { font-size: 16px; }\n.dmr-branches { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dmr-branches .dmr-node::before, .dmr-flow:not(.single) .dmr-node.primary::after { content: ''; position: absolute; right: 100%; top: 50%; width: 33px; border-top: 1.5px solid var(--accent); }\n.dmr-flow:not(.single) .dmr-node.primary::after { right: auto; left: 100%; }\n.dmr-branches .dmr-node:not(:only-child)::after { content: ''; position: absolute; right: calc(100% + 32px); top: -8px; bottom: -8px; border-left: 1.5px solid var(--accent); }\n.dmr-branches .dmr-node:first-child::after { top: 50%; }\n.dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n.dmr-fact { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); gap: 16px; align-items: baseline; }\n.dmr-center details > .dmr-stack { margin-top: 14px; }\n.dmr-migration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dmr-migration-row > .dmr-description { flex: 1 1 300px; }\n.dmr-empty { align-items: center; padding: 44px 20px; text-align: center; }\n.dmr-empty progress { width: 240px; max-width: 100%; }\n.dmr-center > .dmr-hidden { display: none; }\n.dmr-footer { position: relative; z-index: 4; flex: 0 0 auto; max-height: 45%; overflow: auto; border-top: 1px solid var(--line); background: var(--base); }\n.dmr-footer .dmr-width { display: flex; flex-direction: column; gap: 10px; padding-block: 12px; }\n.dmr-busy { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }\n.dmr-busy progress { flex: 1; height: 4px; }\n.dmr-feedback { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }\n.dmr-feedback > span { flex: 1; min-width: 0; white-space: pre-line; }\n.dmr-feedback.good { background: var(--good-soft); }\n.dmr-feedback.warn { background: var(--warn-soft); }\n.dmr-feedback .dmr-btn { min-height: 24px; padding-block: 0; }\n.dmr-confirm { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); }\n.dmr-confirm > .dmr-description { flex: 1 1 300px; gap: 4px; }\n.dmr-confirm > .dmr-wrap { justify-content: flex-end; }\n.dmr-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-actions-status { display: flex; flex-direction: column; flex: 1 1 280px; gap: 6px; min-width: 0; }\n.dmr-actions > .dmr-wrap { flex: 1 1 auto; justify-content: flex-end; }\n.dmr-native { min-width: 0; max-width: 100%; }\n.dmr-details-body { gap: 14px; }\n@media (hover: hover) {\n  .dmr-btn:not(:disabled):hover, .dmr-line:hover, .dmr-stat:hover, .dmr-segments button:hover { background-color: var(--hover); }\n  .dmr-btn.primary:not(:disabled):hover { border-color: var(--primary-hover); background-color: var(--primary-hover); }\n  .dmr-btn.quiet:not(:disabled):hover, .dmr-btn.link:not(:disabled):hover { background-color: var(--hover); color: var(--fg); }\n  .dmr-tabs button:hover { color: var(--fg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .dmr-center *, .dmr-center *::before, .dmr-center *::after { transition: none !important; }\n}\n.dmr-legacy-notice { border-color: var(--warn); }\n.dmr-legacy-presets { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.dmr-legacy-presets > .dmr-wrap { gap: 6px; }\n.dmr-telemetry { gap: 14px; }\n.dmr-telemetry-router, .dmr-telemetry-guard { display: flex; flex-direction: column; gap: 10px; min-width: 0; }\n.dmr-telemetry-router + .dmr-telemetry-guard { padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-telemetry-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }\n.dmr-telemetry-guard-counts { grid-template-columns: repeat(5, minmax(0, 1fr)); }\n.dmr-telemetry-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); }\n.dmr-telemetry-stat strong { font-size: 18px; line-height: 1.3; font-variant-numeric: tabular-nums; }\n.dmr-telemetry-stat .dmr-sub { font-size: 11px; line-height: 1.35; }\n.dmr-telemetry-stat.warn { border-color: var(--warn); background: var(--warn-soft); }\n.dmr-telemetry-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n.dmr-telemetry-decision { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); }\n.dmr-telemetry-decision.unresolved { border-color: var(--warn); }\n.dmr-telemetry-decision > .dmr-wrap { gap: 6px 10px; }\n.dmr-telemetry-decision .dmr-sub { font-size: 12px; }\n.dmr-telemetry-decision .dmr-callout { padding: 6px 9px; font-size: 12px; }\n.dmr-telemetry-unresolved { font-size: 13px; }\n.dmr-telemetry > .dmr-sub { font-size: 12px; }\n@container dmr (max-width: 700px) {\n  .dmr-telemetry-counts, .dmr-telemetry-guard-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .dmr-width { padding-inline: 16px; }\n  .dmr-center h1 { font-size: 21px; }\n  .dmr-fields { grid-template-columns: 1fr; }\n  .dmr-tabs { gap: 18px; }\n  .dmr-card, .dmr-summary { padding: 14px; }\n  .dmr-list { padding: 0; }\n  .dmr-flow { grid-template-columns: 1fr; gap: 18px; padding: 14px; }\n  .dmr-branches { padding-left: 20px; }\n  .dmr-branches .dmr-node::before { width: 11px; }\n  .dmr-branches .dmr-node:not(:only-child)::after, .dmr-branches .dmr-node:only-child::after { content: ''; position: absolute; right: calc(100% + 10px); border-left: 1.5px solid var(--accent); }\n  .dmr-flow .dmr-branches .dmr-node:first-child::after { top: -20px; }\n  .dmr-flow .dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n  .dmr-flow:not(.single) .dmr-node.primary::after { display: none; }\n  .dmr-stat { padding: 4px; }\n  .dmr-stat svg { display: none; }\n  .dmr-stat strong { font-size: 18px; }\n  .dmr-stats .dmr-sub { font-size: 12px; }\n  .dmr-line { padding: 12px; gap: 8px; }\n  .dmr-line > svg:first-child { display: none; }\n  .dmr-heading { gap: 8px; }\n  .dmr-wrap { gap: 6px; }\n  .dmr-fact { grid-template-columns: 1fr; gap: 4px; }\n  .dmr-actions { align-items: stretch; }\n  .dmr-actions > .dmr-wrap { justify-content: flex-start; }\n  .dmr-confirm { padding: 12px; }\n  .dmr-confirm > .dmr-wrap { justify-content: flex-start; }\n  .dmr-migration-row { align-items: flex-start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-center h1 { font-size: 20px; }\n  .dmr-header { padding-bottom: 8px; }\n  .dmr-content { padding-top: 16px; }\n  .dmr-tabs { gap: 14px; font-size: 13px; }\n  .dmr-btn { padding-inline: 9px; }\n  .dmr-branches { padding-left: 12px; }\n  .dmr-line { flex-wrap: wrap; }\n  .dmr-line > .dmr-description:first-of-type { flex-basis: 100%; }\n  .dmr-stats { gap: 0; }\n  .dmr-stats .dmr-sub { font-size: 11px; }\n  .dmr-stats strong { font-size: 16px; }\n  .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }\n}\n@media (pointer: coarse) { .dmr-input { font-size: 16px; } }\n\n/* Quota guard page — reuses the same DSH theme tokens and card system. */\n.dmr-guard-intro { gap: 12px; }\n.dmr-guard-check { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; color: var(--fg); font-size: 14px; }\n.dmr-guard-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }\n.dmr-guard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }\n.dmr-field-error { color: var(--danger); font-size: 12px; font-weight: 500; line-height: 1.5; }\n.dmr-input[aria-invalid='true'] { border-color: var(--warn); }\n.dmr-guard-path { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 12px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }\n.dmr-guard-route { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }\n.dmr-guard-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }\n.dmr-guard-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-guard-metric strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-guard-metric .dmr-sub { font-size: 12px; }\n.dmr-guard-section { gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }\n@container dmr (max-width: 700px) {\n  .dmr-guard-grid { grid-template-columns: 1fr; }\n  .dmr-guard-metrics { gap: 6px; }\n  .dmr-guard-metric { padding: 8px; }\n  .dmr-guard-metric strong { font-size: 18px; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-guard-metrics { grid-template-columns: 1fr; }\n  .dmr-guard-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }\n  .dmr-guard-metric strong { font-size: 17px; }\n}\n\n/* Candidate model editor inside each model alias. */\n.dmr-flow-candidates { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-top: 6px; border-top: 1px dashed var(--line); }\n.dmr-flow-candidates .dmr-sub { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }\n.dmr-model-editor { gap: 14px; }\n.dmr-model-editor-head { align-items: center; justify-content: space-between; gap: 10px 14px; }\n.dmr-model-editor-head > .dmr-wrap { gap: 8px; flex-wrap: wrap; }\n.dmr-candidate-row { padding: 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); gap: 12px; min-width: 0; }\n.dmr-candidate-row.primary { border-color: color-mix(in srgb, var(--accent) 34%, var(--line)); }\n.dmr-candidate-row.invalid { border-color: var(--warn); }\n.dmr-candidate-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-candidate-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n.dmr-candidate-pricing { display: grid; grid-template-columns: minmax(0, 0.55fr) minmax(0, 1.1fr) minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }\n.dmr-candidate-pricing .dmr-guard-check { min-height: 38px; }\n.dmr-candidate-row .dmr-sub { font-size: 12px; }\n.dmr-candidate-row > .dmr-wrap { gap: 8px; }\n.dmr-candidate-row > .dmr-wrap > .dmr-badge { max-width: 100%; }\n.dmr-candidate-cost { border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: color-mix(in srgb, var(--accent) 4%, var(--base)); }\n.dmr-candidate-cost > summary { display: list-item; padding: 10px 12px; color: var(--fg); font-size: 13px; }\n.dmr-candidate-cost-summary .dmr-wrap { justify-content: space-between; gap: 8px; }\n.dmr-candidate-cost-body { margin-top: 0; padding: 10px 12px 12px; border-top: 1px solid var(--line); }\n.dmr-candidate-cost-body > .dmr-sub { font-size: 12px; color: var(--muted); }\n.dmr-candidate-row.focus-model { border-color: var(--accent); }\n.dmr-candidate-model-focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }\n\n/* Cost routing page — compact off state, peak policy controls and bound-alias static preview. */\n.dmr-cost-steps { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 20px; color: var(--fg); font-size: 13px; line-height: 1.55; }\n.dmr-cost-value { margin-top: 4px; color: var(--fg); }\n.dmr-cost-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }\n.dmr-cost-grid.dmr-cost-two { grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr); }\n.dmr-cost-weekdays { display: flex; flex-wrap: wrap; gap: 6px; }\n.dmr-cost-day { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font-size: 13px; }\n.dmr-cost-day input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }\n.dmr-cost-windows { display: flex; flex-direction: column; gap: 8px; }\n.dmr-cost-window { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; min-width: 0; }\n.dmr-cost-window .dmr-field { gap: 4px; font-size: 12px; }\n.dmr-cost-window .dmr-input { height: 34px; padding: 5px 8px; }\n.dmr-cost-preview-now { display: flex; flex-direction: column; gap: 8px; min-width: 0; color: var(--fg); font-size: 13px; }\n.dmr-cost-preview-role { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-cost-preview-role-head { display: flex; flex-direction: column; gap: 6px; }\n.dmr-cost-preview-role .dmr-wrap { gap: 6px; }\n@container dmr (max-width: 700px) {\n  .dmr-candidate-fields, .dmr-candidate-pricing, .dmr-cost-grid, .dmr-cost-grid.dmr-cost-two { grid-template-columns: 1fr; }\n  .dmr-cost-window { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }\n  .dmr-cost-window > .dmr-btn { grid-column: 1 / -1; justify-self: start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-candidate-row { padding: 12px; }\n  .dmr-candidate-head > .dmr-wrap { width: 100%; }\n  .dmr-model-editor-head > .dmr-btn { width: 100%; justify-content: center; }\n  .dmr-candidate-cost-summary .dmr-wrap { flex-direction: column; align-items: flex-start; }\n  .dmr-cost-day { flex: 1 1 auto; justify-content: center; }\n  .dmr-cost-window { grid-template-columns: 1fr; }\n  .dmr-cost-window > .dmr-btn { justify-self: stretch; }\n}\n"
+    const css = "/* Model relay center — all colors resolve through DSH theme tokens. */\n.dmr-center {\n  --fg: var(--dsw-alias-label-primary);\n  --muted: var(--dsw-alias-label-secondary);\n  --subtle: var(--dsw-alias-label-tertiary);\n  --base: var(--dsw-alias-bg-base);\n  --card: var(--dsw-alias-bg-layer-1);\n  --line: var(--dsw-alias-border-l1);\n  --edge: var(--dsw-alias-border-l2);\n  --edge-strong: var(--dsw-alias-border-l3);\n  --accent: var(--dsw-alias-brand-primary);\n  --primary: var(--dsw-alias-button-primary-fill);\n  --primary-hover: var(--dsw-alias-button-primary-hover);\n  --on-primary: var(--dsw-alias-label-primary-inverted);\n  --hover: var(--dsw-alias-button-ghost-active-fill);\n  --hover-strong: var(--dsw-alias-button-ghost-active-hover);\n  --good: var(--dsw-alias-state-success-primary);\n  --warn: var(--dsw-alias-state-warn-primary);\n  --danger: var(--dsw-alias-state-error-primary);\n  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--base));\n  --good-soft: color-mix(in srgb, var(--good) 10%, var(--base));\n  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--base));\n  --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--base));\n  container: dmr / inline-size;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  max-height: 100%;\n  width: 100%;\n  overflow: hidden;\n  color: var(--fg);\n  background: var(--base);\n  font: inherit;\n  font-size: 14px;\n  line-height: 1.55;\n  overflow-wrap: anywhere;\n}\n.dmr-body { flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-padding-bottom: 72px; }\n.dmr-width { box-sizing: border-box; width: 100%; max-width: 1000px; margin: auto; padding-inline: clamp(20px, 4vw, 44px); }\n.dmr-center h1, .dmr-center h2 { margin: 0; color: var(--fg); font-weight: 600; line-height: 1.4; }\n.dmr-center h1 { font-size: 24px; letter-spacing: 0.01em; }\n.dmr-center h2 { font-size: 16px; }\n.dmr-center strong { font-weight: 600; }\n.dmr-center a { color: var(--accent); }\n.dmr-center p { margin: 0; }\n.dmr-center summary { cursor: pointer; font-weight: 500; }\n.dmr-center pre { box-sizing: border-box; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dmr-center progress { accent-color: var(--accent); }\n.dmr-hidden { display: none !important; }\n.dmr-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-top: max(28px, var(--dsh-frame-top-clearance, 0px)); padding-bottom: 16px; }\n.dmr-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }\n.dmr-brand-mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--dsw-radius-md); color: var(--accent); background: var(--accent-soft); }\n.dmr-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-brand-copy .dmr-sub { font-size: 13px; }\n.dmr-tabs { display: flex; gap: 26px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }\n.dmr-tabs button { appearance: none; flex: none; padding: 8px 0 11px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; white-space: nowrap; transition: color 0.12s, border-color 0.12s; }\n.dmr-tabs button[aria-current='page'] { border-color: var(--accent); color: var(--fg); font-weight: 600; }\n.dmr-tabs button:disabled { opacity: 0.5; cursor: default; }\n.dmr-content { display: block; box-sizing: border-box; min-width: 0; margin: 0; padding: 22px 0 72px; border: 0; }\n.dmr-navwrap { position: sticky; top: 0; z-index: 3; padding-top: 2px; background: var(--base); }\n.dmr-steps { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 8px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }\n.dmr-step { white-space: nowrap; }\n.dmr-stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }\n.dmr-stack > .dmr-heading:not(:first-child) { margin-top: 6px; }\n.dmr-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-row, .dmr-wrap, .dmr-btn { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dmr-wrap { flex-wrap: wrap; }\n.dmr-row > svg, .dmr-wrap > svg, .dmr-line > svg, .dmr-btn > svg { flex: none; }\n.dmr-row > svg { color: var(--muted); }\n.dmr-sub { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.55; }\n.dmr-description { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-description > .dmr-sub { font-size: 12px; }\n.dmr-card, .dmr-list { box-sizing: border-box; min-width: 0; padding: 20px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-lg); background: var(--card); }\n.dmr-list { padding: 0; overflow: hidden; }\n.dmr-list:empty { display: none; }\n.dmr-line { appearance: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 14px 18px; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-line + .dmr-line { border-top: 1px solid var(--line); }\n.dmr-line > .dmr-description { flex: 1 1 120px; }\n.dmr-line > strong, .dmr-line > .dmr-sub { flex: 1 1 auto; min-width: 0; }\n.dmr-line > svg { color: var(--muted); }\n.dmr-line > svg:last-child { color: var(--subtle); }\n.dmr-stat { appearance: none; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-stat > .dmr-sub { font-size: 12px; }\n.dmr-stat strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-stats .dmr-row { justify-content: space-between; }\n.dmr-btn { appearance: none; justify-content: center; flex-shrink: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }\n.dmr-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }\n.dmr-btn.quiet, .dmr-btn.link { border-color: transparent; background: transparent; }\n.dmr-btn.quiet { color: var(--muted); }\n.dmr-btn.link { padding: 4px 6px; color: var(--accent); }\n.dmr-btn.quiet, .dmr-btn.link { min-height: 30px; }\n.dmr-btn:disabled, .dmr-segments button:disabled, .dmr-input:disabled, .dmr-line:disabled, .dmr-stat:disabled { opacity: 0.5; cursor: default; }\n.dmr-center :is(.dmr-btn, .dmr-input, .dmr-line, .dmr-stat, .dmr-tabs button, .dmr-segments button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }\n.dmr-callout { box-sizing: border-box; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); color: var(--fg); font-size: 13px; }\n.dmr-callout.info { border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); background: var(--accent-soft); }\n.dmr-callout.good { border-color: color-mix(in srgb, var(--good) 24%, var(--line)); background: var(--good-soft); }\n.dmr-callout.warn { border-color: color-mix(in srgb, var(--warn) 28%, var(--line)); background: var(--warn-soft); }\n.dmr-callout.dmr-stack { gap: 10px; }\n.dmr-badge { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }\n.dmr-badge.good, .dmr-badge.warn, .dmr-badge.blue { color: var(--fg); background: var(--hover); }\n.dmr-badge.good { background: var(--good-soft); }\n.dmr-badge.warn { background: var(--warn-soft); }\n.dmr-badge.blue { background: var(--accent-soft); }\n.dmr-badge.good::before, .dmr-badge.warn::before, .dmr-badge.blue::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }\n.dmr-badge.good::before { background: var(--good); }\n.dmr-badge.warn::before { background: var(--warn); }\n.dmr-badge.blue::before { background: var(--accent); }\n.dmr-summary { display: flex; flex-direction: column; gap: 16px; background: linear-gradient(115deg, var(--accent-soft), var(--card) 72%); }\n.dmr-summary-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-summary-copy { flex: 1 1 280px; gap: 10px; }\n.dmr-summary-copy .dmr-heading { justify-content: flex-start; }\n.dmr-summary-copy strong { font-size: 16px; }\n.dmr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-stats .dmr-sub { font-size: 12px; }\n.dmr-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr); gap: 12px; }\n.dmr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }\n.dmr-field-label { font-weight: 500; }\n.dmr-input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.45; text-overflow: ellipsis; }\n.dmr-input::placeholder { color: var(--subtle); }\ntextarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }\n.dmr-segments { display: flex; gap: 4px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--hover); overflow-x: auto; }\n.dmr-segments button { appearance: none; flex: none; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; transition: background-color 0.12s, color 0.12s; }\n.dmr-segments button[aria-pressed='true'] { border-color: var(--line); background: var(--base); color: var(--fg); font-weight: 600; }\n.dmr-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 64px; padding: 20px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: radial-gradient(var(--line) 0.85px, transparent 0.95px) 0 0 / 15px 15px, var(--base); }\n.dmr-node { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-md); background: var(--card); }\n.dmr-node.primary { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }\n.dmr-node.primary > .dmr-row svg { color: var(--accent); }\n.dmr-node.optional { border-style: dashed; }\n.dmr-node > .dmr-row { flex-wrap: wrap; }\n.dmr-node > strong { font-size: 16px; }\n.dmr-branches { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dmr-branches .dmr-node::before, .dmr-flow:not(.single) .dmr-node.primary::after { content: ''; position: absolute; right: 100%; top: 50%; width: 33px; border-top: 1.5px solid var(--accent); }\n.dmr-flow:not(.single) .dmr-node.primary::after { right: auto; left: 100%; }\n.dmr-branches .dmr-node:not(:only-child)::after { content: ''; position: absolute; right: calc(100% + 32px); top: -8px; bottom: -8px; border-left: 1.5px solid var(--accent); }\n.dmr-branches .dmr-node:first-child::after { top: 50%; }\n.dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n.dmr-fact { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); gap: 16px; align-items: baseline; }\n.dmr-center details > .dmr-stack { margin-top: 14px; }\n.dmr-migration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dmr-migration-row > .dmr-description { flex: 1 1 300px; }\n.dmr-empty { align-items: center; padding: 44px 20px; text-align: center; }\n.dmr-empty progress { width: 240px; max-width: 100%; }\n.dmr-center > .dmr-hidden { display: none; }\n.dmr-footer { position: relative; z-index: 4; flex: 0 0 auto; max-height: 45%; overflow: auto; border-top: 1px solid var(--line); background: var(--base); }\n.dmr-footer .dmr-width { display: flex; flex-direction: column; gap: 10px; padding-block: 12px; }\n.dmr-busy { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }\n.dmr-busy progress { flex: 1; height: 4px; }\n.dmr-feedback { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }\n.dmr-feedback > span { flex: 1; min-width: 0; white-space: pre-line; }\n.dmr-feedback.good { background: var(--good-soft); }\n.dmr-feedback.warn { background: var(--warn-soft); }\n.dmr-feedback .dmr-btn { min-height: 24px; padding-block: 0; }\n.dmr-confirm { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); }\n.dmr-confirm > .dmr-description { flex: 1 1 300px; gap: 4px; }\n.dmr-confirm > .dmr-wrap { justify-content: flex-end; }\n.dmr-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-actions-status { display: flex; flex-direction: column; flex: 1 1 280px; gap: 6px; min-width: 0; }\n.dmr-actions > .dmr-wrap { flex: 1 1 auto; justify-content: flex-end; }\n.dmr-native { min-width: 0; max-width: 100%; }\n.dmr-details-body { gap: 14px; }\n@media (hover: hover) {\n  .dmr-btn:not(:disabled):hover, .dmr-line:hover, .dmr-stat:hover, .dmr-segments button:hover { background-color: var(--hover); }\n  .dmr-btn.primary:not(:disabled):hover { border-color: var(--primary-hover); background-color: var(--primary-hover); }\n  .dmr-btn.quiet:not(:disabled):hover, .dmr-btn.link:not(:disabled):hover { background-color: var(--hover); color: var(--fg); }\n  .dmr-tabs button:hover { color: var(--fg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .dmr-center *, .dmr-center *::before, .dmr-center *::after { transition: none !important; }\n}\n.dmr-legacy-notice { border-color: var(--warn); }\n.dmr-legacy-presets { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.dmr-legacy-presets > .dmr-wrap { gap: 6px; }\n.dmr-telemetry { gap: 14px; }\n.dmr-telemetry-router, .dmr-telemetry-guard { display: flex; flex-direction: column; gap: 10px; min-width: 0; }\n.dmr-telemetry-router + .dmr-telemetry-guard { padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-telemetry-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }\n.dmr-telemetry-guard-counts { grid-template-columns: repeat(5, minmax(0, 1fr)); }\n.dmr-telemetry-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); }\n.dmr-telemetry-stat strong { font-size: 18px; line-height: 1.3; font-variant-numeric: tabular-nums; }\n.dmr-telemetry-stat .dmr-sub { font-size: 11px; line-height: 1.35; }\n.dmr-telemetry-stat.warn { border-color: var(--warn); background: var(--warn-soft); }\n.dmr-telemetry-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n.dmr-telemetry-decision { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); }\n.dmr-telemetry-decision.unresolved { border-color: var(--warn); }\n.dmr-telemetry-decision > .dmr-wrap { gap: 6px 10px; }\n.dmr-telemetry-decision .dmr-sub { font-size: 12px; }\n.dmr-telemetry-decision .dmr-callout { padding: 6px 9px; font-size: 12px; }\n.dmr-telemetry-unresolved { font-size: 13px; }\n.dmr-telemetry > .dmr-sub { font-size: 12px; }\n@container dmr (max-width: 700px) {\n  .dmr-telemetry-counts, .dmr-telemetry-guard-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .dmr-width { padding-inline: 16px; }\n  .dmr-center h1 { font-size: 21px; }\n  .dmr-fields { grid-template-columns: 1fr; }\n  .dmr-tabs { gap: 18px; }\n  .dmr-card, .dmr-summary { padding: 14px; }\n  .dmr-list { padding: 0; }\n  .dmr-flow { grid-template-columns: 1fr; gap: 18px; padding: 14px; }\n  .dmr-branches { padding-left: 20px; }\n  .dmr-branches .dmr-node::before { width: 11px; }\n  .dmr-branches .dmr-node:not(:only-child)::after, .dmr-branches .dmr-node:only-child::after { content: ''; position: absolute; right: calc(100% + 10px); border-left: 1.5px solid var(--accent); }\n  .dmr-flow .dmr-branches .dmr-node:first-child::after { top: -20px; }\n  .dmr-flow .dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n  .dmr-flow:not(.single) .dmr-node.primary::after { display: none; }\n  .dmr-stat { padding: 4px; }\n  .dmr-stat svg { display: none; }\n  .dmr-stat strong { font-size: 18px; }\n  .dmr-stats .dmr-sub { font-size: 12px; }\n  .dmr-line { padding: 12px; gap: 8px; }\n  .dmr-line > svg:first-child { display: none; }\n  .dmr-heading { gap: 8px; }\n  .dmr-wrap { gap: 6px; }\n  .dmr-fact { grid-template-columns: 1fr; gap: 4px; }\n  .dmr-actions { align-items: stretch; }\n  .dmr-actions > .dmr-wrap { justify-content: flex-start; }\n  .dmr-confirm { padding: 12px; }\n  .dmr-confirm > .dmr-wrap { justify-content: flex-start; }\n  .dmr-migration-row { align-items: flex-start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-center h1 { font-size: 20px; }\n  .dmr-header { padding-bottom: 8px; }\n  .dmr-content { padding-top: 16px; }\n  .dmr-tabs { gap: 14px; font-size: 13px; }\n  .dmr-btn { padding-inline: 9px; }\n  .dmr-branches { padding-left: 12px; }\n  .dmr-line { flex-wrap: wrap; }\n  .dmr-line > .dmr-description:first-of-type { flex-basis: 100%; }\n  .dmr-stats { gap: 0; }\n  .dmr-stats .dmr-sub { font-size: 11px; }\n  .dmr-stats strong { font-size: 16px; }\n  .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }\n}\n@media (pointer: coarse) { .dmr-input { font-size: 16px; } }\n\n/* Quota guard page — reuses the same DSH theme tokens and card system. */\n.dmr-guard-intro { gap: 12px; }\n.dmr-guard-check { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; color: var(--fg); font-size: 14px; }\n.dmr-guard-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }\n.dmr-guard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }\n.dmr-field-error { color: var(--danger); font-size: 12px; font-weight: 500; line-height: 1.5; }\n.dmr-input[aria-invalid='true'] { border-color: var(--warn); }\n.dmr-guard-path { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 12px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }\n.dmr-guard-route { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }\n.dmr-guard-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }\n.dmr-guard-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-guard-metric strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-guard-metric .dmr-sub { font-size: 12px; }\n.dmr-guard-section { gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }\n@container dmr (max-width: 700px) {\n  .dmr-guard-grid { grid-template-columns: 1fr; }\n  .dmr-guard-metrics { gap: 6px; }\n  .dmr-guard-metric { padding: 8px; }\n  .dmr-guard-metric strong { font-size: 18px; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-guard-metrics { grid-template-columns: 1fr; }\n  .dmr-guard-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }\n  .dmr-guard-metric strong { font-size: 17px; }\n}\n\n/* Token budget and usage diagnostics — reuse the guard metric/card/theme tokens. */\n.dmr-token-copy { margin: 0; color: var(--fg); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }\n.dmr-token-total { font-variant-numeric: tabular-nums; }\n\n/* Candidate model editor inside each model alias. */\n.dmr-flow-candidates { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-top: 6px; border-top: 1px dashed var(--line); }\n.dmr-flow-candidates .dmr-sub { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }\n.dmr-model-editor { gap: 14px; }\n.dmr-model-editor-head { align-items: center; justify-content: space-between; gap: 10px 14px; }\n.dmr-model-editor-head > .dmr-wrap { gap: 8px; flex-wrap: wrap; }\n.dmr-candidate-row { padding: 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); gap: 12px; min-width: 0; }\n.dmr-candidate-row.primary { border-color: color-mix(in srgb, var(--accent) 34%, var(--line)); }\n.dmr-candidate-row.invalid { border-color: var(--warn); }\n.dmr-candidate-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-candidate-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n.dmr-candidate-pricing { display: grid; grid-template-columns: minmax(0, 0.55fr) minmax(0, 1.1fr) minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }\n.dmr-candidate-pricing .dmr-guard-check { min-height: 38px; }\n.dmr-candidate-row .dmr-sub { font-size: 12px; }\n.dmr-candidate-row > .dmr-wrap { gap: 8px; }\n.dmr-candidate-row > .dmr-wrap > .dmr-badge { max-width: 100%; }\n.dmr-candidate-cost { border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: color-mix(in srgb, var(--accent) 4%, var(--base)); }\n.dmr-candidate-cost > summary { display: list-item; padding: 10px 12px; color: var(--fg); font-size: 13px; }\n.dmr-candidate-cost-summary .dmr-wrap { justify-content: space-between; gap: 8px; }\n.dmr-candidate-cost-body { margin-top: 0; padding: 10px 12px 12px; border-top: 1px solid var(--line); }\n.dmr-candidate-cost-body > .dmr-sub { font-size: 12px; color: var(--muted); }\n.dmr-candidate-row.focus-model { border-color: var(--accent); }\n.dmr-candidate-model-focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }\n\n/* Cost routing page — compact off state, peak policy controls and bound-alias static preview. */\n.dmr-cost-steps { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 20px; color: var(--fg); font-size: 13px; line-height: 1.55; }\n.dmr-cost-value { margin-top: 4px; color: var(--fg); }\n.dmr-cost-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }\n.dmr-cost-grid.dmr-cost-two { grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr); }\n.dmr-cost-weekdays { display: flex; flex-wrap: wrap; gap: 6px; }\n.dmr-cost-day { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font-size: 13px; }\n.dmr-cost-day input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }\n.dmr-cost-windows { display: flex; flex-direction: column; gap: 8px; }\n.dmr-cost-window { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; min-width: 0; }\n.dmr-cost-window .dmr-field { gap: 4px; font-size: 12px; }\n.dmr-cost-window .dmr-input { height: 34px; padding: 5px 8px; }\n.dmr-cost-preview-now { display: flex; flex-direction: column; gap: 8px; min-width: 0; color: var(--fg); font-size: 13px; }\n.dmr-cost-preview-role { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-cost-preview-role-head { display: flex; flex-direction: column; gap: 6px; }\n.dmr-cost-preview-role .dmr-wrap { gap: 6px; }\n@container dmr (max-width: 700px) {\n  .dmr-candidate-fields, .dmr-candidate-pricing, .dmr-cost-grid, .dmr-cost-grid.dmr-cost-two { grid-template-columns: 1fr; }\n  .dmr-cost-window { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }\n  .dmr-cost-window > .dmr-btn { grid-column: 1 / -1; justify-self: start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-candidate-row { padding: 12px; }\n  .dmr-candidate-head > .dmr-wrap { width: 100%; }\n  .dmr-model-editor-head > .dmr-btn { width: 100%; justify-content: center; }\n  .dmr-candidate-cost-summary .dmr-wrap { flex-direction: column; align-items: flex-start; }\n  .dmr-cost-day { flex: 1 1 auto; justify-content: center; }\n  .dmr-cost-window { grid-template-columns: 1fr; }\n  .dmr-cost-window > .dmr-btn { justify-self: stretch; }\n}\n"
     const icons = {
       cluster: 'M9 4a3 3 0 1 0 6 0a3 3 0 1 0-6 0M2 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M16 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 7v2q0 3-3 3H7q-2 0-2 2v2m7-7q0 3 3 3h2q2 0 2 2v2',
       back: 'M20 12H4m7-7-7 7 7 7',
@@ -1174,14 +1361,18 @@ function createRelayExport(draft, validation, signature, revision) {
         'action.saveGuard': '保存守卫设置',
         'action.reloadGuard': '重新载入已保存设置',
         'action.discardGuard': '放弃守卫修改',
+        'action.saveBudget': '保存 Token 预算',
+        'action.reloadBudget': '载入最新预算',
+        'action.discardBudget': '放弃预算修改',
         'busy.guardSave': '正在保存配额守卫设置',
+        'busy.budgetSave': '正在保存 Token 预算',
         'guard.heading': 'Magpie Codex 配额守卫',
         'guard.optionalBadge': '可选功能',
-        'guard.intro': '这是可选的 Magpie Codex 配额守卫，默认启用，5 小时与 7 天窗口的剩余阈值均为 5%。它只读取本机 Magpie 配额快照（只读），不读取凭据、不修改 Magpie，也不会自动升级回 GPT。',
+        'guard.intro': '可选的 Magpie Codex 配额守卫，默认启用，5 小时与 7 天窗口的剩余阈值均为 5%。只读本机配额快照，不读取凭据、不修改 Magpie。自动恢复默认关闭；开启后仅在配额健康稳定且安全时、下一步前尝试切回，并非必然恢复。',
         'guard.scope': '仅对此插件管理的 relay 预设生效，且当前提供商必须属于 guardedProviders、模型 ID 以 codex/ 开头（例如 magpie-responses、magpie）。守卫按所绑定模型别名内的候选顺序（主模型 → 备选）接替；未配置额外候选的受保护 Magpie Codex 角色仍使用默认兜底 deepseek-account / deepseek-flash / high。',
         'guard.immediate': '保存守卫设置后立即生效，不需要“保存草稿”或“保存并应用”，也不会改动模型草稿。',
-        'guard.afterFallback': '回退后需要你手动切回 GPT，或新建会话，才有机会再次使用 GPT；新会话自身的主模型仍会接受守卫检查。',
-        'guard.edges': '所有 Codex 账号均为 held 时会回退；配额数据为空或无法识别时不按阈值回退。文件缺失或无效时也不按阈值回退，但明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发回退。按别名候选顺序接替仅在配额守卫启用时生效；关闭守卫不会自动切换，也不会自动切回原模型。',
+        'guard.afterFallback': '默认需手动切回 GPT 或新建会话才有机会再次使用 GPT；新会话的主模型仍受守卫检查。自动恢复默认关闭，开启后也只可能在下一步前按下方条件尝试，并非保证；不满足时仍可手动切回。',
+        'guard.edges': '所有 Codex 账号均为 held 时回退；配额数据为空或无法识别、文件缺失或无效时不按阈值回退，但明确的 QUOTA / ACCOUNT_QUOTA 错误仍可强制回退。按别名候选顺序接替仅在守卫启用时生效；关闭守卫不会自动切换或触发自动恢复。',
         'guard.reason.no-usable-codex-account': '没有可用或未被 held 的 Codex 账号',
         'guard.settingsTitle': '守卫设置',
         'guard.formBadge': '独立于模型配置草稿',
@@ -1252,7 +1443,20 @@ function createRelayExport(draft, validation, signature, revision) {
         'guard.lastSwitchMode': '方式',
         'guard.lastSwitchForced': 'QUOTA 强制',
         'guard.lastSwitchAuto': '自动',
-        'guard.lastSwitchNote': '仅显示后端记录的最近一次切换；本页不会模拟模型调用。',
+        'guard.lastSwitchNote': '仅显示后端记录的最近一次回退切换；本页不会模拟模型调用，也不包含自动恢复记录。',
+        'guard.autoRestore': '配额恢复后自动切回原模型',
+        'guard.autoRestoreOn': '已开启',
+        'guard.autoRestoreOff': '已关闭（默认）',
+        'guard.autoRestoreHint': '仅当本守卫曾把会话自动降级、该会话仍保持该降级，且同一合格账号的 5 小时与 7 天剩余额度都高于各自保留阈值、连续 2 次新鲜配额更新稳定至少 60 秒时，才在下一次安全步骤前尝试切回原模型，并非保证。手动切换、策略变化、重载或重启会取消待恢复记录。',
+        'guard.autoRestoreState': '自动恢复设置',
+        'guard.pendingRestores': '待恢复的降级会话',
+        'guard.lastRestoreTitle': '最近一次自动恢复',
+        'guard.lastRestoreNone': '尚未发生自动恢复。',
+        'guard.lastRestoreAt': '时间',
+        'guard.lastRestoreRoute': '恢复',
+        'guard.lastRestoreReason': '原因',
+        'guard.lastRestoreReasonValue': '配额恢复（下一步前）',
+        'guard.lastRestoreNote': '仅显示最近一次成功自动恢复；不会即时切回，也不保证发生。',
         'guard.reason.5h-reserve': '5 小时窗口剩余达到或低于保留阈值',
         'guard.reason.7d-reserve': '7 天窗口剩余达到或低于保留阈值',
         'guard.reason.ok': '在保留阈值范围内',
@@ -1262,6 +1466,10 @@ function createRelayExport(draft, validation, signature, revision) {
         'msg.guardSavedWarn': '配额守卫设置已保存，但后端返回了警告，请检查当前状态。',
         'msg.guardDiscarded': '已放弃未保存的守卫修改。',
         'error.guardSave': '保存配额守卫设置失败。',
+        'msg.budgetSaved': 'Token 预算已保存并立即生效；模型草稿与配额守卫草稿保持不变。',
+        'msg.budgetSavedWarn': 'Token 预算已保存，但后端返回了警告，请检查当前状态。',
+        'msg.budgetDiscarded': '已放弃未保存的 Token 预算修改。',
+        'error.budgetSave': '保存 Token 预算失败。',
         'confirm.guardRefresh.title': '刷新并放弃未保存的守卫修改？',
         'confirm.guardRefresh.body': '将重新读取当前状态，并重置守卫页里尚未保存的修改。模型配置草稿保持不变。',
         'confirm.guardRefresh.button': '刷新并放弃',
@@ -1274,6 +1482,97 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.exitBoth.title': '离开并放弃未保存的修改？',
         'confirm.exitBoth.body': '返回会话会丢弃当前模型配置草稿与尚未保存的守卫修改。',
         'confirm.exitBoth.button': '离开并放弃',
+        'confirm.budgetRefresh.title': '刷新并放弃未保存的 Token 预算修改？',
+        'confirm.budgetRefresh.body': '将重新读取当前状态，并重置 Token 预算草稿中尚未保存的修改。模型配置草稿与配额守卫草稿保持不变。',
+        'confirm.budgetRefresh.button': '刷新并放弃',
+        'confirm.budgetExit.title': '离开并放弃未保存的 Token 预算修改？',
+        'confirm.budgetExit.body': '尚未保存的 Token 预算会恢复为当前已保存的值。模型配置草稿与配额守卫草稿保持不变。',
+        'confirm.budgetExit.button': '离开并放弃',
+        'confirm.refreshAll.title': '刷新并放弃未保存的修改？',
+        'confirm.refreshAll.body': '将重新读取当前状态，并丢弃模型配置草稿、配额守卫修改以及 Token 预算草稿中的所有未保存内容。',
+        'confirm.refreshAll.button': '刷新并放弃',
+        'confirm.exitAll.title': '离开并放弃未保存的修改？',
+        'confirm.exitAll.body': '返回会话会丢弃当前模型配置草稿、未保存的配额守卫修改以及 Token 预算草稿。',
+        'confirm.exitAll.button': '离开并放弃',
+        'token.heading': '会话 Token 预算与用量',
+        'token.badgeIndependent': '独立于模型与守卫草稿',
+        'token.badgeReported': '已报告用量口径',
+        'token.badgeNotBill': '非账单',
+        'token.scope.managed': '受管根会话',
+        'token.scope.unmanaged': '非受管会话',
+        'token.scope.none': '未选择当前会话',
+        'token.unavailableBackend': '当前后端未返回用量账本数据，无法显示用量或编辑 Token 预算。请确认后端已更新后刷新。',
+        'token.noneTitle': '未选择当前会话，不显示用量',
+        'token.noneNote': '当前没有可用的会话选择。下面的 Token 上限仍可编辑，并适用于每个受管根会话。',
+        'token.nonManagedTitle': '当前会话不受插件管理，不显示其用量',
+        'token.nonManagedNote': 'Token 账本只统计本插件管理的接力根会话及其 relay-worker / relay-critic 子会话；非受管会话不会被计入，也不会显示为 0 用量。下面的 Token 上限仍可编辑，并适用于每个受管根会话。',
+        'token.budgetTitle': 'Token 预算',
+        'token.formBadge': '独立草稿 · 不自动保存',
+        'token.unsaved': '预算未保存',
+        'token.savedState': '预算已保存',
+        'token.saveHint': '这里只编辑 Token 上限；保存后立即生效，不影响模型配置草稿或配额守卫设置。',
+        'token.maxLabel': '每个受管根会话的 Token 上限（tokens）',
+        'token.maxHint': '非负安全整数；0 表示关闭拦截、仅观测（默认）。达到或超过上限后，下一次 agent 步骤在模型请求前被拦截。',
+        'token.maxPlaceholder': '0',
+        'token.error.required': '请填写 Token 上限（0 表示关闭拦截）。',
+        'token.error.integer': '请输入非负整数 Token 数，不能包含小数、负号、科学计数法或字母。',
+        'token.error.range': '数值超出安全整数范围（最大 9007199254740991）。',
+        'token.error.invalid': 'Token 预算输入无效，请修正后再保存。',
+        'token.saveDisabled.readOnly': 'Token 账本当前只读（存储不可用或写入失败），无法保存预算。',
+        'token.saveDisabled.conflict': 'Token 预算已在别处更新。请先载入最新预算，再重新编辑。',
+        'token.saveDisabled.invalid': '预算输入无效，修正后才能保存。',
+        'token.saveDisabled.unchanged': 'Token 预算没有修改。',
+        'token.conflictTitle': 'Token 预算版本冲突',
+        'token.conflictBody': '当前已保存的预算已在别处更新。你在本页的草稿仍基于旧版本且已保留，但保存已停用，不会覆盖外部更新；请载入最新预算后再编辑。',
+        'token.issueTitle': '账本提示',
+        'token.usageTitle': '当前受管根会话的已报告用量',
+        'token.total': '已报告合计 tokens',
+        'token.requests': '有效结算次数',
+        'token.input': '未缓存输入 tokens',
+        'token.output': '输出 tokens（含 reasoning）',
+        'token.cacheRead': '缓存读取 tokens',
+        'token.cacheWrite': '缓存写入 tokens',
+        'token.unattributed': '未细分 tokens',
+        'token.role.main': '主会话',
+        'token.role.worker': 'Worker 子会话',
+        'token.role.critic': 'Critic 子会话',
+        'token.roleTotal': '{role}：{total} tokens · {requests} 次有效结算',
+        'token.rolesTitle': '按角色拆分（主会话 + 各子会话）',
+        'token.budgetStatusTitle': '当前根的预算状态',
+        'token.budgetOff': '未启用拦截 · 仅观测',
+        'token.budgetActive': '已启用下一步拦截',
+        'token.budgetExhaustedBadge': '已达上限 · 新步骤被拦截',
+        'token.budgetBlockingBadge': '到上限后拦截',
+        'token.budgetUsed': '已用已报告 tokens',
+        'token.budgetMax': '每根上限',
+        'token.budgetRemaining': '剩余（仅显示）',
+        'token.budgetRemainingUnlimited': '—（未启用）',
+        'token.budgetExhaustedNote': '当前根已报告用量已达到或超过上限；该根的后续步骤会在模型请求前被拦截，直到提高上限或账本重置。',
+        'token.budgetActiveNote': '上限已启用：该根已报告用量达到上限后，下一步将在模型请求前被拦截。',
+        'token.offNote': '上限为 0：不拦截，只观测并累计。',
+        'token.usedNote': '同一上限分别用于每个受管根会话，主代理和子代理共用。保存不影响模型或配额守卫草稿。',
+        'token.integrityTitle': '数据完整性与缺失',
+        'token.integrityComplete': '已报告数据齐全',
+        'token.integrityIncomplete': '数据不完整',
+        'token.integrityNoRecords': '无有效记录',
+        'token.missing.usage': '缺少 usage 的结算',
+        'token.missing.cacheRead': '缺少缓存读取桶的结算',
+        'token.missing.cacheWrite': '缺少缓存写入桶的结算',
+        'token.missing.invalid': '无效 usage 结算',
+        'token.missingNote': '缺失或无效的样本不会被冒充为 0 计入用量；缺少缓存桶且没有报告总数时，合计只是已报告下界，真实消耗可能更高。',
+        'token.noMissing': '没有记录到缺失或无效的结算。',
+        'token.unattributedNote': '未细分 tokens：提供商报告的合计大于已知互斥桶之和（例如缓存未细分）；差额已计入合计与预算，不当作缺失，也不猜分桶。',
+        'token.trimmedBadge': '会话条目已裁剪',
+        'token.trimmedNote': '当前根的会话去重/替换槽条目曾因留存上限被淘汰；旧会话重放可能不再被去重。',
+        'token.zeroNote': '当前根的已报告用量为 0：可能尚未收到任何 usage 结算；若同时存在缺失样本，真实消耗可能高于 0。',
+        'token.disclaimerTitle': '口径、范围与限制',
+        'token.disclaimerReported': '这里只显示已报告的 Token 用量：来自宿主会话事件，各桶互斥，reasoning 属于 output 不重复相加；报告的合计优先于已知分桶之和。不是账单，不代表实际计费金额。',
+        'token.disclaimerNonBill': '非账单：cost 始终为 null，不显示货币金额，也不按相对单价推算真实费用。',
+        'token.disclaimerInFlight': '在途请求、并发 worker/critic，以及已准入步骤内的重试可能超过上限；守卫只在下一步的 pre-step 检查，不是单次调用的硬上限。',
+        'token.disclaimerMissing': '未报告或无效样本不会记作 0 消耗：会标记为缺失/不完整；没有报告总数时合计只是已报告下界。',
+        'token.disclaimerRetention': '留存有上限：最多保留 {maxRoots} 个根、每根 {maxSessions} 个会话条目，按最近触达淘汰最旧项。根被淘汰后，其用量与已消耗预算消失；若之后恢复该旧会话，会以新账本从 0 重新计数，可能绕过原预算。',
+        'token.retentionLabel': '账本留存上限',
+        'token.retentionValue': '{maxRoots} 个根 / 每根 {maxSessions} 个会话',
         'nav.cost': '成本调度',
         'cost.heading': '成本调度',
         'cost.badgeEnabled': '已开启',
@@ -1551,14 +1850,18 @@ function createRelayExport(draft, validation, signature, revision) {
         'action.saveGuard': 'Save guard settings',
         'action.reloadGuard': 'Reload saved settings',
         'action.discardGuard': 'Discard guard edits',
+        'action.saveBudget': 'Save token budget',
+        'action.reloadBudget': 'Load latest budget',
+        'action.discardBudget': 'Discard budget edits',
         'busy.guardSave': 'Saving quota guard settings',
+        'busy.budgetSave': 'Saving token budget',
         'guard.heading': 'Magpie Codex quota guard',
         'guard.optionalBadge': 'Optional',
-        'guard.intro': 'This is the optional Magpie Codex quota guard. It is enabled by default with a 5% remaining threshold for both the 5-hour and 7-day windows. It only reads the local Magpie quota snapshot (read-only); it does not read credentials, modify Magpie, or automatically upgrade back to GPT.',
+        'guard.intro': 'Optional Magpie Codex quota guard, enabled by default with a 5% remaining threshold for both windows. It only reads the local quota snapshot (read-only), never reads credentials or modifies Magpie. Automatic restoration is off by default; when enabled, it is only attempted before a safe next step and is never guaranteed.',
         'guard.scope': 'It applies only to relay presets managed by this plugin, and only when the current provider is listed in guardedProviders and the model ID starts with codex/ (for example magpie-responses or magpie). The guard follows candidate order inside the bound model alias (primary → backups); protected Magpie Codex roles without extra candidates still use the default deepseek-account / deepseek-flash / high fallback.',
         'guard.immediate': 'Saving guard settings takes effect immediately. It does not require Save draft or Save & apply, and it never changes the model draft.',
-        'guard.afterFallback': 'After a fallback, you must manually switch back to GPT or start a new session to have a chance to use GPT again; a new session’s own primary model is still checked by the guard.',
-        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data does not trigger threshold fallback. A missing or invalid file also does not trigger threshold fallback, but explicit QUOTA or ACCOUNT_QUOTA errors can still trigger fallback. Following alias candidate order applies only while the quota guard is enabled; turning the guard off neither switches automatically nor restores the original model.',
+        'guard.afterFallback': 'By default you must switch back to GPT manually or start a new session; a new session is still checked by the guard. Automatic restoration is off by default and, when on, is only attempted before a safe next step under the conditions below. It is never guaranteed; you can still switch back manually.',
+        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data, or a missing or invalid file, does not trigger threshold fallback; explicit QUOTA or ACCOUNT_QUOTA errors can still force it. Following alias candidate order applies only while the guard is enabled; turning it off neither switches automatically nor triggers automatic restoration.',
         'guard.reason.no-usable-codex-account': 'No usable, non-held Codex account',
         'guard.settingsTitle': 'Guard settings',
         'guard.formBadge': 'Separate from model config drafts',
@@ -1629,7 +1932,20 @@ function createRelayExport(draft, validation, signature, revision) {
         'guard.lastSwitchMode': 'Mode',
         'guard.lastSwitchForced': 'QUOTA forced',
         'guard.lastSwitchAuto': 'Automatic',
-        'guard.lastSwitchNote': 'This shows only the most recent switch recorded by the backend; this page never simulates model calls.',
+        'guard.lastSwitchNote': 'This shows only the most recent fallback switch recorded by the backend; this page never simulates model calls, and restoration records are shown separately.',
+        'guard.autoRestore': 'Restore the original model after quota recovery',
+        'guard.autoRestoreOn': 'On',
+        'guard.autoRestoreOff': 'Off (default)',
+        'guard.autoRestoreHint': 'Only if this guard itself downgraded the session and it still uses that fallback, and the same eligible account’s 5-hour and 7-day remaining quota are both above their reserve thresholds across 2 fresh updates stable for at least 60 seconds, may it try to restore the original model before the next safe step. Restoration is not guaranteed. A manual switch, policy change, reload, or restart cancels pending restoration.',
+        'guard.autoRestoreState': 'Automatic restoration setting',
+        'guard.pendingRestores': 'Downgraded sessions pending restoration',
+        'guard.lastRestoreTitle': 'Most recent automatic restoration',
+        'guard.lastRestoreNone': 'No automatic restoration has occurred yet.',
+        'guard.lastRestoreAt': 'Time',
+        'guard.lastRestoreRoute': 'Restore',
+        'guard.lastRestoreReason': 'Reason',
+        'guard.lastRestoreReasonValue': 'Quota recovered (before next step)',
+        'guard.lastRestoreNote': 'Shows only the most recent successful restoration. It is not an immediate switch and is not guaranteed.',
         'guard.reason.5h-reserve': '5-hour remaining reached or fell below the reserve threshold',
         'guard.reason.7d-reserve': '7-day remaining reached or fell below the reserve threshold',
         'guard.reason.ok': 'Within reserve thresholds',
@@ -1639,6 +1955,10 @@ function createRelayExport(draft, validation, signature, revision) {
         'msg.guardSavedWarn': 'Quota guard settings saved, but the backend returned a warning. Check the current status.',
         'msg.guardDiscarded': 'Discarded unsaved guard edits.',
         'error.guardSave': 'Could not save quota guard settings.',
+        'msg.budgetSaved': 'Token budget saved and now in effect; the model draft and quota guard edits are unchanged.',
+        'msg.budgetSavedWarn': 'Token budget saved, but the backend returned a warning. Check the current status.',
+        'msg.budgetDiscarded': 'Discarded unsaved token budget edits.',
+        'error.budgetSave': 'Could not save the token budget.',
         'confirm.guardRefresh.title': 'Refresh and discard unsaved guard edits?',
         'confirm.guardRefresh.body': 'This rereads the current status and resets unsaved edits on the guard page. The model configuration draft is unchanged.',
         'confirm.guardRefresh.button': 'Refresh and discard',
@@ -1651,6 +1971,97 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.exitBoth.title': 'Leave and discard unsaved changes?',
         'confirm.exitBoth.body': 'Returning to chat discards the current model configuration draft and unsaved guard edits.',
         'confirm.exitBoth.button': 'Leave and discard',
+        'confirm.budgetRefresh.title': 'Refresh and discard unsaved token budget edits?',
+        'confirm.budgetRefresh.body': 'This re-reads the current state and resets unsaved token budget edits. The model configuration draft and quota guard edits are left unchanged.',
+        'confirm.budgetRefresh.button': 'Refresh and discard',
+        'confirm.budgetExit.title': 'Leave and discard unsaved token budget edits?',
+        'confirm.budgetExit.body': 'The unsaved token budget returns to its currently saved value. The model configuration draft and quota guard edits are left unchanged.',
+        'confirm.budgetExit.button': 'Leave and discard',
+        'confirm.refreshAll.title': 'Refresh and discard all unsaved changes?',
+        'confirm.refreshAll.body': 'This re-reads the current state and discards all unsaved model configuration draft, quota guard edits, and token budget edits.',
+        'confirm.refreshAll.button': 'Refresh and discard',
+        'confirm.exitAll.title': 'Leave and discard all unsaved changes?',
+        'confirm.exitAll.body': 'Returning to chat discards the current model configuration draft, unsaved quota guard edits, and token budget edits.',
+        'confirm.exitAll.button': 'Leave and discard',
+        'token.heading': 'Session token budget and usage',
+        'token.badgeIndependent': 'Separate from model and guard drafts',
+        'token.badgeReported': 'Reported usage only',
+        'token.badgeNotBill': 'Not a bill',
+        'token.scope.managed': 'Managed root session',
+        'token.scope.unmanaged': 'Unmanaged session',
+        'token.scope.none': 'No current session',
+        'token.unavailableBackend': 'The current backend did not return usage ledger data, so usage cannot be shown and the token budget cannot be edited. Confirm the backend is updated, then refresh.',
+        'token.noneTitle': 'No current session selected, so no usage is shown',
+        'token.noneNote': 'There is no current session selection. The token limit below can still be edited and applies to every managed root session.',
+        'token.nonManagedTitle': 'This session is not managed by the plugin, so its usage is not shown',
+        'token.nonManagedNote': 'The token ledger counts only relay root sessions managed by this plugin and their relay-worker / relay-critic child sessions. Unmanaged sessions are neither counted nor displayed as zero usage. The token limit below can still be edited and applies to every managed root session.',
+        'token.budgetTitle': 'Token budget',
+        'token.formBadge': 'Independent draft · never auto-saved',
+        'token.unsaved': 'Budget unsaved',
+        'token.savedState': 'Budget saved',
+        'token.saveHint': 'This form edits only the token limit. Saving takes effect immediately and does not affect the model draft or quota guard settings.',
+        'token.maxLabel': 'Token limit per managed root session (tokens)',
+        'token.maxHint': 'Nonnegative safe integer; 0 disables blocking and only observes (default). At or above the limit, the next agent step is blocked before its model request.',
+        'token.maxPlaceholder': '0',
+        'token.error.required': 'Enter a token limit (0 disables blocking).',
+        'token.error.integer': 'Enter a nonnegative whole number of tokens; decimals, signs, scientific notation, and letters are not allowed.',
+        'token.error.range': 'The value exceeds the safe integer range (maximum 9007199254740991).',
+        'token.error.invalid': 'The token budget input is invalid. Fix it before saving.',
+        'token.saveDisabled.readOnly': 'The token ledger is currently read-only (storage unavailable or a write failed), so the budget cannot be saved.',
+        'token.saveDisabled.conflict': 'The token budget changed elsewhere. Load the latest budget before editing again.',
+        'token.saveDisabled.invalid': 'Fix the invalid budget input before saving.',
+        'token.saveDisabled.unchanged': 'There are no token budget changes to save.',
+        'token.conflictTitle': 'Token budget version conflict',
+        'token.conflictBody': 'The saved budget changed elsewhere. Your local edits are still based on the older version and are kept, but saving is disabled so they cannot overwrite the external update. Load the latest budget before editing again.',
+        'token.issueTitle': 'Ledger notice',
+        'token.usageTitle': 'Reported usage for the current managed root session',
+        'token.total': 'Reported total tokens',
+        'token.requests': 'Counted settlements',
+        'token.input': 'Uncached input tokens',
+        'token.output': 'Output tokens (including reasoning)',
+        'token.cacheRead': 'Cache read tokens',
+        'token.cacheWrite': 'Cache write tokens',
+        'token.unattributed': 'Unattributed tokens',
+        'token.role.main': 'Main session',
+        'token.role.worker': 'Worker child session',
+        'token.role.critic': 'Critic child session',
+        'token.roleTotal': '{role}: {total} tokens · {requests} counted settlements',
+        'token.rolesTitle': 'Breakdown by role (main + children)',
+        'token.budgetStatusTitle': 'Budget status for the current root',
+        'token.budgetOff': 'Observation only · blocking off',
+        'token.budgetActive': 'Next-step blocking on',
+        'token.budgetExhaustedBadge': 'Limit reached · new steps blocked',
+        'token.budgetBlockingBadge': 'Blocks on reaching the limit',
+        'token.budgetUsed': 'Reported tokens used',
+        'token.budgetMax': 'Limit per root',
+        'token.budgetRemaining': 'Remaining (display only)',
+        'token.budgetRemainingUnlimited': '— (off)',
+        'token.budgetExhaustedNote': 'Reported usage for this root has reached or exceeded its limit. Later steps on this root are blocked before the model request until the limit is raised or the ledger resets.',
+        'token.budgetActiveNote': 'A limit is enabled. Once reported usage for this root reaches it, the next step is blocked before the model request.',
+        'token.offNote': 'Limit is 0: nothing is blocked; usage is only observed and accumulated.',
+        'token.usedNote': 'The same limit applies separately to each managed root session, shared by the main agent and its subagents. Saving does not affect the model or quota guard drafts.',
+        'token.integrityTitle': 'Data completeness and missing usage',
+        'token.integrityComplete': 'Reported data complete',
+        'token.integrityIncomplete': 'Data incomplete',
+        'token.integrityNoRecords': 'No valid records',
+        'token.missing.usage': 'Settlements missing usage',
+        'token.missing.cacheRead': 'Settlements missing the cache-read bucket',
+        'token.missing.cacheWrite': 'Settlements missing the cache-write bucket',
+        'token.missing.invalid': 'Invalid usage settlements',
+        'token.missingNote': 'Missing or invalid samples are never counted as zero usage. When cache buckets are missing and no total was reported, the sum is only a reported lower bound and actual consumption may be higher.',
+        'token.noMissing': 'No missing or invalid usage settlements were recorded.',
+        'token.unattributedNote': 'Unattributed tokens: the provider-reported total exceeds the sum of the known disjoint buckets (for example, un-itemized cache). The difference is included in the total and budget, is not treated as missing, and no bucket is guessed.',
+        'token.trimmedBadge': 'Session entries trimmed',
+        'token.trimmedNote': 'Session dedupe/replacement-slot entries for this root were evicted because of the retention cap; replay of old sessions may no longer be deduplicated.',
+        'token.zeroNote': 'Reported usage for this root is 0: no usage settlement may have arrived yet. If missing samples also exist, actual consumption may be above 0.',
+        'token.disclaimerTitle': 'Scope, accounting, and limitations',
+        'token.disclaimerReported': 'This shows only reported token usage from host session events. Buckets are disjoint, reasoning is part of output and never added twice, and a reported total takes precedence over the sum of known buckets. It is not a bill and does not represent actual billed amounts.',
+        'token.disclaimerNonBill': 'Not a bill: cost is always null; no currency amount is shown and real cost is never derived from relative prices.',
+        'token.disclaimerInFlight': 'In-flight requests, concurrent workers/critics, and retries inside an already admitted step may exceed the limit. The guard checks only at the next step’s pre-step, so this is not a hard per-call cap.',
+        'token.disclaimerMissing': 'Unreported or invalid samples are not recorded as zero consumption: they are flagged as missing/incomplete. Without a reported total, the sum is only a reported lower bound.',
+        'token.disclaimerRetention': 'Retention is bounded: at most {maxRoots} roots and {maxSessions} session entries per root, evicting the oldest-touched first. When a root is evicted, its usage and consumed budget disappear; resuming that old session later starts a new ledger at 0 and recounts usage, which can bypass the former budget.',
+        'token.retentionLabel': 'Ledger retention cap',
+        'token.retentionValue': '{maxRoots} roots / {maxSessions} sessions each',
         'nav.cost': 'Cost routing',
         'cost.heading': 'Cost routing',
         'cost.badgeEnabled': 'On',
@@ -2074,7 +2485,9 @@ function createRelayExport(draft, validation, signature, revision) {
       const statusFacts = snapshot ? box('dmr-stack dmr-guard-section',
         box('dmr-fact', sub(t('guard.currentPath')), h('code', { className: 'dmr-guard-path' }, snapshot.settings.quotasPath)),
         box('dmr-fact', sub(t('guard.fallbackTitle')), h('span', { className: 'dmr-guard-route' }, fallbackText)),
-        box('dmr-fact', sub(t('guard.guardedProviders')), snapshot.guardedProviders.length > 0 ? wrap(...snapshot.guardedProviders.map(id => badge(id, 'blue'))) : sub(t('guard.noGuardedProviders')))) : null
+        box('dmr-fact', sub(t('guard.guardedProviders')), snapshot.guardedProviders.length > 0 ? wrap(...snapshot.guardedProviders.map(id => badge(id, 'blue'))) : sub(t('guard.noGuardedProviders'))),
+        box('dmr-fact', sub(t('guard.autoRestoreState')), badge(snapshot.settings.autoRestore ? t('guard.autoRestoreOn') : t('guard.autoRestoreOff'), snapshot.settings.autoRestore ? 'blue' : '')),
+        box('dmr-fact', sub(t('guard.pendingRestores')), h('span', null, String(snapshot.pendingRestores)))) : null
       const lastSwitch = snapshot ? box('dmr-stack dmr-guard-section',
         box('dmr-heading', strong(t('guard.lastSwitchTitle'))),
         snapshot.lastSwitch ? box('dmr-stack',
@@ -2083,6 +2496,13 @@ function createRelayExport(draft, validation, signature, revision) {
           box('dmr-fact', sub(t('guard.lastSwitchReason')), h('span', null, guardReasonText(snapshot.lastSwitch.reason, t) || t('guard.unknown'))),
           box('dmr-fact', sub(t('guard.lastSwitchMode')), badge(snapshot.lastSwitch.forced ? t('guard.lastSwitchForced') : t('guard.lastSwitchAuto'), snapshot.lastSwitch.forced ? 'warn' : 'blue')),
           sub(t('guard.lastSwitchNote'))) : box('dmr-stack', sub(t('guard.lastSwitchNone')), sub(t('guard.lastSwitchNote')))) : null
+      const lastRestore = snapshot ? box('dmr-stack dmr-guard-section',
+        box('dmr-heading', strong(t('guard.lastRestoreTitle'))),
+        snapshot.lastRestore ? box('dmr-stack',
+          box('dmr-fact', sub(t('guard.lastRestoreAt')), h('span', null, snapshot.lastRestore.at)),
+          box('dmr-fact', sub(t('guard.lastRestoreRoute')), wrap(h('span', null, routeShort(snapshot.lastRestore.from)), glyph('next', 13), h('span', null, routeShort(snapshot.lastRestore.to)))),
+          box('dmr-fact', sub(t('guard.lastRestoreReason')), h('span', null, t('guard.lastRestoreReasonValue'))),
+          sub(t('guard.lastRestoreNote'))) : box('dmr-stack', sub(t('guard.lastRestoreNone')), sub(t('guard.lastRestoreNote')))) : null
       return box('dmr-stack',
         heading(t('guard.heading'), wrap(badge(t('guard.optionalBadge'), 'blue'), badge(statusLabel, statusTone))),
         box('dmr-card dmr-stack dmr-guard-intro',
@@ -2094,9 +2514,10 @@ function createRelayExport(draft, validation, signature, revision) {
           !snapshot ? box('dmr-callout warn', t('guard.unavailableBackend')) : null,
           formReady ? box('dmr-stack',
             field(t('guard.enabled'), h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: !!form.enabled, disabled: locked || busy, onChange: e => change(f => { f.enabled = e.target.checked }) }), h('span', null, form.enabled ? t('guard.enabledOn') : t('guard.enabledOff'))), t('guard.enabledHint')),
+            field(t('guard.autoRestore'), h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: form.autoRestore === true, disabled: locked || busy, 'aria-label': t('guard.autoRestore'), onChange: e => change(f => { f.autoRestore = e.target.checked }) }), h('span', null, form.autoRestore ? t('guard.autoRestoreOn') : t('guard.autoRestoreOff'))), t('guard.autoRestoreHint')),
             box('dmr-guard-grid',
-              field(t('guard.reserve5h'), h(Fragment, null, input(form.reserve5hPercent, v => change(f => { f.reserve5hPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-invalid': errorOf('reserve5hPercent') ? 'true' : undefined }), errorsFor('reserve5hPercent')), t('guard.reserveHint')),
-              field(t('guard.reserve7d'), h(Fragment, null, input(form.reserve7dPercent, v => change(f => { f.reserve7dPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-invalid': errorOf('reserve7dPercent') ? 'true' : undefined }), errorsFor('reserve7dPercent')), t('guard.reserveHint'))),
+              field(t('guard.reserve5h'), h(Fragment, null, input(form.reserve5hPercent, v => change(f => { f.reserve5hPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-label': t('guard.reserve5h'), 'aria-invalid': errorOf('reserve5hPercent') ? 'true' : undefined }), errorsFor('reserve5hPercent')), t('guard.reserveHint')),
+              field(t('guard.reserve7d'), h(Fragment, null, input(form.reserve7dPercent, v => change(f => { f.reserve7dPercent = v }), { type: 'number', inputMode: 'numeric', min: 0, max: 100, step: 1, disabled: locked || busy, 'aria-label': t('guard.reserve7d'), 'aria-invalid': errorOf('reserve7dPercent') ? 'true' : undefined }), errorsFor('reserve7dPercent')), t('guard.reserveHint'))),
             field(t('guard.pathLabel'), h(Fragment, null, input(form.quotasPath, v => change(f => { f.quotasPath = v }), { placeholder: t('guard.pathPlaceholder'), maxLength: 4096, disabled: locked || busy, 'aria-invalid': errorOf('quotasPath') ? 'true' : undefined }), errorsFor('quotasPath')), t('guard.pathHint')),
             result.errors && result.errors.form ? box('dmr-callout warn', t('guard.error.' + result.errors.form)) : null) : snapshot ? box('dmr-callout warn', t('guard.error.invalid')) : null,
           locked && snapshot ? box('dmr-callout warn', t('guard.saveDisabled.readOnly')) : null,
@@ -2117,7 +2538,80 @@ function createRelayExport(draft, validation, signature, revision) {
                   box('dmr-wrap', sub(t('guard.ruleTitle')), badge(ruleLabel, ruleTone))),
             snapshot.issue ? box('dmr-callout warn dmr-stack', strong(t('guard.issueTitle')), sub(snapshot.issue)) : null,
             statusFacts) : box('dmr-callout warn', t('guard.unavailableBackend')),
-          lastSwitch
+          lastSwitch,
+          lastRestore
+        )
+      )
+    }
+    function TokenBudget({ data, t, form, dirty, conflict, check, busy, canSave, change, save, discard }) {
+      const snapshot = usageLedgerView(data && data.usageLedger)
+      if (!snapshot) return box('dmr-stack',
+        heading(t('token.heading')),
+        box('dmr-card dmr-stack', box('dmr-callout warn', t('token.unavailableBackend')))
+      )
+      const usage = snapshot.usage
+      const budget = snapshot.budget
+      const locked = snapshot.canSave !== true
+      const formReady = !!form
+      const result = check || (formReady ? validateTokenBudgetForm(form) : { ok: false, errors: {} })
+      const errorOf = name => result.errors && result.errors[name] ? t('token.error.' + result.errors[name]) : ''
+      const errorsFor = name => errorOf(name) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorOf(name)) : null
+      const format = value => typeof value === 'number' && Number.isFinite(value) ? String(Math.floor(value)) : '0'
+      const metric = (label, value) => box('dmr-guard-metric', sub(label), strong(format(value)))
+      const saveTitle = locked ? t('token.saveDisabled.readOnly') : conflict ? t('token.saveDisabled.conflict') : !result.ok ? t('token.saveDisabled.invalid') : !dirty ? t('token.saveDisabled.unchanged') : t('token.saveHint')
+      const roleLine = role => { const roleUsage = usage.byRole[role]; return box('dmr-fact', sub(t('token.role.' + role)), h('span', null, t('token.roleTotal', { role: t('token.role.' + role), total: format(roleUsage.totalTokens), requests: format(roleUsage.requests) }))) }
+      return box('dmr-stack',
+        heading(t('token.heading'), wrap(badge(t('token.badgeIndependent'), 'blue'), badge(t('token.scope.' + snapshot.scope), snapshot.managed ? 'good' : ''))),
+        box('dmr-card dmr-stack',
+          box('dmr-heading', wrap(strong(t('token.budgetTitle')), badge(t('token.formBadge'), 'blue'), dirty && badge(t('token.unsaved'), 'warn')), !dirty && formReady && !locked && result.ok ? badge(t('token.savedState'), 'good') : null),
+          sub(t('token.saveHint')),
+          conflict ? box('dmr-callout warn dmr-stack', strong(t('token.conflictTitle')), sub(t('token.conflictBody')), wrap(btn(t('action.reloadBudget'), discard, { icon: 'refresh', disabled: busy }))) : null,
+          locked ? box('dmr-callout warn', t('token.saveDisabled.readOnly')) : null,
+          formReady ? box('dmr-stack',
+            field(t('token.maxLabel'), h(Fragment, null, input(form.maxTokens, value => change(value), { type: 'text', inputMode: 'numeric', placeholder: t('token.maxPlaceholder'), maxLength: 24, disabled: locked || busy, 'aria-label': t('token.maxLabel'), 'aria-invalid': errorOf('maxTokens') ? 'true' : undefined }), errorsFor('maxTokens')), t('token.maxHint')),
+            wrap(btn(t('action.saveBudget'), save, { kind: 'primary', icon: 'save', disabled: !canSave || busy, title: saveTitle }), btn(t('action.discardBudget'), discard, { kind: 'quiet', disabled: !dirty || busy }))
+          ) : box('dmr-callout warn', t('token.error.invalid')),
+          box('dmr-callout', t('token.usedNote'))
+        ),
+        snapshot.managed ? box('dmr-stack',
+          box('dmr-card dmr-stack',
+            box('dmr-heading', wrap(strong(t('token.usageTitle')), badge(t('token.badgeReported'), 'blue'), badge(t('token.badgeNotBill'), 'warn'), snapshot.role && badge(t('token.role.' + snapshot.role), 'good'))),
+            box('dmr-guard-metrics',
+              metric(t('token.total'), usage.totalTokens), metric(t('token.input'), usage.inputTokens), metric(t('token.output'), usage.outputTokens),
+              metric(t('token.cacheRead'), usage.cacheReadTokens), metric(t('token.cacheWrite'), usage.cacheWriteTokens), metric(t('token.unattributed'), usage.unattributedTokens),
+              metric(t('token.requests'), usage.requests)),
+            box('dmr-heading', strong(t('token.rolesTitle'))), roleLine('main'), roleLine('worker'), roleLine('critic')
+          ),
+          box('dmr-card dmr-stack',
+            box('dmr-heading', wrap(strong(t('token.budgetStatusTitle')), badge(budget.enabled ? t('token.budgetActive') : t('token.budgetOff'), budget.exhausted ? 'warn' : budget.enabled ? 'blue' : ''), budget.exhausted && badge(t('token.budgetExhaustedBadge'), 'warn'))),
+            box('dmr-fact', sub(t('token.budgetUsed')), h('strong', { className: 'dmr-token-total' }, format(budget.used))),
+            box('dmr-fact', sub(t('token.budgetMax')), h('span', null, format(budget.maxTokens))),
+            box('dmr-fact', sub(t('token.budgetRemaining')), h('span', null, budget.enabled ? format(budget.remaining) : t('token.budgetRemainingUnlimited'))),
+            budget.exhausted ? box('dmr-callout warn', t('token.budgetExhaustedNote')) : budget.enabled ? box('dmr-callout', t('token.budgetActiveNote')) : box('dmr-callout', t('token.offNote'))
+          ),
+          box('dmr-card dmr-stack',
+            box('dmr-heading', wrap(strong(t('token.integrityTitle')), badge(usage.incomplete ? t('token.integrityIncomplete') : usage.requests === 0 ? t('token.integrityNoRecords') : t('token.integrityComplete'), usage.incomplete ? 'warn' : usage.requests === 0 ? '' : 'good'), usage.trimmed && badge(t('token.trimmedBadge'), 'warn'))),
+            box('dmr-fact', sub(t('token.missing.usage')), h('span', null, format(usage.missing.usage))),
+            box('dmr-fact', sub(t('token.missing.cacheRead')), h('span', null, format(usage.missing.cacheRead))),
+            box('dmr-fact', sub(t('token.missing.cacheWrite')), h('span', null, format(usage.missing.cacheWrite))),
+            box('dmr-fact', sub(t('token.missing.invalid')), h('span', null, format(usage.missing.invalid))),
+            usage.incomplete ? box('dmr-callout warn', t('token.missingNote')) : sub(t('token.noMissing')),
+            usage.unattributedTokens > 0 ? box('dmr-callout', t('token.unattributedNote')) : null,
+            usage.trimmed ? box('dmr-callout warn', t('token.trimmedNote')) : null,
+            usage.totalTokens === 0 && usage.requests === 0 ? box('dmr-callout', t('token.zeroNote')) : null
+          )
+        ) : box('dmr-card dmr-stack',
+          box('dmr-callout warn dmr-stack', strong(t(snapshot.scope === 'none' ? 'token.noneTitle' : 'token.nonManagedTitle')), sub(t(snapshot.scope === 'none' ? 'token.noneNote' : 'token.nonManagedNote')))
+        ),
+        snapshot.issue ? box('dmr-callout warn dmr-stack', strong(t('token.issueTitle')), sub(snapshot.issue)) : null,
+        box('dmr-card dmr-stack',
+          box('dmr-heading', strong(t('token.disclaimerTitle'))),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerReported')),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerNonBill')),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerInFlight')),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerMissing')),
+          h('p', { className: 'dmr-token-copy' }, t('token.disclaimerRetention', { maxRoots: snapshot.retention.maxRoots, maxSessions: snapshot.retention.maxSessionsPerRoot })),
+          box('dmr-fact', sub(t('token.retentionLabel')), h('span', null, t('token.retentionValue', { maxRoots: snapshot.retention.maxRoots, maxSessions: snapshot.retention.maxSessionsPerRoot })))
         )
       )
     }
@@ -2235,6 +2729,8 @@ function createRelayExport(draft, validation, signature, revision) {
       const [importPreview, setImportPreview] = useState(null)
       const [guardForm, setGuardForm] = useState(null)
       const [guardBaseRevision, setGuardBaseRevision] = useState(null)
+      const [budgetForm, setBudgetForm] = useState(null)
+      const [budgetBaseRevision, setBudgetBaseRevision] = useState(null)
       const bodyRef = useRef(null)
       const lock = useRef(false)
       const dataRef = useRef(null)
@@ -2244,6 +2740,9 @@ function createRelayExport(draft, validation, signature, revision) {
       const guardRef = useRef(null)
       const guardDirtyRef = useRef(false)
       const guardBaseRevisionRef = useRef(null)
+      const budgetRef = useRef(null)
+      const budgetDirtyRef = useRef(false)
+      const budgetBaseRevisionRef = useRef(null)
       const fileRef = useRef(null)
       const downloadRef = useRef(null)
       const mountedRef = useRef(true)
@@ -2270,6 +2769,12 @@ function createRelayExport(draft, validation, signature, revision) {
       const guardConflict = guardDraftState.conflict
       const guardCheck = guardForm && guardSnapshot ? validateGuardForm(guardForm) : { ok: false, settings: null, errors: {} }
       const canSaveGuard = !!guardSnapshot && guardSnapshot.canSave === true && guardCheck.ok === true && guardDirty && !guardConflict && !busyKey
+      const budgetSnapshot = data ? usageLedgerView(data.usageLedger) : null
+      const budgetDraftState = reconcileTokenBudgetForm({ localForm: budgetForm, baseRevision: budgetBaseRevision, snapshot: budgetSnapshot })
+      const budgetDirty = budgetDraftState.dirty
+      const budgetConflict = budgetDraftState.conflict
+      const budgetCheck = budgetForm && budgetSnapshot ? validateTokenBudgetForm(budgetForm) : { ok: false, settings: null, errors: {} }
+      const canSaveBudget = !!budgetSnapshot && budgetSnapshot.canSave === true && budgetCheck.ok === true && budgetDirty && !budgetConflict && !busyKey
       const runBadge = runState.kind === 'applied' ? { text: t('status.applied'), tone: 'good' }
         : runState.kind === 'startup-failed' ? { text: t('status.startupFailed'), tone: 'warn' }
         : runState.kind === 'old-running' ? { text: t('status.oldRunning'), tone: 'warn' }
@@ -2291,6 +2796,9 @@ function createRelayExport(draft, validation, signature, revision) {
       guardRef.current = guardForm
       guardDirtyRef.current = guardDirty
       guardBaseRevisionRef.current = guardBaseRevision
+      budgetRef.current = budgetForm
+      budgetDirtyRef.current = budgetDirty
+      budgetBaseRevisionRef.current = budgetBaseRevision
       const report = (text, warn = false) => setMessage({ text, warn })
       const applyValidation = next => { validationRef.current = next; setValidation(next) }
       const errorText = error => error && error.message ? error.message : t('error.unknown')
@@ -2310,6 +2818,14 @@ function createRelayExport(draft, validation, signature, revision) {
         guardBaseRevisionRef.current = next.baseRevision
         setGuardForm(next.form)
         setGuardBaseRevision(next.baseRevision)
+      }
+
+      function applyBudgetDraft(next) {
+        budgetRef.current = next.form
+        budgetDirtyRef.current = next.dirty
+        budgetBaseRevisionRef.current = next.baseRevision
+        setBudgetForm(next.form)
+        setBudgetBaseRevision(next.baseRevision)
       }
 
       function normalizeDraftForSubmit() {
@@ -2336,10 +2852,10 @@ function createRelayExport(draft, validation, signature, revision) {
         return { ok: true }
       }
 
-      async function snapshot(reset = false, discardGuard = false) {
+      async function snapshot(reset = false, discardGuard = false, discardBudget = false) {
         const raw = await call({ action: 'read', session })
         if (!raw || typeof raw.config !== 'object') throw new Error(t('error.loadTitle'))
-        const result = { ...raw, quotaGuard: guardSnapshotView(raw.quotaGuard) }
+        const result = { ...raw, quotaGuard: guardSnapshotView(raw.quotaGuard), usageLedger: usageLedgerView(raw.usageLedger) }
         const hadData = !!dataRef.current
         if (!reset && dirtyRef.current && hadData && result.revision !== dataRef.current.revision) throw new Error(t('msg.externalChanged'))
         dataRef.current = result
@@ -2359,12 +2875,18 @@ function createRelayExport(draft, validation, signature, revision) {
           snapshot: result.quotaGuard,
           discard: discardGuard,
         }))
+        applyBudgetDraft(reconcileTokenBudgetForm({
+          localForm: budgetDirtyRef.current && !discardBudget ? budgetRef.current : null,
+          baseRevision: budgetBaseRevisionRef.current,
+          snapshot: result.usageLedger,
+          discard: discardBudget,
+        }))
         return result
       }
 
       function refreshFromServer(reset = false, noticeKey = null) {
         return run('busy.read', async () => {
-          await snapshot(reset, reset)
+          await snapshot(reset, reset, reset)
           if (noticeKey) report(t(noticeKey), false)
         })
       }
@@ -2424,6 +2946,45 @@ function createRelayExport(draft, validation, signature, revision) {
         })
       }
 
+      function changeBudget(value) {
+        if (lock.current || !budgetRef.current || !dataRef.current) return
+        const next = { ...budgetRef.current, maxTokens: value }
+        const snapshot = usageLedgerView(dataRef.current.usageLedger)
+        const wasDirty = budgetDirtyRef.current
+        const baseRevision = wasDirty ? budgetBaseRevisionRef.current : (snapshot ? snapshot.revision : null)
+        applyBudgetDraft(reconcileTokenBudgetForm({ localForm: next, baseRevision, snapshot }))
+        setMessage(null)
+        setConfirm(null)
+      }
+
+      function discardBudget() {
+        if (lock.current || !dataRef.current) return
+        applyBudgetDraft(reconcileTokenBudgetForm({ snapshot: dataRef.current.usageLedger, discard: true }))
+        report(t('msg.budgetDiscarded'), false)
+      }
+
+      function saveBudget() {
+        if (lock.current || !dataRef.current) return
+        const snapshot = usageLedgerView(dataRef.current.usageLedger)
+        if (!snapshot) { report(t('token.unavailableBackend'), true); return }
+        const state = reconcileTokenBudgetForm({ localForm: budgetRef.current, baseRevision: budgetBaseRevisionRef.current, snapshot })
+        if (state.conflict) { report(t('token.saveDisabled.conflict'), true); return }
+        const payload = budgetSavePayload(budgetRef.current, { revision: budgetBaseRevisionRef.current, session })
+        if (!payload) { report(t('token.error.invalid'), true); return }
+        if (snapshot.canSave !== true) { report(t('token.saveDisabled.readOnly'), true); return }
+        return run('busy.budgetSave', async () => {
+          const outcome = (await call(payload)) || {}
+          const latest = usageLedgerView(outcome.usageLedger)
+          if (!latest) throw new Error(t('error.budgetSave'))
+          const merged = mergeUsageLedgerSnapshot(dataRef.current, latest)
+          dataRef.current = merged
+          setData(merged)
+          applyBudgetDraft(reconcileTokenBudgetForm({ snapshot: latest }))
+          if (outcome.warn === true) report(t('msg.budgetSavedWarn'), true)
+          else report(t('msg.budgetSaved'), false)
+        })
+      }
+
       function go(id, part) {
         if (lock.current) return
         if (part) setSection(part)
@@ -2444,8 +3005,9 @@ function createRelayExport(draft, validation, signature, revision) {
 
       function requestExit() {
         if (lock.current) return
-        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current
-        if (draftEdited && guardEdited) setConfirm({ kind: 'exitBoth' })
+        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current, budgetEdited = budgetDirtyRef.current
+        if (budgetEdited) setConfirm({ kind: draftEdited || guardEdited ? 'exitAll' : 'budgetExit' })
+        else if (draftEdited && guardEdited) setConfirm({ kind: 'exitBoth' })
         else if (draftEdited) setConfirm({ kind: 'exit' })
         else if (guardEdited) setConfirm({ kind: 'guardExit' })
         else exitCenter()
@@ -2453,8 +3015,9 @@ function createRelayExport(draft, validation, signature, revision) {
 
       function requestRefresh() {
         if (lock.current) return
-        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current
-        if (draftEdited && guardEdited) setConfirm({ kind: 'refreshBoth' })
+        const draftEdited = dirtyRef.current, guardEdited = guardDirtyRef.current, budgetEdited = budgetDirtyRef.current
+        if (budgetEdited) setConfirm({ kind: draftEdited || guardEdited ? 'refreshAll' : 'budgetRefresh' })
+        else if (draftEdited && guardEdited) setConfirm({ kind: 'refreshBoth' })
         else if (draftEdited) setConfirm({ kind: 'refresh' })
         else if (guardEdited) setConfirm({ kind: 'guardRefresh' })
         else refreshFromServer(false)
@@ -2542,8 +3105,8 @@ function createRelayExport(draft, validation, signature, revision) {
         if (kind === 'apply') applyDraft()
         else if (kind === 'undo') undoChange()
         else if (kind === 'discard') discardDraft()
-        else if (kind === 'refresh' || kind === 'refreshBoth' || kind === 'guardRefresh') refreshFromServer(true)
-        else if (kind === 'exit' || kind === 'exitBoth' || kind === 'guardExit') exitCenter()
+        else if (kind === 'refresh' || kind === 'refreshBoth' || kind === 'guardRefresh' || kind === 'budgetRefresh' || kind === 'refreshAll') refreshFromServer(true)
+        else if (kind === 'exit' || kind === 'exitBoth' || kind === 'guardExit' || kind === 'budgetExit' || kind === 'exitAll') exitCenter()
         else if (kind === 'import' && fileRef.current) fileRef.current.click()
       }
 
@@ -2608,11 +3171,11 @@ function createRelayExport(draft, validation, signature, revision) {
       }, [session])
 
       useEffect(() => {
-        if (!dirty && !guardDirty) return undefined
+        if (!dirty && !guardDirty && !budgetDirty) return undefined
         const handler = event => { event.preventDefault(); event.returnValue = '' }
         window.addEventListener('beforeunload', handler)
         return () => window.removeEventListener('beforeunload', handler)
-      }, [dirty, guardDirty])
+      }, [dirty, guardDirty, budgetDirty])
 
       useEffect(() => {
         if (!confirm) return undefined
@@ -2685,7 +3248,7 @@ function createRelayExport(draft, validation, signature, revision) {
 
         if (page === 'cost') return h(Cost, { draft, t, change, check: costCheckResult, onEditAlias: openAlias })
 
-        if (page === 'diagnostics') return h(Diagnostics, { data, t })
+        if (page === 'diagnostics') return box('dmr-stack', h(Diagnostics, { data, t }), h(TokenBudget, { data, t, form: budgetForm, dirty: budgetDirty, conflict: budgetConflict, check: budgetCheck, busy: !!busyKey, canSave: canSaveBudget, change: changeBudget, save: saveBudget, discard: discardBudget }))
 
         if (page === 'models') {
           return box('dmr-stack',
