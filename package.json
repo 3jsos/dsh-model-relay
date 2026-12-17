@@ -4,6 +4,14 @@
   "description": "模型协作中心 · 管理 model-relay 路由并核对当前会话",
   "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/3jsos/dsh-model-relay.git"
+  },
+  "homepage": "https://github.com/3jsos/dsh-model-relay#readme",
+  "bugs": {
+    "url": "https://github.com/3jsos/dsh-model-relay/issues"
+  },
   "type": "module",
   "main": "./index.js",
   "engines": {

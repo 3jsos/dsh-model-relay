@@ -4,7 +4,7 @@
 
 模型协作中心是 DeepSeek Harness（DSH）的本地插件：把不同模型按角色组织成“接力”协作模式，在界面里管理模型别名、角色绑定与运行诊断，并核对当前会话实际使用的模型。它不提供模型，也不代理模型请求；模型接入、协议、凭据、沙箱与计费仍由 DSH 和你配置的提供商负责。
 
-**GitHub 仓库**：`https://github.com/<OWNER>/dsh-model-relay`。请把 `<OWNER>` 换为你当前打开的仓库所属账号；Releases、标签、各版本 `.tgz` 与 SHA-256 均以该仓库页面为准。当前版本不发布 npm，也没有已声明的插件市场条目。
+**GitHub 仓库**：[3jsos/dsh-model-relay](https://github.com/3jsos/dsh-model-relay)。Releases、标签、各版本 `.tgz` 与 SHA-256 均以该仓库页面为准。当前版本不发布 npm，也没有已声明的插件市场条目。
 
 > **首次安装后没有可用的接力路由。** 初始只有草稿（内置示例），已应用配置为空。必须校验并点击**保存并应用**；随后请**新建会话**并选择“接力 · …”预设。安装、启用、导入、校验或“保存草稿”都不会激活路由，已有会话保留原绑定。
 
@@ -19,18 +19,18 @@
 前提：已在 Web UI 中运行 DSH `0.3.0-rc.3`（或满足插件兼容范围且通过 DSH 检查的版本）。仅运行仓库 CLI、构建和测试时需要 Node.js 22+。
 
 1. 打开侧栏 **插件 → 添加插件**。
-2. 优先填写固定到完整提交的 Git 地址。把 `<OWNER>` 换成当前仓库所属账号，把 `<40位完整提交哈希>` 换成当前仓库某次提交的完整 40 位 SHA（可在仓库提交页面复制；Releases 说明通常也会标注对应提交）：
+2. 在 DSH 的“添加插件”中填写固定到完整提交的 Git 地址。请把 `<40位完整提交哈希>` 换成仓库某次提交的完整 40 位 SHA（可在 [GitHub 提交记录](https://github.com/3jsos/dsh-model-relay/commits/main) 复制；也可先选下面的 Release 压缩包）：
 
    ```text
-   git+https://github.com/<OWNER>/dsh-model-relay.git#<40位完整提交哈希>
+   git+https://github.com/3jsos/dsh-model-relay.git#<40位完整提交哈希>
    ```
 
 3. 完成安装；出现**立即启用**时选择它，并确认 `dsh-model-relay` 组合包开关已开启。
 4. 打开侧栏的新版入口 **模型协作中心 · Relay**（对应组合包 `dsh-model-relay`）。若页面提示存储不可用，请先按 DSH 的存储提示处理。
 
-其他来源（同样把链接或路径换成当前仓库的信息）：
+其他来源：
 
-- **GitHub Release 压缩包**：标签 `v1.0.0-beta.1` 的工作流成功后，从该仓库 Releases 下载 `dsh-model-relay-1.0.0-beta.1.tgz` 与 `dsh-model-relay-1.0.0-beta.1.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
+- **GitHub Release 压缩包**：标签 `v1.0.0-beta.1` 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.1.tgz` 与 `dsh-model-relay-1.0.0-beta.1.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
 - **本地源码目录**（开发者）：把仓库的**绝对目录路径**填入**添加插件**。DSH 以链接方式使用目录；修改 `panel.js`、`panel.css` 或 `register.mjs` 后要运行 `node build.mjs`，并按需重新启用或重启 DSH。
 - **不要从 npm 安装**：包标记为 `private`，本版本不发布到 npm，也没有插件市场条目。
 

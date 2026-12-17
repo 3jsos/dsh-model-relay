@@ -1,13 +1,13 @@
 # 发行指南
 
-适用于 `dsh-model-relay` 的 `v1.0.0-beta.1`：MIT、GitHub 个人公开仓库 `dsh-model-relay`。文档中的仓库地址写作 `https://github.com/<OWNER>/dsh-model-relay`，其中 `<OWNER>` 是通用占位符，复制时换成实际 GitHub 账号即可；实际发布账号由已认证的 `gh` 会话确定。本版本是预发布，**不发布 npm**。本指南描述可复现的发行流程，不代表仓库已创建、标签已推送、CI 已通过或 Release 资产已发布；这些以 GitHub 实际结果为准。
+适用于 `dsh-model-relay` 的 `v1.0.0-beta.1`：MIT、GitHub 个人公开仓库 [3jsos/dsh-model-relay](https://github.com/3jsos/dsh-model-relay)。本版本是预发布，**不发布 npm**。本指南描述可复现的发行流程；CI 与 Release 的实际状态以仓库的 GitHub Actions 和 Releases 页面为准。
 
 ## 版本、标签与资产
 
 - `package.json` 的 `version` 为 `1.0.0-beta.1`，`private: true` 阻止 npm 发布，许可证为 MIT。
 - 发布标签固定为 `v1.0.0-beta.1`；打包预检要求标签等于 `v` 加包版本，`verify.mjs` 要求 `CHANGELOG.md` 包含对应版本条目。
 - 标签 `v1.0.0-beta.1` 的工作流成功后，GitHub Release 应附上 `dsh-model-relay-1.0.0-beta.1.tgz` 与 `dsh-model-relay-1.0.0-beta.1.tgz.sha256`。标签含连字符，发布脚本自动把该 Release 标为预发布。
-- 文档中的 `<OWNER>`、`<40位完整提交哈希>` 等尖括号内容是供复制时替换的占位符；发布脚本不要求先改写文档、追加提交或重新打标签，实际发布账号由 `gh` 认证结果确定。
+- README 安装地址中的 `<40位完整提交哈希>` 是供复制时替换的变量；仓库所有者和标签已写为本项目实际值。
 
 ## CI 与标签发布工作流
 
@@ -77,7 +77,7 @@ pwsh -NoProfile -File tools/check-desktop.ps1 [-Config <relay.json>] [-Json]
 
 默认预检和 `-DryRun` 不要求 `gh` 已安装或登录；缺少 `gh` 只提示，不算本地预检失败。成功退出码 0 只表示本地前置、Git/Node（以及 `verify.mjs`）通过，不代表远程可发布。`-InspectRemote`/`-Publish` 则要求 PATH 中有已登录的 `gh.exe`，缺失时以退出码 3 停止并给出安装指引，未登录时提示由本人登录。
 
-1. 离线预检：`pwsh -NoProfile -File ./tools/publish.ps1`（或加 `-DryRun` 查看计划）；按输出修正到通过。预检不要求先设置 GitHub 账号或改文档占位符。准备远程操作时，确认 PATH 中有已登录的 `gh.exe`（可用 `gh auth status -h github.com` 核对）；登录只由本人完成，凭据留在 `gh` 的安全存储，不写进仓库或参数。
+1. 离线预检：`pwsh -NoProfile -File ./tools/publish.ps1`（或加 `-DryRun` 查看计划）；按输出修正到通过。准备远程操作时，确认 PATH 中有已登录的 `gh.exe`（可用 `gh auth status -h github.com` 核对）；登录只由本人完成，凭据留在 `gh` 的安全存储，不写进仓库或参数。
 2. 需要确认远端现状时运行 `pwsh -NoProfile -File ./tools/publish.ps1 -InspectRemote`；它只读，不创建、不推送，也不修改本地仓库或远端。
 3. 明确要发布时运行 `pwsh -NoProfile -File ./tools/publish.ps1 -Publish`，核对显示的登录名与公开目标并输入大写 `PUBLISH` 确认。若目标尚不存在，助手以当前已认证的个人账号调用 GitHub API 创建**公开**仓库 `dsh-model-relay`（`POST user/repos`，`private=false`），不初始化 README；若已存在，仅按下一段允许条件继续。它用显式规范 HTTPS URL 仅推送 `refs/heads/main` 与 `refs/tags/v1.0.0-beta.1`，不推送其他引用，不使用强推，不设置 upstream。若原有 `origin` 存在，它必须唯一且 fetch/push 都是当前登录名的规范 HTTPS 地址，否则在任何创建或推送前拒绝；仅在最终核对成功后（原本没有 `origin` 时）添加规范 `origin`。
 4. 在 GitHub Actions 查看 Release 工作流成功，确认 Release 为预发布且 `.tgz`、`.sha256` 两个资产齐全并匹配；确认仓库可见性和 MIT 许可证。已运行命令的实际输出与 Release 状态才算发布证据。
