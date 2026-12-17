@@ -455,6 +455,9 @@ test('~ expands to the home directory; custom paths are resolved for reading', a
   assert.equal(expandQuotasPath('~'), os.homedir())
   assert.equal(expandQuotasPath('~/.config/magpie/quotas.json'), path.join(os.homedir(), '.config', 'magpie', 'quotas.json'))
   assert.equal(expandQuotasPath('~\\magpie\\quotas.json'), path.join(os.homedir(), 'magpie', 'quotas.json'))
+  // Backslash and forward-slash separators after ~ are normalised on every platform.
+  assert.equal(expandQuotasPath('~\\magpie/quotas.json'), path.join(os.homedir(), 'magpie', 'quotas.json'))
+  assert.equal(expandQuotasPath('~/magpie\\quotas.json'), path.join(os.homedir(), 'magpie', 'quotas.json'))
   assert.equal(expandQuotasPath(path.join(tempRoot, 'x.json')), path.resolve(path.join(tempRoot, 'x.json')))
   let captured
   const { guard } = await makeGuard(t, {
@@ -465,6 +468,17 @@ test('~ expands to the home directory; custom paths are resolved for reading', a
   assert.equal(captured, path.join(os.homedir(), 'some-guard-test', 'quotas.json'))
   assert.equal(view.status, 'missing')
   assert.equal(view.settings.quotasPath, '~/some-guard-test/quotas.json', 'snapshot shows the configured spelling')
+
+  let capturedWindows
+  const windowsTilde = await makeGuard(t, {
+    seed: validSettings({ quotasPath: '~\\cross\\platform\\quotas.json' }),
+    readText: absolute => { capturedWindows = absolute; throw enoent() },
+  })
+  const windowsView = windowsTilde.guard.view()
+  assert.equal(capturedWindows, path.join(os.homedir(), 'cross', 'platform', 'quotas.json'),
+    'Windows-style ~ separators become native path segments on POSIX and Windows')
+  assert.equal(windowsView.status, 'missing')
+  assert.equal(windowsView.settings.quotasPath, '~\\cross\\platform\\quotas.json', 'snapshot keeps the configured spelling')
 })
 
 test('missing, invalid, oversized and unreadable quota files fail open without switching', async t => {
@@ -639,7 +653,12 @@ test('settings reject UNC, namespace and device paths while allowing local paths
 
 test('the quota reader refuses unsafe stored paths without touching the filesystem or injected reader', async t => {
   const separator = String.fromCharCode(92)
-  const unsafePaths = ['//server/share/quotas.json', ['', '', '.', 'pipe', 'magpie'].join(separator)]
+  const unsafePaths = [
+    '//server/share/quotas.json',
+    ['', '', 'server', 'share', 'quotas.json'].join(separator),
+    ['', '', '.', 'pipe', 'magpie'].join(separator),
+    ['', '??', 'pipe', 'magpie'].join(separator),
+  ]
   for (const unsafePath of unsafePaths) {
     let reads = 0
     let closed = 0
@@ -657,6 +676,7 @@ test('the quota reader refuses unsafe stored paths without touching the filesyst
     assert.equal(view.status, 'invalid')
     assert.equal(view.pressure, null)
     assert.ok(view.issue.includes('安全的本地路径'))
+    assert.ok(view.issue.includes('无法按快照阈值回退'))
     assert.equal(reads, 0, 'unsafe paths never reach readText/openSync')
     const { state } = makeAgent({ ctx: env.ctx })
     env.guard.refresh()
