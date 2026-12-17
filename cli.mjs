@@ -41,6 +41,7 @@ const ERROR_HINTS = Object.freeze({
   INVALID_MODE_ID: '模式 ID 格式无效',
   DANGLING_REFERENCE: '引用了不存在的模型别名',
   REVIEW_CANNOT_DELEGATE: '只读 review 模式不能绑定委派角色',
+  INVALID_BACKUP: '备选模型配置无效（仅限已配置角色、已有别名，且不可自引用或重复）',
   RESERVED_NAME: '使用了保留名称',
   LIMIT_EXCEEDED: '超出数量或长度上限',
   CREDENTIALS_NOT_ALLOWED: '不接受凭据或疑似凭据；请只在 DSH 凭据存储中管理密钥',

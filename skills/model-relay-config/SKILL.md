@@ -32,7 +32,7 @@ node "<插件根目录>/cli.mjs" help
 
 - `init`、`bind`、`undo` 省略 `[file]` 时使用当前目录的 `relay.json`；操作用户文件时始终显式传入路径。`check` 故意不带参数时只校验随包提供的 `examples/relay.json`，**不会**校验当前目录或用户文件。
 - `check` 只读、离线；成功时输出模型数量、模式数量、各模式的主模型和委派槽位路由；失败时给出稳定错误码和配置路径，不转储指令或疑似凭据。它不验证账号、凭据、网络、模型可用性，也不证明已在 DSH 中生效。
-- `bind` 只修改一个已有模式中一个角色槽位到已有模型别名的引用，不新增模型别名、模式、provider/model 或 `instruction`。只有 JSON 实际变化且候选配置通过校验时，才把原文件原样备份到目标文件同目录的 `.relay-backups/` 并写入新 JSON；无变化不建备份。
+- `bind` 只修改一个已有模式中一个角色槽位到已有模型别名的引用，不新增模型别名、模式、provider/model 或 `instruction`，也不支持编辑备选字段；需要增改备选时按最小文本编辑处理并重新运行 `check`。只有 JSON 实际变化且候选配置通过校验时，才把原文件原样备份到目标文件同目录的 `.relay-backups/` 并写入新 JSON；无变化不建备份。
 - `undo` 仅在当前文件字节仍等于某次 `bind` 的结果时，恢复该次 `bind` 前的版本并移除对应备份，可连续撤销。文件被手动改过时 `undo` 拒绝覆盖；此时先说明情况并征求用户意见，不要擅自恢复备份。
 - 退出码：0 成功；1 读取、校验、写入或回滚失败；2 命令用法错误。`.relay-backups/` 只保存本地 JSON 备份，不包含任何密钥；不要上传或提交它。
 
@@ -43,7 +43,7 @@ node "<插件根目录>/cli.mjs" help
    - 若只是“把某模式的某角色改绑到已有别名”，先读取导出 JSON，确认模式 ID、槽位和别名都存在且用户意图明确，再运行
      `node "<插件根目录>/cli.mjs" bind <mode> <slot> <alias> "<导出文件>"`。
    - 若用户要改 provider/model/effort、增加别名、增加模式或编辑 `instruction`，`bind` 无法完成。先读取实际 JSON 和验收要求，再对导出文件做最小、针对性的文本编辑；不要改动无关配置或格式之外的内容。
-   - 配置是 v1 JSON：`version` 必须为 `1`；`models` 是别名到 `{ provider, model, reasoningEffort? }` 的映射；`modes` 是模式 ID 到 `{ name, role, primary, executor?, helper?, reviewer?, instruction? }` 的映射。`role` 只能是 `lead`、`execute`、`review`；`lead` 必须有 `executor`；`review` 不允许任何委派槽位；模式 ID 不要用保留的 `worker`、`critic` 或原型相关名称。`instruction` 是可选文本，除非用户明确要求，否则不要添加。
+   - 配置是 v1 JSON：`version` 必须为 `1`；`models` 是别名到 `{ provider, model, reasoningEffort? }` 的映射；`modes` 是模式 ID 到 `{ name, role, primary, executor?, helper?, reviewer?, instruction?, primaryBackups?, executorBackups?, helperBackups?, reviewerBackups? }` 的映射。`role` 只能是 `lead`、`execute`、`review`；`lead` 必须有 `executor`；`review` 不允许任何委派槽位；模式 ID 不要用保留的 `worker`、`critic` 或原型相关名称。`instruction` 是可选文本，除非用户明确要求，否则不要添加。备选字段都是有序别名数组，每槽最多 2 个，只能引用已存在的模型别名且用于已配置的角色槽：不能与该槽主模型同名或解析为同一 provider/model/reasoningEffort 路由，槽内别名与路由均不得重复，`review` 模式仅允许 `primaryBackups`；`executor` 与 `helper` 的解析路由相同时，两者的备选数组必须完全一致。没有备选时省略这些字段，不要写空数组；备选只在配额守卫启用且设置存储可写时按顺序接替（Magpie 阈值或明确 `QUOTA` / `ACCOUNT_QUOTA` 错误），不触发于 `RATE_LIMIT`，也不由 CLI 或本技能实际启用、切换或应用。
    - 不添加未知字段、凭据字段、带 token 的 URL 或密钥文本；遇到编译器凭据拒绝时，停止并说明只在 DSH 凭据存储中配置密钥，不要尝试变形绕过校验。
 3. **离线校验**：运行
    `node "<插件根目录>/cli.mjs" check "<导出文件>"`。

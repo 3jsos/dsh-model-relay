@@ -233,3 +233,19 @@ textarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }
   .dmr-guard-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }
   .dmr-guard-metric strong { font-size: 17px; }
 }
+
+/* Role backup slots — compact selects inside Flow nodes. */
+.dmr-backups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; padding-top: 2px; }
+.dmr-backup { min-width: 0; }
+.dmr-backup .dmr-field { gap: 4px; font-size: 12px; }
+.dmr-backup .dmr-field-label { font-weight: 500; }
+.dmr-backup .dmr-input { height: 32px; padding: 4px 8px; font-size: 13px; }
+.dmr-backup .dmr-sub { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.dmr-backups-readonly { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 2px; }
+.dmr-backup-summary { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); }
+.dmr-backup-summary > .dmr-wrap { gap: 6px; }
+.dmr-backup-summary strong { font-size: 13px; }
+.dmr-backup-summary .dmr-sub { font-size: 11px; line-height: 1.45; }
+.dmr-backup-summary .dmr-badge { padding: 1px 6px; font-size: 11px; }
+.dmr-backup-help { gap: 8px; }
+@container dmr (max-width: 470px) { .dmr-backups { grid-template-columns: 1fr; } }

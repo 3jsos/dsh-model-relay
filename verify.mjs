@@ -121,7 +121,25 @@ assert.ok(readText('skills/model-relay-config/SKILL.md').trim().length > 0, 'ski
 const example = readJson('examples/relay.json')
 assert.equal(example.version, 1)
 assert.ok(readText('cli.mjs').trim().length > 0)
-assert.ok(readText('CHANGELOG.md').includes(`## [${pkg.version}]`), 'CHANGELOG must document the package version')
+const changelogText = readText('CHANGELOG.md')
+assert.ok(changelogText.includes(`## [${pkg.version}]`), 'CHANGELOG must document the package version')
+for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2']) {
+  assert.ok(changelogText.includes(`## [${historical}]`), `CHANGELOG must retain the ${historical} history entry`)
+}
+const releaseGuide = readText('docs/RELEASE.md')
+const releaseTag = `v${pkg.version}`
+assert.ok(releaseGuide.includes('`' + releaseTag + '`'), 'docs/RELEASE.md must document the current tag')
+assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz`), 'docs/RELEASE.md must document the current archive name')
+assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz.sha256`), 'docs/RELEASE.md must document the current checksum name')
+for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2']) {
+  assert.ok(releaseGuide.includes(historical), `docs/RELEASE.md must preserve historical tag ${historical}`)
+}
+assert.ok(releaseGuide.includes('角色备选'), 'docs/RELEASE.md must cover role backup manual acceptance')
+assert.ok(releaseGuide.includes('RATE_LIMIT') && releaseGuide.includes('ACCOUNT_QUOTA'), 'docs/RELEASE.md must document backup trigger boundaries')
+const skillText = readText('skills/model-relay-config/SKILL.md')
+for (const field of ['primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups']) {
+  assert.ok(skillText.includes(field), `config skill must describe optional ${field}`)
+}
 // Every Markdown guide linked from README must exist and ship in the package.
 const readmeDocs = [...new Set([...readText('README.md').matchAll(/\]\((?:\.\/)?([^)#\s]+\.md)(?:#[^)]*)?\)/g)].map((match) => match[1]))]
   .filter((link) => !/^[a-z][a-z0-9+.-]*:/i.test(link))
@@ -160,6 +178,36 @@ assert.deepEqual(quotaGuard.defaultGuardSettings(), {
 assert.deepEqual([...quotaGuard.GUARDED_PROVIDERS].sort(), ['magpie', 'magpie-responses'])
 assert.deepEqual({ ...quotaGuard.GUARD_FALLBACK }, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
 pass('quota guard runtime loads in-process with 5% defaults, guarded providers, and fixed fallback')
+
+// Optional per-role backups are compiled in order and keep legacy/default configs unchanged.
+const compileModule = await import(pathToFileURL(absolute('lib/compile.mjs')).href)
+const backupExample = readJson('examples/relay.json')
+const cloneExample = () => JSON.parse(JSON.stringify(backupExample))
+const compiledExample = compileModule.compile(cloneExample())[0].insert[0].config.routes
+assert.equal(Object.hasOwn(compiledExample['relay-quality'], 'primaryBackups'), false, 'default example must not add backup routes')
+assert.equal(Object.hasOwn(compiledExample['relay-quality'], 'targetBackups'), false, 'default example must not add target backups')
+const withBackups = cloneExample()
+withBackups.modes.quality.primaryBackups = ['worker', 'helper']
+withBackups.modes.quality.executorBackups = ['analyst']
+withBackups.modes.quality.helperBackups = ['analyst']
+const backupRoutes = compileModule.compile(withBackups)[0].insert[0].config.routes['relay-quality']
+assert.deepEqual(backupRoutes.primaryBackups, [withBackups.models.worker, withBackups.models.helper], 'primary backups must compile in declared order')
+assert.deepEqual(backupRoutes.targetBackups?.relay_execute, [withBackups.models.analyst], 'executor backups must compile')
+assert.deepEqual(backupRoutes.targetBackups?.relay_quick, [withBackups.models.analyst], 'helper backups must compile')
+const expectBackupConfigError = (mutate, code) => {
+  const config = cloneExample()
+  mutate(config)
+  assert.throws(() => compileModule.compile(config), error => error instanceof compileModule.RelayConfigError && error.code === code, `backup validation must reject with ${code}`)
+}
+expectBackupConfigError((config) => { config.modes.quality.primaryBackups = ['analyst'] }, 'INVALID_BACKUP')
+expectBackupConfigError((config) => { config.modes.quality.primaryBackups = ['worker', 'helper', 'analyst'] }, 'LIMIT_EXCEEDED')
+expectBackupConfigError((config) => { config.modes.quality.primaryBackups = ['missingAlias'] }, 'DANGLING_REFERENCE')
+expectBackupConfigError((config) => { config.modes.review.reviewerBackups = ['worker'] }, 'INVALID_BACKUP')
+expectBackupConfigError((config) => {
+  config.modes.quality.helper = 'worker'
+  config.modes.quality.executorBackups = ['analyst']
+}, 'INVALID_BACKUP')
+pass('role backup fields compile in order and reject invalid aliases, limits, routes, and role boundaries')
 
 // Identity and connection contract shared by Host and Client.
 const client = readText('client.js')

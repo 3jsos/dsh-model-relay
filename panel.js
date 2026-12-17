@@ -84,6 +84,11 @@ window.__ModuleLoader__.load({
         'slot.executor': '主执行', 'slot.helper': '轻量执行', 'slot.reviewer': '独立审阅',
         'primaryBadge': '主代理', 'flow.off': '不启用', 'flow.optional': '可选角色', 'flow.aliasLabel': '{title}的模型别名',
         'flow.reviewOnly': '只读审阅禁止派工、写入和运行命令。', 'flow.direct': '此模式由主代理直接完成任务。', 'flow.adapterDefault': '适配器默认',
+        'flow.backupLabel': '备选 {index}', 'flow.backupNone': '不使用', 'flow.backupAria': '{title} · 备选 {index}', 'flow.backupPickFirst': '先选择备选 1', 'flow.backupsLabel': '备选',
+        'flow.backupsHelpTitle': '备选模型如何接替',
+        'flow.backupsHelpGuard': '仅当配额守卫启用时，当前模型达到保留阈值或收到明确的 QUOTA / ACCOUNT_QUOTA 错误，才会按备选 1、备选 2 的顺序接替；直接 API 无法在请求前读取余额，只会在明确错误后标记下一轮或后续步骤。',
+        'flow.backupsHelpFallback': '角色配置备选后，守卫按备选链接替，不再自动追加默认 DeepSeek 兜底；未配置备选时维持原来的默认兜底。',
+        'flow.backupsHelpLimits': '每个角色最多两个备选，不能与主模型相同或互相重复，且只能为已配置的角色槽设置；主执行与助手的主路由相同时，两者的备选链必须一致。关闭配额守卫后不会自动切换，也不会自动切回原模型。',
         'effort.off': '关闭', 'effort.none': '无', 'effort.minimal': '最低', 'effort.low': '低', 'effort.medium': '中', 'effort.high': '高', 'effort.xhigh': '超高', 'effort.max': '最高',
         'route.empty': '暂无记录',
         'mode.role.lead': '主代理只读，必须绑定主执行。只允许向已配置的角色派工。',
@@ -118,6 +123,7 @@ window.__ModuleLoader__.load({
         'confirm.import.title': '导入会替换当前草稿，是否继续？', 'confirm.import.body': '所选旧版 JSON 只作为新的草稿预览，不会自动保存、测试或应用。', 'confirm.import.button': '选择文件',
         'error.connect': '无法连接模型协作中心。请检查当前 DSH 页面与插件状态。', 'error.unknown': '操作失败，请稍后重试。', 'error.loadTitle': '无法读取配置', 'error.loadBody': '请检查插件状态和当前页面权限，然后重试。', 'error.importRead': '无法读取所选文件。',
         'import.error.tooLarge': '文件超过 {max} KB 的导入上限。', 'import.error.invalidJson': '文件不是有效的 JSON。', 'import.error.invalidShape': '文件不是可识别的接力配置草稿。', 'import.error.invalidVersion': '仅支持 version 为 1 的旧版 relay.json。', 'import.error.invalidType': '配置项类型无效：{path}。', 'import.error.missingKey': '缺少必填配置项：{path}。', 'import.error.missingModels': '配置至少需要一个模型别名。', 'import.error.missingModes': '配置至少需要一个协作模式。', 'import.error.limitExceeded': '内容超过允许的长度或数量上限（最多 {max}）。', 'import.error.invalidAlias': '模型别名格式无效：{path}。', 'import.error.invalidModeId': '模式 ID 格式无效或使用了保留名称：{path}。', 'import.error.invalidValue': '配置值无效：{path}。', 'import.error.danglingReference': '存在指向未知模型别名的绑定：{path}。', 'import.error.missingExecutor': '主代理为 lead 的模式必须绑定主执行。', 'import.error.reviewDelegation': '只读审阅模式不能配置派工对象。', 'import.error.credentials': '文件中包含疑似凭据或凭据字段，已拒绝导入。请在 DSH 的模型设置中管理密钥和账号授权。', 'import.error.unknownKey': '包含不支持的字段：{field}。', 'import.error.unverified': '只有通过校验且未再修改的当前草稿可以导出，请重新校验。',
+        'import.error.invalidBackup': '备选模型配置无效：{path}。每槽最多 2 个已存在且互不重复的模型别名，不能与该槽主模型相同，且只能用于已配置的角色槽；主执行与助手主路由相同时，两者备选顺序必须一致。',
         'action.saveGuard': '保存守卫设置',
         'action.reloadGuard': '重新载入已保存设置',
         'action.discardGuard': '放弃守卫修改',
@@ -125,10 +131,10 @@ window.__ModuleLoader__.load({
         'guard.heading': 'Magpie Codex 配额守卫',
         'guard.optionalBadge': '可选功能',
         'guard.intro': '这是可选的 Magpie Codex 配额守卫，默认启用，5 小时与 7 天窗口的剩余阈值均为 5%。它只读取本机 Magpie 配额快照（只读），不读取凭据、不修改 Magpie，也不会自动升级回 GPT。',
-        'guard.scope': '仅对此插件管理的 relay 预设生效，且当前提供商必须属于 guardedProviders、模型 ID 以 codex/ 开头（例如 magpie-responses、magpie）。回退目标固定为 deepseek-account / deepseek-flash high。',
+        'guard.scope': '仅对此插件管理的 relay 预设生效，且当前提供商必须属于 guardedProviders、模型 ID 以 codex/ 开头（例如 magpie-responses、magpie）。角色配置了备选位时，守卫优先按备选链接替；未配置备选的受保护 Magpie Codex 角色仍使用默认兜底 deepseek-account / deepseek-flash / high。',
         'guard.immediate': '保存守卫设置后立即生效，不需要“保存草稿”或“保存并应用”，也不会改动模型草稿。',
         'guard.afterFallback': '回退后需要你手动切回 GPT，或新建会话，才有机会再次使用 GPT；新会话自身的主模型仍会接受守卫检查。',
-        'guard.edges': '所有 Codex 账号均为 held 时会回退；配额数据为空或无法识别时不按阈值回退。文件缺失或无效时也不按阈值回退，但明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发回退。',
+        'guard.edges': '所有 Codex 账号均为 held 时会回退；配额数据为空或无法识别时不按阈值回退。文件缺失或无效时也不按阈值回退，但明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发回退。备选接替仅在配额守卫启用时生效；关闭守卫不会自动切换，也不会自动切回原模型。',
         'guard.reason.no-usable-codex-account': '没有可用或未被 held 的 Codex 账号',
         'guard.settingsTitle': '守卫设置',
         'guard.formBadge': '独立于模型配置草稿',
@@ -187,7 +193,7 @@ window.__ModuleLoader__.load({
         'guard.percentValue': '{value}%',
         'guard.heldNote': 'held 账号已由 Magpie 排除，不计入可用账号或最佳剩余。',
         'guard.currentPath': '当前生效路径',
-        'guard.fallbackTitle': '固定回退目标',
+        'guard.fallbackTitle': '默认兜底（未配置备选时）',
         'guard.scopeTitle': '生效范围',
         'guard.guardedProviders': '守卫生效的提供商',
         'guard.noGuardedProviders': '后端未提供 guardedProviders。',
@@ -257,6 +263,11 @@ window.__ModuleLoader__.load({
         'slot.executor': 'Executor', 'slot.helper': 'Helper', 'slot.reviewer': 'Reviewer',
         'primaryBadge': 'Primary agent', 'flow.off': 'Disabled', 'flow.optional': 'Optional role', 'flow.aliasLabel': '{title} model alias',
         'flow.reviewOnly': 'Read-only review cannot delegate, write, or run commands.', 'flow.direct': 'The primary agent completes work directly in this mode.', 'flow.adapterDefault': 'Adapter default',
+        'flow.backupLabel': 'Backup {index}', 'flow.backupNone': 'None', 'flow.backupAria': '{title} · backup {index}', 'flow.backupPickFirst': 'Choose Backup 1 first', 'flow.backupsLabel': 'Backups',
+        'flow.backupsHelpTitle': 'How backups take over',
+        'flow.backupsHelpGuard': 'Only while the quota guard is enabled does a role fall back in Backup 1, then Backup 2 order, when its current model reaches the reserve threshold or receives an explicit QUOTA / ACCOUNT_QUOTA error. Direct APIs cannot read balances before a request, so takeover is marked only for the next turn or later steps after that error.',
+        'flow.backupsHelpFallback': 'Once a role has backups configured, the guard follows that backup chain instead of appending the default DeepSeek fallback; without backups, the previous default fallback remains.',
+        'flow.backupsHelpLimits': 'Each role allows up to two backups; they must differ from the primary and from each other and require a configured role slot. When executor and helper share the same primary route, their backup lists must match. Turning the quota guard off stops automatic switching, and the original model is never restored automatically.',
         'effort.off': 'Off', 'effort.none': 'None', 'effort.minimal': 'Minimal', 'effort.low': 'Low', 'effort.medium': 'Medium', 'effort.high': 'High', 'effort.xhigh': 'Extra high', 'effort.max': 'Max',
         'route.empty': 'No record yet',
         'mode.role.lead': 'The lead is read-only and requires an executor. It can delegate only to configured roles.',
@@ -291,6 +302,7 @@ window.__ModuleLoader__.load({
         'confirm.import.title': 'Importing replaces the current draft. Continue?', 'confirm.import.body': 'The selected legacy JSON becomes a new draft preview only; it is not saved, tested, or applied automatically.', 'confirm.import.button': 'Choose file',
         'error.connect': 'Cannot connect to the model relay center. Check the current DSH page and plugin status.', 'error.unknown': 'The operation failed. Please try again.', 'error.loadTitle': 'Cannot read configuration', 'error.loadBody': 'Check the plugin status and page permissions, then retry.', 'error.importRead': 'The selected file could not be read.',
         'import.error.tooLarge': 'The file exceeds the {max} KB import limit.', 'import.error.invalidJson': 'The file is not valid JSON.', 'import.error.invalidShape': 'The file is not a recognizable relay configuration draft.', 'import.error.invalidVersion': 'Only legacy relay.json files with version 1 are supported.', 'import.error.invalidType': 'A setting has the wrong type: {path}.', 'import.error.missingKey': 'A required setting is missing: {path}.', 'import.error.missingModels': 'Configuration needs at least one model alias.', 'import.error.missingModes': 'Configuration needs at least one collaboration mode.', 'import.error.limitExceeded': 'Content exceeds the allowed limit (at most {max}).', 'import.error.invalidAlias': 'Invalid model alias name: {path}.', 'import.error.invalidModeId': 'Invalid or reserved mode ID: {path}.', 'import.error.invalidValue': 'Invalid configuration value: {path}.', 'import.error.danglingReference': 'A binding points to an unknown model alias: {path}.', 'import.error.missingExecutor': 'A mode with the lead role requires an executor.', 'import.error.reviewDelegation': 'Read-only review modes cannot configure delegation targets.', 'import.error.credentials': 'The file contains a credential or credential-like field and was rejected. Manage keys and account authorization in DSH model settings.', 'import.error.unknownKey': 'Unsupported field: {field}.', 'import.error.unverified': 'Only the current validated and unchanged draft can be exported. Validate it again.',
+        'import.error.invalidBackup': 'Invalid backup model configuration: {path}. Each slot allows at most two existing, distinct aliases that differ from the slot primary and only for configured role slots; when executor and helper share the same route, their backup lists must match in order.',
         'action.saveGuard': 'Save guard settings',
         'action.reloadGuard': 'Reload saved settings',
         'action.discardGuard': 'Discard guard edits',
@@ -298,10 +310,10 @@ window.__ModuleLoader__.load({
         'guard.heading': 'Magpie Codex quota guard',
         'guard.optionalBadge': 'Optional',
         'guard.intro': 'This is the optional Magpie Codex quota guard. It is enabled by default with a 5% remaining threshold for both the 5-hour and 7-day windows. It only reads the local Magpie quota snapshot (read-only); it does not read credentials, modify Magpie, or automatically upgrade back to GPT.',
-        'guard.scope': 'It applies only to relay presets managed by this plugin, and only when the current provider is listed in guardedProviders and the model ID starts with codex/ (for example magpie-responses or magpie). The fallback target is fixed to deepseek-account / deepseek-flash high.',
+        'guard.scope': 'It applies only to relay presets managed by this plugin, and only when the current provider is listed in guardedProviders and the model ID starts with codex/ (for example magpie-responses or magpie). When a role has backup models configured, the guard prefers that backup chain; protected Magpie Codex roles without backups still use the default fallback deepseek-account / deepseek-flash / high.',
         'guard.immediate': 'Saving guard settings takes effect immediately. It does not require Save draft or Save & apply, and it never changes the model draft.',
         'guard.afterFallback': 'After a fallback, you must manually switch back to GPT or start a new session to have a chance to use GPT again; a new session’s own primary model is still checked by the guard.',
-        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data does not trigger threshold fallback. A missing or invalid file also does not trigger threshold fallback, but explicit QUOTA or ACCOUNT_QUOTA errors can still trigger fallback.',
+        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data does not trigger threshold fallback. A missing or invalid file also does not trigger threshold fallback, but explicit QUOTA or ACCOUNT_QUOTA errors can still trigger fallback. Backups apply only while the quota guard is enabled; turning the guard off stops automatic switching, and it never automatically switches back to the original model.',
         'guard.reason.no-usable-codex-account': 'No usable, non-held Codex account',
         'guard.settingsTitle': 'Guard settings',
         'guard.formBadge': 'Separate from model config drafts',
@@ -360,7 +372,7 @@ window.__ModuleLoader__.load({
         'guard.percentValue': '{value}%',
         'guard.heldNote': 'Held accounts are already excluded by Magpie and are not counted in usable accounts or best remaining percentages.',
         'guard.currentPath': 'Active path',
-        'guard.fallbackTitle': 'Fixed fallback target',
+        'guard.fallbackTitle': 'Default fallback (when no backups are configured)',
         'guard.scopeTitle': 'Scope',
         'guard.guardedProviders': 'Providers covered by the guard',
         'guard.noGuardedProviders': 'The backend did not provide guardedProviders.',
@@ -401,13 +413,27 @@ window.__ModuleLoader__.load({
       const message = t('import.error.' + error.code, error.params || {})
       return message === 'import.error.' + error.code ? (error.message || t('error.unknown')) : message
     }
-    function Flow({ config, mode, t, change }) {
+    function Flow({ config, mode, t, change, changeBackup }) {
       const m = config.modes[mode]
       if (!m) return null
       const primaryNames = { lead: t('primary.lead'), execute: t('primary.execute'), review: t('primary.review') }
       const slotNames = { executor: t('slot.executor'), helper: t('slot.helper'), reviewer: t('slot.reviewer') }
       const children = m.role === 'review' ? [] : Object.keys(slotNames).filter(id => change || m[id])
       const models = Object.keys(config.models)
+      const modelMeta = alias => {
+        const model = config.models[alias]
+        return model ? [model.model, model.provider, effortsLabel(model.reasoningEffort, t)].filter(Boolean).join(' · ') : ''
+      }
+      function backupSummary(slot) {
+        const backupField = backupFieldOf(slot)
+        const backups = backupField && Array.isArray(m[backupField]) ? m[backupField] : []
+        if (backups.length === 0) return null
+        return box('dmr-backups-readonly',
+          sub(t('flow.backupsLabel')),
+          ...backups.map((alias, index) => h('div', { key: slot + '-backup-' + index, className: 'dmr-backup-summary' },
+            wrap(badge(t('flow.backupLabel', { index: index + 1 }), 'blue'), strong(alias)),
+            modelMeta(alias) ? sub(modelMeta(alias)) : null)))
+      }
       function node(slot) {
         const primary = slot === 'primary'
         const required = primary || (m.role === 'lead' && slot === 'executor')
@@ -416,10 +442,25 @@ window.__ModuleLoader__.load({
         const model = config.models[alias]
         const options = models.map(k => [k, k])
         if (!required) options.unshift(['', t('flow.off')])
+        const backupField = backupFieldOf(slot)
+        const backups = backupField && Array.isArray(m[backupField]) ? m[backupField] : []
+        const backupEditors = change && changeBackup && alias && backupField ? box('dmr-backups',
+          ...[0, 1].map(index => {
+            const value = backups[index] || ''
+            const choices = [['', t('flow.backupNone')], ...backupAliasOptions(m, slot, index, models, config.models).map(k => [k, k])]
+            const selected = value ? config.models[value] : null
+            const pickFirst = index === 1 && !backups[0]
+            return h('div', { key: slot + '-backup-editor-' + index, className: 'dmr-backup', title: pickFirst ? t('flow.backupPickFirst') : undefined },
+              field(t('flow.backupLabel', { index: index + 1 }),
+                select(value, choices, v => changeBackup(slot, index, v), { 'aria-label': t('flow.backupAria', { title, index: index + 1 }), disabled: pickFirst, title: pickFirst ? t('flow.backupPickFirst') : undefined }),
+                selected ? modelMeta(value) : null))
+          })) : null
         return h('div', { className: 'dmr-node' + (primary ? ' primary' : '') + (!alias ? ' optional' : ''), key: slot },
           row(glyph(primary ? 'cluster' : slot === 'reviewer' ? 'shield' : 'layers'), strong(title), primary && badge(t('primaryBadge'), 'blue')),
           change ? select(alias, options, v => change(slot, v), { 'aria-label': t('flow.aliasLabel', { title }) }) : strong(alias),
-          model ? box('dmr-description', model.model, sub(model.provider + ' · ' + effortsLabel(model.reasoningEffort, t))) : sub(t('flow.optional')))
+          model ? box('dmr-description', model.model, sub(model.provider + ' · ' + effortsLabel(model.reasoningEffort, t))) : sub(t('flow.optional')),
+          backupEditors,
+          !changeBackup ? backupSummary(slot) : null)
       }
       return box('dmr-flow' + (children.length ? '' : ' single'), node('primary'), children.length > 0 && box('dmr-branches', ...children.map(node)),
         children.length === 0 && sub(m.role === 'review' ? t('flow.reviewOnly') : t('flow.direct')))
@@ -575,7 +616,7 @@ window.__ModuleLoader__.load({
       const pressure = snapshot && snapshot.pressure ? snapshot.pressure : null
       const triggerReason = pressure && pressure.over === true ? guardReasonText(pressure.reason, t) : ''
       const fallback = snapshot ? snapshot.fallback : GUARD_DEFAULTS.fallback
-      const fallbackText = [fallback.provider, fallback.model].filter(Boolean).join(' / ') + (fallback.reasoningEffort ? ' ' + fallback.reasoningEffort : '')
+      const fallbackText = [fallback.provider, fallback.model, fallback.reasoningEffort].filter(Boolean).join(' / ')
       const routeShort = route => route ? [route.provider, route.model, route.reasoningEffort].filter(Boolean).join(' / ') : t('guard.unknown')
       const metric = (label, value) => box('dmr-guard-metric', sub(label), strong(value))
       const saveTitle = locked ? t('guard.saveDisabled.readOnly') : conflict ? t('guard.saveDisabled.conflict') : !result.ok ? t('guard.saveDisabled.invalid') : !dirty ? t('guard.saveDisabled.unchanged') : t('guard.saveHint')
@@ -760,6 +801,11 @@ window.__ModuleLoader__.load({
         if (lock.current || !draftRef.current) return
         const next = structuredClone(draftRef.current)
         fn(next)
+        if (next && next.modes && typeof next.modes === 'object') {
+          for (const modeId of Object.keys(next.modes)) {
+            if (next.modes[modeId] && typeof next.modes[modeId] === 'object') reconcileModeBackups(next.modes[modeId], next.models)
+          }
+        }
         draftRef.current = next
         dirtyRef.current = stableStringify(next) !== (dataRef.current ? stableStringify(dataRef.current.config) : '')
         setDraft(next)
@@ -1002,7 +1048,11 @@ window.__ModuleLoader__.load({
         const primaryNames = { lead: t('primary.lead'), execute: t('primary.execute'), review: t('primary.review') }
         const slotNames = { executor: t('slot.executor'), helper: t('slot.helper'), reviewer: t('slot.reviewer') }
         const modePick = id ? select(id, modes.map(k => [k, draft.modes[k].name]), v => { setMode(v); setAdding(false) }, { 'aria-label': t('overview.modeAria') }) : null
-        const setModeField = (k, v) => change(c => nonempty(c.modes[id], k, v))
+        const setModeField = (k, v) => change(c => {
+          nonempty(c.modes[id], k, v)
+          reconcileModeBackups(c.modes[id], c.models)
+        })
+        const setModeBackup = (slot, index, value) => change(c => { assignModeBackup(c.modes[id], slot, index, value, models, c.models) })
 
         if (page === 'overview') {
           const used = new Set(Object.values(draft.models || {}).map(a => a.provider))
@@ -1094,7 +1144,9 @@ window.__ModuleLoader__.load({
             box('dmr-heading', strong('relay-' + id), badge(primaryNames[m.role] || m.role, 'blue')),
             field(t('mode.nameLabel'), input(m.name, v => setModeField('name', v), { maxLength: 64 })),
             row(glyph('shield'), sub(t('mode.role.' + m.role))),
-            h(Flow, { config: draft, mode: id, t, change: setModeField }),
+            h(Flow, { config: draft, mode: id, t, change: setModeField, changeBackup: setModeBackup }),
+            h('details', null, h('summary', null, t('flow.backupsHelpTitle')), box('dmr-stack dmr-details-body dmr-backup-help',
+              sub(t('flow.backupsHelpGuard')), sub(t('flow.backupsHelpFallback')), sub(t('flow.backupsHelpLimits')))),
             h('details', null, h('summary', null, t('mode.extra')), box('dmr-stack dmr-details-body',
               field(t('mode.currentInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: m.instruction || '', onChange: e => setModeField('instruction', e.target.value) })),
               field(t('mode.allInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: draft.instruction || '', onChange: e => change(c => nonempty(c, 'instruction', e.target.value)) })),

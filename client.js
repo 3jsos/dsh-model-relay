@@ -10,11 +10,14 @@ const RELAY_IMPORT_LIMIT = 512 * 1024
 const RELAY_EXPORT_NAME = 'dsh-model-relay.json'
 const TOP_KEYS = new Set(['version', 'models', 'modes', 'instruction'])
 const ROUTE_KEYS = new Set(['provider', 'model', 'reasoningEffort'])
-const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'instruction'])
+const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups', 'instruction'])
 const ROLES = new Set(['lead', 'execute', 'review'])
 const EFFORTS = new Set(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const RESERVED_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
 const RESERVED_MODE_IDS = new Set(['worker', 'critic', '__proto__', 'prototype', 'constructor'])
+const MODE_BACKUP_LIMIT = 2
+const MODE_BACKUP_FIELDS = Object.freeze({ primary: 'primaryBackups', executor: 'executorBackups', helper: 'helperBackups', reviewer: 'reviewerBackups' })
+const MODE_BACKUP_SLOTS = ['primary', 'executor', 'helper', 'reviewer']
 const ALIAS_RE = /^[A-Za-z][A-Za-z0-9_-]*$/
 const MODE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -108,6 +111,120 @@ function requireKey(object, key, path) {
   return object[key]
 }
 
+/** Map a role slot to the optional backup array field stored on its mode. */
+function backupFieldOf(slot) {
+  return Object.prototype.hasOwnProperty.call(MODE_BACKUP_FIELDS, slot) ? MODE_BACKUP_FIELDS[slot] : null
+}
+
+/** Slots that currently have a configured primary model and may carry backups. */
+function backupSlotsForMode(mode) {
+  if (!mode || typeof mode !== 'object') return []
+  const slots = ['primary']
+  if (mode.role === 'review') return slots
+  for (const slot of ['executor', 'helper', 'reviewer']) {
+    if (typeof mode[slot] === 'string' && mode[slot].length > 0) slots.push(slot)
+  }
+  return slots
+}
+
+/** True when two model aliases resolve to the exact same provider/model/effort route. */
+function routesEquivalent(models, leftAlias, rightAlias) {
+  if (!models || typeof models !== 'object' || !leftAlias || !rightAlias) return false
+  const left = models[leftAlias]
+  const right = models[rightAlias]
+  if (!left || typeof left !== 'object' || !right || typeof right !== 'object') return false
+  return left.provider === right.provider && left.model === right.model && (left.reasoningEffort || '') === (right.reasoningEffort || '')
+}
+
+function sameBackupList(left, right) {
+  const a = Array.isArray(left) ? left : []
+  const b = Array.isArray(right) ? right : []
+  return a.length === b.length && a.every((item, index) => item === b[index])
+}
+
+/**
+ * Keep only valid backup aliases after a primary, target, or backup changes.
+ * Mutates the supplied (cloned) mode. When executor and helper resolve to the same
+ * route the backend requires identical backup lists, so both are kept in sync.
+ */
+function reconcileModeBackups(mode, models = null, preferredSlot = null) {
+  if (!mode || typeof mode !== 'object') return mode
+  const allowed = backupSlotsForMode(mode)
+  for (const slot of MODE_BACKUP_SLOTS) {
+    const field = MODE_BACKUP_FIELDS[slot]
+    if (!allowed.includes(slot) || !Array.isArray(mode[field])) { delete mode[field]; continue }
+    const primaryAlias = mode[slot]
+    const seen = new Set()
+    const kept = []
+    for (const item of mode[field]) {
+      if (typeof item !== 'string' || !item || item === primaryAlias || seen.has(item)) continue
+      seen.add(item)
+      if (kept.length < MODE_BACKUP_LIMIT) kept.push(item)
+    }
+    if (kept.length > 0) mode[field] = kept
+    else delete mode[field]
+  }
+  if (allowed.includes('executor') && allowed.includes('helper') && routesEquivalent(models, mode.executor, mode.helper)) {
+    const helperHas = Array.isArray(mode.helperBackups) && mode.helperBackups.length > 0
+    const executorHas = Array.isArray(mode.executorBackups) && mode.executorBackups.length > 0
+    const source = preferredSlot === 'helper' ? 'helper'
+      : preferredSlot === 'executor' ? 'executor'
+      : helperHas && !executorHas ? 'helper' : 'executor'
+    const sourceField = MODE_BACKUP_FIELDS[source]
+    const rawList = Array.isArray(mode[sourceField]) ? mode[sourceField] : []
+    const shared = []
+    for (const item of rawList) {
+      if (typeof item !== 'string' || !item || item === mode.executor || item === mode.helper || shared.includes(item)) continue
+      if (shared.length < MODE_BACKUP_LIMIT) shared.push(item)
+    }
+    if (shared.length > 0) {
+      mode.executorBackups = shared.slice()
+      mode.helperBackups = shared.slice()
+    } else {
+      delete mode.executorBackups
+      delete mode.helperBackups
+    }
+  }
+  return mode
+}
+
+/** Select or clear one backup position; invalid picks are ignored and equivalent routes stay in sync. */
+function assignModeBackup(mode, slot, index, alias, aliases = null, models = null) {
+  if (!mode || typeof mode !== 'object') return mode
+  const field = backupFieldOf(slot)
+  const syncSlot = slot === 'executor' || slot === 'helper' ? slot : null
+  if (!field || (index !== 0 && index !== 1) || !backupSlotsForMode(mode).includes(slot)) return reconcileModeBackups(mode, models)
+  const raw = Array.isArray(mode[field]) ? mode[field] : []
+  const current = [typeof raw[0] === 'string' ? raw[0] : '', typeof raw[1] === 'string' ? raw[1] : '']
+  const value = typeof alias === 'string' ? alias : ''
+  if (value && Array.isArray(aliases) && !aliases.includes(value)) return reconcileModeBackups(mode, models)
+  const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
+  const siblingCollision = !!value && !!siblingSlot && routesEquivalent(models, mode.executor, mode.helper) && value === mode[siblingSlot]
+  if (value && (value === mode[slot] || siblingCollision || current.some((item, at) => at !== index && item === value))) {
+    return reconcileModeBackups(mode, models, syncSlot)
+  }
+  current[index] = value
+  const next = []
+  for (const item of current) {
+    if (item && !next.includes(item) && next.length < MODE_BACKUP_LIMIT) next.push(item)
+  }
+  if (next.length > 0) mode[field] = next
+  else delete mode[field]
+  return reconcileModeBackups(mode, models, syncSlot)
+}
+
+/** Aliases offered for a backup dropdown: existing, not the slot primary, not the sibling backup. */
+function backupAliasOptions(mode, slot, index, aliases, models = null) {
+  if (!mode || !Array.isArray(aliases) || (index !== 0 && index !== 1)) return []
+  const field = backupFieldOf(slot)
+  if (!field || !backupSlotsForMode(mode).includes(slot)) return []
+  const list = Array.isArray(mode[field]) ? mode[field] : []
+  const primaryAlias = mode[slot]
+  const other = list.find((item, at) => at !== index && typeof item === 'string' && item) || null
+  const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
+  const siblingPrimary = siblingSlot && routesEquivalent(models, mode.executor, mode.helper) ? mode[siblingSlot] : null
+  return aliases.filter(alias => typeof alias === 'string' && alias && alias !== primaryAlias && alias !== other && alias !== siblingPrimary)
+}
 function normalizeDraft(raw) {
   if (!record(raw)) throw new RelayFormatError('invalidShape')
   assertOnly(raw, TOP_KEYS, '$')
@@ -167,6 +284,36 @@ function normalizeDraft(raw) {
     for (const field of ['executor', 'helper', 'reviewer']) {
       const value = ref(field, role === 'lead' && field === 'executor')
       if (value !== undefined) mode[field] = value
+    }
+    const allowedBackupSlots = backupSlotsForMode(mode)
+    for (const slot of MODE_BACKUP_SLOTS) {
+      const backupField = MODE_BACKUP_FIELDS[slot]
+      if (!own(rawMode, backupField)) continue
+      const fieldPath = pathOf(path, backupField)
+      const value = rawMode[backupField]
+      if (!Array.isArray(value)) throw new RelayFormatError('invalidBackup', { path: fieldPath })
+      const unboundDisallowed = !allowedBackupSlots.includes(slot)
+      if ((role === 'review' && slot !== 'primary') || (unboundDisallowed && value.length > 0)) {
+        throw new RelayFormatError('invalidBackup', { path: fieldPath })
+      }
+      if (unboundDisallowed) continue
+      if (value.length > 2) throw new RelayFormatError('invalidBackup', { path: fieldPath })
+      const primaryAlias = slot === 'primary' ? mode.primary : mode[slot]
+      const seen = new Set()
+      const kept = []
+      for (let index = 0; index < value.length; index += 1) {
+        const item = value[index]
+        const itemPath = fieldPath + '[' + index + ']'
+        if (typeof item !== 'string' || !own(models, item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        if (item === primaryAlias || seen.has(item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        seen.add(item)
+        kept.push(item)
+      }
+      if (kept.length > 0) mode[backupField] = kept
+    }
+    if (mode.executor && mode.helper && routesEquivalent(models, mode.executor, mode.helper) && !sameBackupList(mode.executorBackups, mode.helperBackups)) {
+      const conflictField = own(rawMode, 'executorBackups') ? 'executorBackups' : 'helperBackups'
+      throw new RelayFormatError('invalidBackup', { path: pathOf(path, conflictField) })
     }
     if (own(rawMode, 'instruction')) {
       const instruction = text(requireKey(rawMode, 'instruction', path), pathOf(path, 'instruction'), 4000, undefined, true)
@@ -431,7 +578,7 @@ function createRelayExport(draft, validation, signature, revision) {
   }
 }
     const endpoint = 'dsh-model-relay-v1'
-    const css = "/* Model relay center — all colors resolve through DSH theme tokens. */\n.dmr-center {\n  --fg: var(--dsw-alias-label-primary);\n  --muted: var(--dsw-alias-label-secondary);\n  --subtle: var(--dsw-alias-label-tertiary);\n  --base: var(--dsw-alias-bg-base);\n  --card: var(--dsw-alias-bg-layer-1);\n  --line: var(--dsw-alias-border-l1);\n  --edge: var(--dsw-alias-border-l2);\n  --edge-strong: var(--dsw-alias-border-l3);\n  --accent: var(--dsw-alias-brand-primary);\n  --primary: var(--dsw-alias-button-primary-fill);\n  --primary-hover: var(--dsw-alias-button-primary-hover);\n  --on-primary: var(--dsw-alias-label-primary-inverted);\n  --hover: var(--dsw-alias-button-ghost-active-fill);\n  --hover-strong: var(--dsw-alias-button-ghost-active-hover);\n  --good: var(--dsw-alias-state-success-primary);\n  --warn: var(--dsw-alias-state-warn-primary);\n  --danger: var(--dsw-alias-state-error-primary);\n  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--base));\n  --good-soft: color-mix(in srgb, var(--good) 10%, var(--base));\n  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--base));\n  --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--base));\n  container: dmr / inline-size;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  width: 100%;\n  color: var(--fg);\n  background: var(--base);\n  font: inherit;\n  font-size: 14px;\n  line-height: 1.55;\n  overflow-wrap: anywhere;\n}\n.dmr-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }\n.dmr-width { box-sizing: border-box; width: 100%; max-width: 1000px; margin: auto; padding-inline: clamp(20px, 4vw, 44px); }\n.dmr-center h1, .dmr-center h2 { margin: 0; color: var(--fg); font-weight: 600; line-height: 1.4; }\n.dmr-center h1 { font-size: 24px; letter-spacing: 0.01em; }\n.dmr-center h2 { font-size: 16px; }\n.dmr-center strong { font-weight: 600; }\n.dmr-center a { color: var(--accent); }\n.dmr-center p { margin: 0; }\n.dmr-center summary { cursor: pointer; font-weight: 500; }\n.dmr-center pre { box-sizing: border-box; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dmr-center progress { accent-color: var(--accent); }\n.dmr-hidden { display: none !important; }\n.dmr-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-top: max(28px, var(--dsh-frame-top-clearance, 0px)); padding-bottom: 16px; }\n.dmr-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }\n.dmr-brand-mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--dsw-radius-md); color: var(--accent); background: var(--accent-soft); }\n.dmr-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-brand-copy .dmr-sub { font-size: 13px; }\n.dmr-tabs { display: flex; gap: 26px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }\n.dmr-tabs button { appearance: none; flex: none; padding: 8px 0 11px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; white-space: nowrap; transition: color 0.12s, border-color 0.12s; }\n.dmr-tabs button[aria-current='page'] { border-color: var(--accent); color: var(--fg); font-weight: 600; }\n.dmr-tabs button:disabled { opacity: 0.5; cursor: default; }\n.dmr-content { display: block; box-sizing: border-box; min-width: 0; margin: 0; padding: 22px 0 36px; border: 0; }\n.dmr-stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }\n.dmr-stack > .dmr-heading:not(:first-child) { margin-top: 6px; }\n.dmr-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-row, .dmr-wrap, .dmr-btn { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dmr-wrap { flex-wrap: wrap; }\n.dmr-row > svg, .dmr-wrap > svg, .dmr-line > svg, .dmr-btn > svg { flex: none; }\n.dmr-row > svg { color: var(--muted); }\n.dmr-sub { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.55; }\n.dmr-description { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-description > .dmr-sub { font-size: 12px; }\n.dmr-card, .dmr-list { box-sizing: border-box; min-width: 0; padding: 20px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-lg); background: var(--card); }\n.dmr-list { padding: 0; overflow: hidden; }\n.dmr-list:empty { display: none; }\n.dmr-line { appearance: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 14px 18px; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-line + .dmr-line { border-top: 1px solid var(--line); }\n.dmr-line > .dmr-description { flex: 1 1 120px; }\n.dmr-line > strong, .dmr-line > .dmr-sub { flex: 1 1 auto; min-width: 0; }\n.dmr-line > svg { color: var(--muted); }\n.dmr-line > svg:last-child { color: var(--subtle); }\n.dmr-stat { appearance: none; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-stat > .dmr-sub { font-size: 12px; }\n.dmr-stat strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-stats .dmr-row { justify-content: space-between; }\n.dmr-btn { appearance: none; justify-content: center; flex-shrink: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }\n.dmr-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }\n.dmr-btn.quiet, .dmr-btn.link { border-color: transparent; background: transparent; }\n.dmr-btn.quiet { color: var(--muted); }\n.dmr-btn.link { padding: 4px 6px; color: var(--accent); }\n.dmr-btn.quiet, .dmr-btn.link { min-height: 30px; }\n.dmr-btn:disabled, .dmr-segments button:disabled, .dmr-input:disabled, .dmr-line:disabled, .dmr-stat:disabled { opacity: 0.5; cursor: default; }\n.dmr-center :is(.dmr-btn, .dmr-input, .dmr-line, .dmr-stat, .dmr-tabs button, .dmr-segments button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }\n.dmr-callout { box-sizing: border-box; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); color: var(--fg); font-size: 13px; }\n.dmr-callout.info { border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); background: var(--accent-soft); }\n.dmr-callout.good { border-color: color-mix(in srgb, var(--good) 24%, var(--line)); background: var(--good-soft); }\n.dmr-callout.warn { border-color: color-mix(in srgb, var(--warn) 28%, var(--line)); background: var(--warn-soft); }\n.dmr-callout.dmr-stack { gap: 10px; }\n.dmr-badge { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }\n.dmr-badge.good, .dmr-badge.warn, .dmr-badge.blue { color: var(--fg); background: var(--hover); }\n.dmr-badge.good { background: var(--good-soft); }\n.dmr-badge.warn { background: var(--warn-soft); }\n.dmr-badge.blue { background: var(--accent-soft); }\n.dmr-badge.good::before, .dmr-badge.warn::before, .dmr-badge.blue::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }\n.dmr-badge.good::before { background: var(--good); }\n.dmr-badge.warn::before { background: var(--warn); }\n.dmr-badge.blue::before { background: var(--accent); }\n.dmr-summary { display: flex; flex-direction: column; gap: 16px; background: linear-gradient(115deg, var(--accent-soft), var(--card) 72%); }\n.dmr-summary-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-summary-copy { flex: 1 1 280px; gap: 10px; }\n.dmr-summary-copy .dmr-heading { justify-content: flex-start; }\n.dmr-summary-copy strong { font-size: 16px; }\n.dmr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-stats .dmr-sub { font-size: 12px; }\n.dmr-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr); gap: 12px; }\n.dmr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }\n.dmr-field-label { font-weight: 500; }\n.dmr-input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.45; text-overflow: ellipsis; }\n.dmr-input::placeholder { color: var(--subtle); }\ntextarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }\n.dmr-segments { display: flex; gap: 4px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--hover); overflow-x: auto; }\n.dmr-segments button { appearance: none; flex: none; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; transition: background-color 0.12s, color 0.12s; }\n.dmr-segments button[aria-pressed='true'] { border-color: var(--line); background: var(--base); color: var(--fg); font-weight: 600; }\n.dmr-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 64px; padding: 20px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: radial-gradient(var(--line) 0.85px, transparent 0.95px) 0 0 / 15px 15px, var(--base); }\n.dmr-node { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-md); background: var(--card); }\n.dmr-node.primary { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }\n.dmr-node.primary > .dmr-row svg { color: var(--accent); }\n.dmr-node.optional { border-style: dashed; }\n.dmr-node > .dmr-row { flex-wrap: wrap; }\n.dmr-node > strong { font-size: 16px; }\n.dmr-branches { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dmr-branches .dmr-node::before, .dmr-flow:not(.single) .dmr-node.primary::after { content: ''; position: absolute; right: 100%; top: 50%; width: 33px; border-top: 1.5px solid var(--accent); }\n.dmr-flow:not(.single) .dmr-node.primary::after { right: auto; left: 100%; }\n.dmr-branches .dmr-node:not(:only-child)::after { content: ''; position: absolute; right: calc(100% + 32px); top: -8px; bottom: -8px; border-left: 1.5px solid var(--accent); }\n.dmr-branches .dmr-node:first-child::after { top: 50%; }\n.dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n.dmr-fact { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); gap: 16px; align-items: baseline; }\n.dmr-center details > .dmr-stack { margin-top: 14px; }\n.dmr-migration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dmr-migration-row > .dmr-description { flex: 1 1 300px; }\n.dmr-empty { align-items: center; padding: 44px 20px; text-align: center; }\n.dmr-empty progress { width: 240px; max-width: 100%; }\n.dmr-center > .dmr-hidden { display: none; }\n.dmr-footer { flex: none; max-height: 48%; overflow: auto; border-top: 1px solid var(--line); background: var(--base); }\n.dmr-footer .dmr-width { display: flex; flex-direction: column; gap: 10px; padding-block: 12px; }\n.dmr-busy { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }\n.dmr-busy progress { flex: 1; height: 4px; }\n.dmr-feedback { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }\n.dmr-feedback > span { flex: 1; min-width: 0; white-space: pre-line; }\n.dmr-feedback.good { background: var(--good-soft); }\n.dmr-feedback.warn { background: var(--warn-soft); }\n.dmr-feedback .dmr-btn { min-height: 24px; padding-block: 0; }\n.dmr-confirm { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); }\n.dmr-confirm > .dmr-description { flex: 1 1 300px; gap: 4px; }\n.dmr-confirm > .dmr-wrap { justify-content: flex-end; }\n.dmr-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-actions-status { display: flex; flex-direction: column; flex: 1 1 280px; gap: 6px; min-width: 0; }\n.dmr-actions > .dmr-wrap { flex: 1 1 auto; justify-content: flex-end; }\n.dmr-native { min-width: 0; max-width: 100%; }\n.dmr-details-body { gap: 14px; }\n@media (hover: hover) {\n  .dmr-btn:not(:disabled):hover, .dmr-line:hover, .dmr-stat:hover, .dmr-segments button:hover { background-color: var(--hover); }\n  .dmr-btn.primary:not(:disabled):hover { border-color: var(--primary-hover); background-color: var(--primary-hover); }\n  .dmr-btn.quiet:not(:disabled):hover, .dmr-btn.link:not(:disabled):hover { background-color: var(--hover); color: var(--fg); }\n  .dmr-tabs button:hover { color: var(--fg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .dmr-center *, .dmr-center *::before, .dmr-center *::after { transition: none !important; }\n}\n@container dmr (max-width: 700px) {\n  .dmr-width { padding-inline: 16px; }\n  .dmr-center h1 { font-size: 21px; }\n  .dmr-fields { grid-template-columns: 1fr; }\n  .dmr-tabs { gap: 18px; }\n  .dmr-card, .dmr-summary { padding: 14px; }\n  .dmr-list { padding: 0; }\n  .dmr-flow { grid-template-columns: 1fr; gap: 18px; padding: 14px; }\n  .dmr-branches { padding-left: 20px; }\n  .dmr-branches .dmr-node::before { width: 11px; }\n  .dmr-branches .dmr-node:not(:only-child)::after, .dmr-branches .dmr-node:only-child::after { content: ''; position: absolute; right: calc(100% + 10px); border-left: 1.5px solid var(--accent); }\n  .dmr-flow .dmr-branches .dmr-node:first-child::after { top: -20px; }\n  .dmr-flow .dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n  .dmr-flow:not(.single) .dmr-node.primary::after { display: none; }\n  .dmr-stat { padding: 4px; }\n  .dmr-stat svg { display: none; }\n  .dmr-stat strong { font-size: 18px; }\n  .dmr-stats .dmr-sub { font-size: 12px; }\n  .dmr-line { padding: 12px; gap: 8px; }\n  .dmr-line > svg:first-child { display: none; }\n  .dmr-heading { gap: 8px; }\n  .dmr-wrap { gap: 6px; }\n  .dmr-fact { grid-template-columns: 1fr; gap: 4px; }\n  .dmr-actions { align-items: stretch; }\n  .dmr-actions > .dmr-wrap { justify-content: flex-start; }\n  .dmr-confirm { padding: 12px; }\n  .dmr-confirm > .dmr-wrap { justify-content: flex-start; }\n  .dmr-migration-row { align-items: flex-start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-center h1 { font-size: 20px; }\n  .dmr-header { padding-bottom: 8px; }\n  .dmr-content { padding-top: 16px; }\n  .dmr-tabs { gap: 14px; font-size: 13px; }\n  .dmr-btn { padding-inline: 9px; }\n  .dmr-branches { padding-left: 12px; }\n  .dmr-line { flex-wrap: wrap; }\n  .dmr-line > .dmr-description:first-of-type { flex-basis: 100%; }\n  .dmr-stats { gap: 0; }\n  .dmr-stats .dmr-sub { font-size: 11px; }\n  .dmr-stats strong { font-size: 16px; }\n  .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }\n}\n@media (pointer: coarse) { .dmr-input { font-size: 16px; } }\n\n/* Quota guard page — reuses the same DSH theme tokens and card system. */\n.dmr-guard-intro { gap: 12px; }\n.dmr-guard-check { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; color: var(--fg); font-size: 14px; }\n.dmr-guard-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }\n.dmr-guard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }\n.dmr-field-error { color: var(--danger); font-size: 12px; font-weight: 500; line-height: 1.5; }\n.dmr-input[aria-invalid='true'] { border-color: var(--warn); }\n.dmr-guard-path { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 12px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }\n.dmr-guard-route { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }\n.dmr-guard-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }\n.dmr-guard-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-guard-metric strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-guard-metric .dmr-sub { font-size: 12px; }\n.dmr-guard-section { gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }\n@container dmr (max-width: 700px) {\n  .dmr-guard-grid { grid-template-columns: 1fr; }\n  .dmr-guard-metrics { gap: 6px; }\n  .dmr-guard-metric { padding: 8px; }\n  .dmr-guard-metric strong { font-size: 18px; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-guard-metrics { grid-template-columns: 1fr; }\n  .dmr-guard-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }\n  .dmr-guard-metric strong { font-size: 17px; }\n}\n"
+    const css = "/* Model relay center — all colors resolve through DSH theme tokens. */\n.dmr-center {\n  --fg: var(--dsw-alias-label-primary);\n  --muted: var(--dsw-alias-label-secondary);\n  --subtle: var(--dsw-alias-label-tertiary);\n  --base: var(--dsw-alias-bg-base);\n  --card: var(--dsw-alias-bg-layer-1);\n  --line: var(--dsw-alias-border-l1);\n  --edge: var(--dsw-alias-border-l2);\n  --edge-strong: var(--dsw-alias-border-l3);\n  --accent: var(--dsw-alias-brand-primary);\n  --primary: var(--dsw-alias-button-primary-fill);\n  --primary-hover: var(--dsw-alias-button-primary-hover);\n  --on-primary: var(--dsw-alias-label-primary-inverted);\n  --hover: var(--dsw-alias-button-ghost-active-fill);\n  --hover-strong: var(--dsw-alias-button-ghost-active-hover);\n  --good: var(--dsw-alias-state-success-primary);\n  --warn: var(--dsw-alias-state-warn-primary);\n  --danger: var(--dsw-alias-state-error-primary);\n  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--base));\n  --good-soft: color-mix(in srgb, var(--good) 10%, var(--base));\n  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--base));\n  --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--base));\n  container: dmr / inline-size;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  width: 100%;\n  color: var(--fg);\n  background: var(--base);\n  font: inherit;\n  font-size: 14px;\n  line-height: 1.55;\n  overflow-wrap: anywhere;\n}\n.dmr-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }\n.dmr-width { box-sizing: border-box; width: 100%; max-width: 1000px; margin: auto; padding-inline: clamp(20px, 4vw, 44px); }\n.dmr-center h1, .dmr-center h2 { margin: 0; color: var(--fg); font-weight: 600; line-height: 1.4; }\n.dmr-center h1 { font-size: 24px; letter-spacing: 0.01em; }\n.dmr-center h2 { font-size: 16px; }\n.dmr-center strong { font-weight: 600; }\n.dmr-center a { color: var(--accent); }\n.dmr-center p { margin: 0; }\n.dmr-center summary { cursor: pointer; font-weight: 500; }\n.dmr-center pre { box-sizing: border-box; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dmr-center progress { accent-color: var(--accent); }\n.dmr-hidden { display: none !important; }\n.dmr-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-top: max(28px, var(--dsh-frame-top-clearance, 0px)); padding-bottom: 16px; }\n.dmr-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }\n.dmr-brand-mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--dsw-radius-md); color: var(--accent); background: var(--accent-soft); }\n.dmr-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-brand-copy .dmr-sub { font-size: 13px; }\n.dmr-tabs { display: flex; gap: 26px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }\n.dmr-tabs button { appearance: none; flex: none; padding: 8px 0 11px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; white-space: nowrap; transition: color 0.12s, border-color 0.12s; }\n.dmr-tabs button[aria-current='page'] { border-color: var(--accent); color: var(--fg); font-weight: 600; }\n.dmr-tabs button:disabled { opacity: 0.5; cursor: default; }\n.dmr-content { display: block; box-sizing: border-box; min-width: 0; margin: 0; padding: 22px 0 36px; border: 0; }\n.dmr-stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }\n.dmr-stack > .dmr-heading:not(:first-child) { margin-top: 6px; }\n.dmr-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-row, .dmr-wrap, .dmr-btn { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dmr-wrap { flex-wrap: wrap; }\n.dmr-row > svg, .dmr-wrap > svg, .dmr-line > svg, .dmr-btn > svg { flex: none; }\n.dmr-row > svg { color: var(--muted); }\n.dmr-sub { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.55; }\n.dmr-description { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-description > .dmr-sub { font-size: 12px; }\n.dmr-card, .dmr-list { box-sizing: border-box; min-width: 0; padding: 20px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-lg); background: var(--card); }\n.dmr-list { padding: 0; overflow: hidden; }\n.dmr-list:empty { display: none; }\n.dmr-line { appearance: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 14px 18px; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-line + .dmr-line { border-top: 1px solid var(--line); }\n.dmr-line > .dmr-description { flex: 1 1 120px; }\n.dmr-line > strong, .dmr-line > .dmr-sub { flex: 1 1 auto; min-width: 0; }\n.dmr-line > svg { color: var(--muted); }\n.dmr-line > svg:last-child { color: var(--subtle); }\n.dmr-stat { appearance: none; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-stat > .dmr-sub { font-size: 12px; }\n.dmr-stat strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-stats .dmr-row { justify-content: space-between; }\n.dmr-btn { appearance: none; justify-content: center; flex-shrink: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }\n.dmr-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }\n.dmr-btn.quiet, .dmr-btn.link { border-color: transparent; background: transparent; }\n.dmr-btn.quiet { color: var(--muted); }\n.dmr-btn.link { padding: 4px 6px; color: var(--accent); }\n.dmr-btn.quiet, .dmr-btn.link { min-height: 30px; }\n.dmr-btn:disabled, .dmr-segments button:disabled, .dmr-input:disabled, .dmr-line:disabled, .dmr-stat:disabled { opacity: 0.5; cursor: default; }\n.dmr-center :is(.dmr-btn, .dmr-input, .dmr-line, .dmr-stat, .dmr-tabs button, .dmr-segments button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }\n.dmr-callout { box-sizing: border-box; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); color: var(--fg); font-size: 13px; }\n.dmr-callout.info { border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); background: var(--accent-soft); }\n.dmr-callout.good { border-color: color-mix(in srgb, var(--good) 24%, var(--line)); background: var(--good-soft); }\n.dmr-callout.warn { border-color: color-mix(in srgb, var(--warn) 28%, var(--line)); background: var(--warn-soft); }\n.dmr-callout.dmr-stack { gap: 10px; }\n.dmr-badge { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }\n.dmr-badge.good, .dmr-badge.warn, .dmr-badge.blue { color: var(--fg); background: var(--hover); }\n.dmr-badge.good { background: var(--good-soft); }\n.dmr-badge.warn { background: var(--warn-soft); }\n.dmr-badge.blue { background: var(--accent-soft); }\n.dmr-badge.good::before, .dmr-badge.warn::before, .dmr-badge.blue::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }\n.dmr-badge.good::before { background: var(--good); }\n.dmr-badge.warn::before { background: var(--warn); }\n.dmr-badge.blue::before { background: var(--accent); }\n.dmr-summary { display: flex; flex-direction: column; gap: 16px; background: linear-gradient(115deg, var(--accent-soft), var(--card) 72%); }\n.dmr-summary-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-summary-copy { flex: 1 1 280px; gap: 10px; }\n.dmr-summary-copy .dmr-heading { justify-content: flex-start; }\n.dmr-summary-copy strong { font-size: 16px; }\n.dmr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-stats .dmr-sub { font-size: 12px; }\n.dmr-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr); gap: 12px; }\n.dmr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }\n.dmr-field-label { font-weight: 500; }\n.dmr-input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.45; text-overflow: ellipsis; }\n.dmr-input::placeholder { color: var(--subtle); }\ntextarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }\n.dmr-segments { display: flex; gap: 4px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--hover); overflow-x: auto; }\n.dmr-segments button { appearance: none; flex: none; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; transition: background-color 0.12s, color 0.12s; }\n.dmr-segments button[aria-pressed='true'] { border-color: var(--line); background: var(--base); color: var(--fg); font-weight: 600; }\n.dmr-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 64px; padding: 20px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: radial-gradient(var(--line) 0.85px, transparent 0.95px) 0 0 / 15px 15px, var(--base); }\n.dmr-node { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-md); background: var(--card); }\n.dmr-node.primary { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }\n.dmr-node.primary > .dmr-row svg { color: var(--accent); }\n.dmr-node.optional { border-style: dashed; }\n.dmr-node > .dmr-row { flex-wrap: wrap; }\n.dmr-node > strong { font-size: 16px; }\n.dmr-branches { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dmr-branches .dmr-node::before, .dmr-flow:not(.single) .dmr-node.primary::after { content: ''; position: absolute; right: 100%; top: 50%; width: 33px; border-top: 1.5px solid var(--accent); }\n.dmr-flow:not(.single) .dmr-node.primary::after { right: auto; left: 100%; }\n.dmr-branches .dmr-node:not(:only-child)::after { content: ''; position: absolute; right: calc(100% + 32px); top: -8px; bottom: -8px; border-left: 1.5px solid var(--accent); }\n.dmr-branches .dmr-node:first-child::after { top: 50%; }\n.dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n.dmr-fact { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); gap: 16px; align-items: baseline; }\n.dmr-center details > .dmr-stack { margin-top: 14px; }\n.dmr-migration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dmr-migration-row > .dmr-description { flex: 1 1 300px; }\n.dmr-empty { align-items: center; padding: 44px 20px; text-align: center; }\n.dmr-empty progress { width: 240px; max-width: 100%; }\n.dmr-center > .dmr-hidden { display: none; }\n.dmr-footer { flex: none; max-height: 48%; overflow: auto; border-top: 1px solid var(--line); background: var(--base); }\n.dmr-footer .dmr-width { display: flex; flex-direction: column; gap: 10px; padding-block: 12px; }\n.dmr-busy { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }\n.dmr-busy progress { flex: 1; height: 4px; }\n.dmr-feedback { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }\n.dmr-feedback > span { flex: 1; min-width: 0; white-space: pre-line; }\n.dmr-feedback.good { background: var(--good-soft); }\n.dmr-feedback.warn { background: var(--warn-soft); }\n.dmr-feedback .dmr-btn { min-height: 24px; padding-block: 0; }\n.dmr-confirm { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); }\n.dmr-confirm > .dmr-description { flex: 1 1 300px; gap: 4px; }\n.dmr-confirm > .dmr-wrap { justify-content: flex-end; }\n.dmr-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-actions-status { display: flex; flex-direction: column; flex: 1 1 280px; gap: 6px; min-width: 0; }\n.dmr-actions > .dmr-wrap { flex: 1 1 auto; justify-content: flex-end; }\n.dmr-native { min-width: 0; max-width: 100%; }\n.dmr-details-body { gap: 14px; }\n@media (hover: hover) {\n  .dmr-btn:not(:disabled):hover, .dmr-line:hover, .dmr-stat:hover, .dmr-segments button:hover { background-color: var(--hover); }\n  .dmr-btn.primary:not(:disabled):hover { border-color: var(--primary-hover); background-color: var(--primary-hover); }\n  .dmr-btn.quiet:not(:disabled):hover, .dmr-btn.link:not(:disabled):hover { background-color: var(--hover); color: var(--fg); }\n  .dmr-tabs button:hover { color: var(--fg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .dmr-center *, .dmr-center *::before, .dmr-center *::after { transition: none !important; }\n}\n@container dmr (max-width: 700px) {\n  .dmr-width { padding-inline: 16px; }\n  .dmr-center h1 { font-size: 21px; }\n  .dmr-fields { grid-template-columns: 1fr; }\n  .dmr-tabs { gap: 18px; }\n  .dmr-card, .dmr-summary { padding: 14px; }\n  .dmr-list { padding: 0; }\n  .dmr-flow { grid-template-columns: 1fr; gap: 18px; padding: 14px; }\n  .dmr-branches { padding-left: 20px; }\n  .dmr-branches .dmr-node::before { width: 11px; }\n  .dmr-branches .dmr-node:not(:only-child)::after, .dmr-branches .dmr-node:only-child::after { content: ''; position: absolute; right: calc(100% + 10px); border-left: 1.5px solid var(--accent); }\n  .dmr-flow .dmr-branches .dmr-node:first-child::after { top: -20px; }\n  .dmr-flow .dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n  .dmr-flow:not(.single) .dmr-node.primary::after { display: none; }\n  .dmr-stat { padding: 4px; }\n  .dmr-stat svg { display: none; }\n  .dmr-stat strong { font-size: 18px; }\n  .dmr-stats .dmr-sub { font-size: 12px; }\n  .dmr-line { padding: 12px; gap: 8px; }\n  .dmr-line > svg:first-child { display: none; }\n  .dmr-heading { gap: 8px; }\n  .dmr-wrap { gap: 6px; }\n  .dmr-fact { grid-template-columns: 1fr; gap: 4px; }\n  .dmr-actions { align-items: stretch; }\n  .dmr-actions > .dmr-wrap { justify-content: flex-start; }\n  .dmr-confirm { padding: 12px; }\n  .dmr-confirm > .dmr-wrap { justify-content: flex-start; }\n  .dmr-migration-row { align-items: flex-start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-center h1 { font-size: 20px; }\n  .dmr-header { padding-bottom: 8px; }\n  .dmr-content { padding-top: 16px; }\n  .dmr-tabs { gap: 14px; font-size: 13px; }\n  .dmr-btn { padding-inline: 9px; }\n  .dmr-branches { padding-left: 12px; }\n  .dmr-line { flex-wrap: wrap; }\n  .dmr-line > .dmr-description:first-of-type { flex-basis: 100%; }\n  .dmr-stats { gap: 0; }\n  .dmr-stats .dmr-sub { font-size: 11px; }\n  .dmr-stats strong { font-size: 16px; }\n  .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }\n}\n@media (pointer: coarse) { .dmr-input { font-size: 16px; } }\n\n/* Quota guard page — reuses the same DSH theme tokens and card system. */\n.dmr-guard-intro { gap: 12px; }\n.dmr-guard-check { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; color: var(--fg); font-size: 14px; }\n.dmr-guard-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }\n.dmr-guard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }\n.dmr-field-error { color: var(--danger); font-size: 12px; font-weight: 500; line-height: 1.5; }\n.dmr-input[aria-invalid='true'] { border-color: var(--warn); }\n.dmr-guard-path { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 12px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }\n.dmr-guard-route { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }\n.dmr-guard-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }\n.dmr-guard-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: var(--base); }\n.dmr-guard-metric strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-guard-metric .dmr-sub { font-size: 12px; }\n.dmr-guard-section { gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }\n@container dmr (max-width: 700px) {\n  .dmr-guard-grid { grid-template-columns: 1fr; }\n  .dmr-guard-metrics { gap: 6px; }\n  .dmr-guard-metric { padding: 8px; }\n  .dmr-guard-metric strong { font-size: 18px; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-guard-metrics { grid-template-columns: 1fr; }\n  .dmr-guard-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }\n  .dmr-guard-metric strong { font-size: 17px; }\n}\n\n/* Role backup slots — compact selects inside Flow nodes. */\n.dmr-backups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; padding-top: 2px; }\n.dmr-backup { min-width: 0; }\n.dmr-backup .dmr-field { gap: 4px; font-size: 12px; }\n.dmr-backup .dmr-field-label { font-weight: 500; }\n.dmr-backup .dmr-input { height: 32px; padding: 4px 8px; font-size: 13px; }\n.dmr-backup .dmr-sub { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }\n.dmr-backups-readonly { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 2px; }\n.dmr-backup-summary { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); }\n.dmr-backup-summary > .dmr-wrap { gap: 6px; }\n.dmr-backup-summary strong { font-size: 13px; }\n.dmr-backup-summary .dmr-sub { font-size: 11px; line-height: 1.45; }\n.dmr-backup-summary .dmr-badge { padding: 1px 6px; font-size: 11px; }\n.dmr-backup-help { gap: 8px; }\n@container dmr (max-width: 470px) { .dmr-backups { grid-template-columns: 1fr; } }\n"
     const icons = {
       cluster: 'M9 4a3 3 0 1 0 6 0a3 3 0 1 0-6 0M2 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M16 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 7v2q0 3-3 3H7q-2 0-2 2v2m7-7q0 3 3 3h2q2 0 2 2v2',
       back: 'M20 12H4m7-7-7 7 7 7',
@@ -509,6 +656,11 @@ function createRelayExport(draft, validation, signature, revision) {
         'slot.executor': '主执行', 'slot.helper': '轻量执行', 'slot.reviewer': '独立审阅',
         'primaryBadge': '主代理', 'flow.off': '不启用', 'flow.optional': '可选角色', 'flow.aliasLabel': '{title}的模型别名',
         'flow.reviewOnly': '只读审阅禁止派工、写入和运行命令。', 'flow.direct': '此模式由主代理直接完成任务。', 'flow.adapterDefault': '适配器默认',
+        'flow.backupLabel': '备选 {index}', 'flow.backupNone': '不使用', 'flow.backupAria': '{title} · 备选 {index}', 'flow.backupPickFirst': '先选择备选 1', 'flow.backupsLabel': '备选',
+        'flow.backupsHelpTitle': '备选模型如何接替',
+        'flow.backupsHelpGuard': '仅当配额守卫启用时，当前模型达到保留阈值或收到明确的 QUOTA / ACCOUNT_QUOTA 错误，才会按备选 1、备选 2 的顺序接替；直接 API 无法在请求前读取余额，只会在明确错误后标记下一轮或后续步骤。',
+        'flow.backupsHelpFallback': '角色配置备选后，守卫按备选链接替，不再自动追加默认 DeepSeek 兜底；未配置备选时维持原来的默认兜底。',
+        'flow.backupsHelpLimits': '每个角色最多两个备选，不能与主模型相同或互相重复，且只能为已配置的角色槽设置；主执行与助手的主路由相同时，两者的备选链必须一致。关闭配额守卫后不会自动切换，也不会自动切回原模型。',
         'effort.off': '关闭', 'effort.none': '无', 'effort.minimal': '最低', 'effort.low': '低', 'effort.medium': '中', 'effort.high': '高', 'effort.xhigh': '超高', 'effort.max': '最高',
         'route.empty': '暂无记录',
         'mode.role.lead': '主代理只读，必须绑定主执行。只允许向已配置的角色派工。',
@@ -543,6 +695,7 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.import.title': '导入会替换当前草稿，是否继续？', 'confirm.import.body': '所选旧版 JSON 只作为新的草稿预览，不会自动保存、测试或应用。', 'confirm.import.button': '选择文件',
         'error.connect': '无法连接模型协作中心。请检查当前 DSH 页面与插件状态。', 'error.unknown': '操作失败，请稍后重试。', 'error.loadTitle': '无法读取配置', 'error.loadBody': '请检查插件状态和当前页面权限，然后重试。', 'error.importRead': '无法读取所选文件。',
         'import.error.tooLarge': '文件超过 {max} KB 的导入上限。', 'import.error.invalidJson': '文件不是有效的 JSON。', 'import.error.invalidShape': '文件不是可识别的接力配置草稿。', 'import.error.invalidVersion': '仅支持 version 为 1 的旧版 relay.json。', 'import.error.invalidType': '配置项类型无效：{path}。', 'import.error.missingKey': '缺少必填配置项：{path}。', 'import.error.missingModels': '配置至少需要一个模型别名。', 'import.error.missingModes': '配置至少需要一个协作模式。', 'import.error.limitExceeded': '内容超过允许的长度或数量上限（最多 {max}）。', 'import.error.invalidAlias': '模型别名格式无效：{path}。', 'import.error.invalidModeId': '模式 ID 格式无效或使用了保留名称：{path}。', 'import.error.invalidValue': '配置值无效：{path}。', 'import.error.danglingReference': '存在指向未知模型别名的绑定：{path}。', 'import.error.missingExecutor': '主代理为 lead 的模式必须绑定主执行。', 'import.error.reviewDelegation': '只读审阅模式不能配置派工对象。', 'import.error.credentials': '文件中包含疑似凭据或凭据字段，已拒绝导入。请在 DSH 的模型设置中管理密钥和账号授权。', 'import.error.unknownKey': '包含不支持的字段：{field}。', 'import.error.unverified': '只有通过校验且未再修改的当前草稿可以导出，请重新校验。',
+        'import.error.invalidBackup': '备选模型配置无效：{path}。每槽最多 2 个已存在且互不重复的模型别名，不能与该槽主模型相同，且只能用于已配置的角色槽；主执行与助手主路由相同时，两者备选顺序必须一致。',
         'action.saveGuard': '保存守卫设置',
         'action.reloadGuard': '重新载入已保存设置',
         'action.discardGuard': '放弃守卫修改',
@@ -550,10 +703,10 @@ function createRelayExport(draft, validation, signature, revision) {
         'guard.heading': 'Magpie Codex 配额守卫',
         'guard.optionalBadge': '可选功能',
         'guard.intro': '这是可选的 Magpie Codex 配额守卫，默认启用，5 小时与 7 天窗口的剩余阈值均为 5%。它只读取本机 Magpie 配额快照（只读），不读取凭据、不修改 Magpie，也不会自动升级回 GPT。',
-        'guard.scope': '仅对此插件管理的 relay 预设生效，且当前提供商必须属于 guardedProviders、模型 ID 以 codex/ 开头（例如 magpie-responses、magpie）。回退目标固定为 deepseek-account / deepseek-flash high。',
+        'guard.scope': '仅对此插件管理的 relay 预设生效，且当前提供商必须属于 guardedProviders、模型 ID 以 codex/ 开头（例如 magpie-responses、magpie）。角色配置了备选位时，守卫优先按备选链接替；未配置备选的受保护 Magpie Codex 角色仍使用默认兜底 deepseek-account / deepseek-flash / high。',
         'guard.immediate': '保存守卫设置后立即生效，不需要“保存草稿”或“保存并应用”，也不会改动模型草稿。',
         'guard.afterFallback': '回退后需要你手动切回 GPT，或新建会话，才有机会再次使用 GPT；新会话自身的主模型仍会接受守卫检查。',
-        'guard.edges': '所有 Codex 账号均为 held 时会回退；配额数据为空或无法识别时不按阈值回退。文件缺失或无效时也不按阈值回退，但明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发回退。',
+        'guard.edges': '所有 Codex 账号均为 held 时会回退；配额数据为空或无法识别时不按阈值回退。文件缺失或无效时也不按阈值回退，但明确的 QUOTA 或 ACCOUNT_QUOTA 错误仍可触发回退。备选接替仅在配额守卫启用时生效；关闭守卫不会自动切换，也不会自动切回原模型。',
         'guard.reason.no-usable-codex-account': '没有可用或未被 held 的 Codex 账号',
         'guard.settingsTitle': '守卫设置',
         'guard.formBadge': '独立于模型配置草稿',
@@ -612,7 +765,7 @@ function createRelayExport(draft, validation, signature, revision) {
         'guard.percentValue': '{value}%',
         'guard.heldNote': 'held 账号已由 Magpie 排除，不计入可用账号或最佳剩余。',
         'guard.currentPath': '当前生效路径',
-        'guard.fallbackTitle': '固定回退目标',
+        'guard.fallbackTitle': '默认兜底（未配置备选时）',
         'guard.scopeTitle': '生效范围',
         'guard.guardedProviders': '守卫生效的提供商',
         'guard.noGuardedProviders': '后端未提供 guardedProviders。',
@@ -682,6 +835,11 @@ function createRelayExport(draft, validation, signature, revision) {
         'slot.executor': 'Executor', 'slot.helper': 'Helper', 'slot.reviewer': 'Reviewer',
         'primaryBadge': 'Primary agent', 'flow.off': 'Disabled', 'flow.optional': 'Optional role', 'flow.aliasLabel': '{title} model alias',
         'flow.reviewOnly': 'Read-only review cannot delegate, write, or run commands.', 'flow.direct': 'The primary agent completes work directly in this mode.', 'flow.adapterDefault': 'Adapter default',
+        'flow.backupLabel': 'Backup {index}', 'flow.backupNone': 'None', 'flow.backupAria': '{title} · backup {index}', 'flow.backupPickFirst': 'Choose Backup 1 first', 'flow.backupsLabel': 'Backups',
+        'flow.backupsHelpTitle': 'How backups take over',
+        'flow.backupsHelpGuard': 'Only while the quota guard is enabled does a role fall back in Backup 1, then Backup 2 order, when its current model reaches the reserve threshold or receives an explicit QUOTA / ACCOUNT_QUOTA error. Direct APIs cannot read balances before a request, so takeover is marked only for the next turn or later steps after that error.',
+        'flow.backupsHelpFallback': 'Once a role has backups configured, the guard follows that backup chain instead of appending the default DeepSeek fallback; without backups, the previous default fallback remains.',
+        'flow.backupsHelpLimits': 'Each role allows up to two backups; they must differ from the primary and from each other and require a configured role slot. When executor and helper share the same primary route, their backup lists must match. Turning the quota guard off stops automatic switching, and the original model is never restored automatically.',
         'effort.off': 'Off', 'effort.none': 'None', 'effort.minimal': 'Minimal', 'effort.low': 'Low', 'effort.medium': 'Medium', 'effort.high': 'High', 'effort.xhigh': 'Extra high', 'effort.max': 'Max',
         'route.empty': 'No record yet',
         'mode.role.lead': 'The lead is read-only and requires an executor. It can delegate only to configured roles.',
@@ -716,6 +874,7 @@ function createRelayExport(draft, validation, signature, revision) {
         'confirm.import.title': 'Importing replaces the current draft. Continue?', 'confirm.import.body': 'The selected legacy JSON becomes a new draft preview only; it is not saved, tested, or applied automatically.', 'confirm.import.button': 'Choose file',
         'error.connect': 'Cannot connect to the model relay center. Check the current DSH page and plugin status.', 'error.unknown': 'The operation failed. Please try again.', 'error.loadTitle': 'Cannot read configuration', 'error.loadBody': 'Check the plugin status and page permissions, then retry.', 'error.importRead': 'The selected file could not be read.',
         'import.error.tooLarge': 'The file exceeds the {max} KB import limit.', 'import.error.invalidJson': 'The file is not valid JSON.', 'import.error.invalidShape': 'The file is not a recognizable relay configuration draft.', 'import.error.invalidVersion': 'Only legacy relay.json files with version 1 are supported.', 'import.error.invalidType': 'A setting has the wrong type: {path}.', 'import.error.missingKey': 'A required setting is missing: {path}.', 'import.error.missingModels': 'Configuration needs at least one model alias.', 'import.error.missingModes': 'Configuration needs at least one collaboration mode.', 'import.error.limitExceeded': 'Content exceeds the allowed limit (at most {max}).', 'import.error.invalidAlias': 'Invalid model alias name: {path}.', 'import.error.invalidModeId': 'Invalid or reserved mode ID: {path}.', 'import.error.invalidValue': 'Invalid configuration value: {path}.', 'import.error.danglingReference': 'A binding points to an unknown model alias: {path}.', 'import.error.missingExecutor': 'A mode with the lead role requires an executor.', 'import.error.reviewDelegation': 'Read-only review modes cannot configure delegation targets.', 'import.error.credentials': 'The file contains a credential or credential-like field and was rejected. Manage keys and account authorization in DSH model settings.', 'import.error.unknownKey': 'Unsupported field: {field}.', 'import.error.unverified': 'Only the current validated and unchanged draft can be exported. Validate it again.',
+        'import.error.invalidBackup': 'Invalid backup model configuration: {path}. Each slot allows at most two existing, distinct aliases that differ from the slot primary and only for configured role slots; when executor and helper share the same route, their backup lists must match in order.',
         'action.saveGuard': 'Save guard settings',
         'action.reloadGuard': 'Reload saved settings',
         'action.discardGuard': 'Discard guard edits',
@@ -723,10 +882,10 @@ function createRelayExport(draft, validation, signature, revision) {
         'guard.heading': 'Magpie Codex quota guard',
         'guard.optionalBadge': 'Optional',
         'guard.intro': 'This is the optional Magpie Codex quota guard. It is enabled by default with a 5% remaining threshold for both the 5-hour and 7-day windows. It only reads the local Magpie quota snapshot (read-only); it does not read credentials, modify Magpie, or automatically upgrade back to GPT.',
-        'guard.scope': 'It applies only to relay presets managed by this plugin, and only when the current provider is listed in guardedProviders and the model ID starts with codex/ (for example magpie-responses or magpie). The fallback target is fixed to deepseek-account / deepseek-flash high.',
+        'guard.scope': 'It applies only to relay presets managed by this plugin, and only when the current provider is listed in guardedProviders and the model ID starts with codex/ (for example magpie-responses or magpie). When a role has backup models configured, the guard prefers that backup chain; protected Magpie Codex roles without backups still use the default fallback deepseek-account / deepseek-flash / high.',
         'guard.immediate': 'Saving guard settings takes effect immediately. It does not require Save draft or Save & apply, and it never changes the model draft.',
         'guard.afterFallback': 'After a fallback, you must manually switch back to GPT or start a new session to have a chance to use GPT again; a new session’s own primary model is still checked by the guard.',
-        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data does not trigger threshold fallback. A missing or invalid file also does not trigger threshold fallback, but explicit QUOTA or ACCOUNT_QUOTA errors can still trigger fallback.',
+        'guard.edges': 'Fallback triggers when all Codex accounts are held. Empty or unrecognized quota data does not trigger threshold fallback. A missing or invalid file also does not trigger threshold fallback, but explicit QUOTA or ACCOUNT_QUOTA errors can still trigger fallback. Backups apply only while the quota guard is enabled; turning the guard off stops automatic switching, and it never automatically switches back to the original model.',
         'guard.reason.no-usable-codex-account': 'No usable, non-held Codex account',
         'guard.settingsTitle': 'Guard settings',
         'guard.formBadge': 'Separate from model config drafts',
@@ -785,7 +944,7 @@ function createRelayExport(draft, validation, signature, revision) {
         'guard.percentValue': '{value}%',
         'guard.heldNote': 'Held accounts are already excluded by Magpie and are not counted in usable accounts or best remaining percentages.',
         'guard.currentPath': 'Active path',
-        'guard.fallbackTitle': 'Fixed fallback target',
+        'guard.fallbackTitle': 'Default fallback (when no backups are configured)',
         'guard.scopeTitle': 'Scope',
         'guard.guardedProviders': 'Providers covered by the guard',
         'guard.noGuardedProviders': 'The backend did not provide guardedProviders.',
@@ -826,13 +985,27 @@ function createRelayExport(draft, validation, signature, revision) {
       const message = t('import.error.' + error.code, error.params || {})
       return message === 'import.error.' + error.code ? (error.message || t('error.unknown')) : message
     }
-    function Flow({ config, mode, t, change }) {
+    function Flow({ config, mode, t, change, changeBackup }) {
       const m = config.modes[mode]
       if (!m) return null
       const primaryNames = { lead: t('primary.lead'), execute: t('primary.execute'), review: t('primary.review') }
       const slotNames = { executor: t('slot.executor'), helper: t('slot.helper'), reviewer: t('slot.reviewer') }
       const children = m.role === 'review' ? [] : Object.keys(slotNames).filter(id => change || m[id])
       const models = Object.keys(config.models)
+      const modelMeta = alias => {
+        const model = config.models[alias]
+        return model ? [model.model, model.provider, effortsLabel(model.reasoningEffort, t)].filter(Boolean).join(' · ') : ''
+      }
+      function backupSummary(slot) {
+        const backupField = backupFieldOf(slot)
+        const backups = backupField && Array.isArray(m[backupField]) ? m[backupField] : []
+        if (backups.length === 0) return null
+        return box('dmr-backups-readonly',
+          sub(t('flow.backupsLabel')),
+          ...backups.map((alias, index) => h('div', { key: slot + '-backup-' + index, className: 'dmr-backup-summary' },
+            wrap(badge(t('flow.backupLabel', { index: index + 1 }), 'blue'), strong(alias)),
+            modelMeta(alias) ? sub(modelMeta(alias)) : null)))
+      }
       function node(slot) {
         const primary = slot === 'primary'
         const required = primary || (m.role === 'lead' && slot === 'executor')
@@ -841,10 +1014,25 @@ function createRelayExport(draft, validation, signature, revision) {
         const model = config.models[alias]
         const options = models.map(k => [k, k])
         if (!required) options.unshift(['', t('flow.off')])
+        const backupField = backupFieldOf(slot)
+        const backups = backupField && Array.isArray(m[backupField]) ? m[backupField] : []
+        const backupEditors = change && changeBackup && alias && backupField ? box('dmr-backups',
+          ...[0, 1].map(index => {
+            const value = backups[index] || ''
+            const choices = [['', t('flow.backupNone')], ...backupAliasOptions(m, slot, index, models, config.models).map(k => [k, k])]
+            const selected = value ? config.models[value] : null
+            const pickFirst = index === 1 && !backups[0]
+            return h('div', { key: slot + '-backup-editor-' + index, className: 'dmr-backup', title: pickFirst ? t('flow.backupPickFirst') : undefined },
+              field(t('flow.backupLabel', { index: index + 1 }),
+                select(value, choices, v => changeBackup(slot, index, v), { 'aria-label': t('flow.backupAria', { title, index: index + 1 }), disabled: pickFirst, title: pickFirst ? t('flow.backupPickFirst') : undefined }),
+                selected ? modelMeta(value) : null))
+          })) : null
         return h('div', { className: 'dmr-node' + (primary ? ' primary' : '') + (!alias ? ' optional' : ''), key: slot },
           row(glyph(primary ? 'cluster' : slot === 'reviewer' ? 'shield' : 'layers'), strong(title), primary && badge(t('primaryBadge'), 'blue')),
           change ? select(alias, options, v => change(slot, v), { 'aria-label': t('flow.aliasLabel', { title }) }) : strong(alias),
-          model ? box('dmr-description', model.model, sub(model.provider + ' · ' + effortsLabel(model.reasoningEffort, t))) : sub(t('flow.optional')))
+          model ? box('dmr-description', model.model, sub(model.provider + ' · ' + effortsLabel(model.reasoningEffort, t))) : sub(t('flow.optional')),
+          backupEditors,
+          !changeBackup ? backupSummary(slot) : null)
       }
       return box('dmr-flow' + (children.length ? '' : ' single'), node('primary'), children.length > 0 && box('dmr-branches', ...children.map(node)),
         children.length === 0 && sub(m.role === 'review' ? t('flow.reviewOnly') : t('flow.direct')))
@@ -1000,7 +1188,7 @@ function createRelayExport(draft, validation, signature, revision) {
       const pressure = snapshot && snapshot.pressure ? snapshot.pressure : null
       const triggerReason = pressure && pressure.over === true ? guardReasonText(pressure.reason, t) : ''
       const fallback = snapshot ? snapshot.fallback : GUARD_DEFAULTS.fallback
-      const fallbackText = [fallback.provider, fallback.model].filter(Boolean).join(' / ') + (fallback.reasoningEffort ? ' ' + fallback.reasoningEffort : '')
+      const fallbackText = [fallback.provider, fallback.model, fallback.reasoningEffort].filter(Boolean).join(' / ')
       const routeShort = route => route ? [route.provider, route.model, route.reasoningEffort].filter(Boolean).join(' / ') : t('guard.unknown')
       const metric = (label, value) => box('dmr-guard-metric', sub(label), strong(value))
       const saveTitle = locked ? t('guard.saveDisabled.readOnly') : conflict ? t('guard.saveDisabled.conflict') : !result.ok ? t('guard.saveDisabled.invalid') : !dirty ? t('guard.saveDisabled.unchanged') : t('guard.saveHint')
@@ -1185,6 +1373,11 @@ function createRelayExport(draft, validation, signature, revision) {
         if (lock.current || !draftRef.current) return
         const next = structuredClone(draftRef.current)
         fn(next)
+        if (next && next.modes && typeof next.modes === 'object') {
+          for (const modeId of Object.keys(next.modes)) {
+            if (next.modes[modeId] && typeof next.modes[modeId] === 'object') reconcileModeBackups(next.modes[modeId], next.models)
+          }
+        }
         draftRef.current = next
         dirtyRef.current = stableStringify(next) !== (dataRef.current ? stableStringify(dataRef.current.config) : '')
         setDraft(next)
@@ -1427,7 +1620,11 @@ function createRelayExport(draft, validation, signature, revision) {
         const primaryNames = { lead: t('primary.lead'), execute: t('primary.execute'), review: t('primary.review') }
         const slotNames = { executor: t('slot.executor'), helper: t('slot.helper'), reviewer: t('slot.reviewer') }
         const modePick = id ? select(id, modes.map(k => [k, draft.modes[k].name]), v => { setMode(v); setAdding(false) }, { 'aria-label': t('overview.modeAria') }) : null
-        const setModeField = (k, v) => change(c => nonempty(c.modes[id], k, v))
+        const setModeField = (k, v) => change(c => {
+          nonempty(c.modes[id], k, v)
+          reconcileModeBackups(c.modes[id], c.models)
+        })
+        const setModeBackup = (slot, index, value) => change(c => { assignModeBackup(c.modes[id], slot, index, value, models, c.models) })
 
         if (page === 'overview') {
           const used = new Set(Object.values(draft.models || {}).map(a => a.provider))
@@ -1519,7 +1716,9 @@ function createRelayExport(draft, validation, signature, revision) {
             box('dmr-heading', strong('relay-' + id), badge(primaryNames[m.role] || m.role, 'blue')),
             field(t('mode.nameLabel'), input(m.name, v => setModeField('name', v), { maxLength: 64 })),
             row(glyph('shield'), sub(t('mode.role.' + m.role))),
-            h(Flow, { config: draft, mode: id, t, change: setModeField }),
+            h(Flow, { config: draft, mode: id, t, change: setModeField, changeBackup: setModeBackup }),
+            h('details', null, h('summary', null, t('flow.backupsHelpTitle')), box('dmr-stack dmr-details-body dmr-backup-help',
+              sub(t('flow.backupsHelpGuard')), sub(t('flow.backupsHelpFallback')), sub(t('flow.backupsHelpLimits')))),
             h('details', null, h('summary', null, t('mode.extra')), box('dmr-stack dmr-details-body',
               field(t('mode.currentInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: m.instruction || '', onChange: e => setModeField('instruction', e.target.value) })),
               field(t('mode.allInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: draft.instruction || '', onChange: e => change(c => nonempty(c, 'instruction', e.target.value)) })),

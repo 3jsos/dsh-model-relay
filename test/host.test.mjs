@@ -202,14 +202,14 @@ function applyForTest(ctx, quotaGuard = { readText: noQuotaText }) {
   return apply(ctx, { quotaGuard })
 }
 
-function makeAgent(ctx, id, preset, initialSelection) {
+function makeAgent(ctx, id, preset, initialSelection, headerExtra = {}) {
   let selection = initialSelection ? { ...initialSelection } : undefined
   const events = []
   const agent = {
     id,
     ctx: { presetId: preset },
     session: {
-      header: { agentPreset: preset },
+      header: { agentPreset: preset, ...headerExtra },
       snapshotEvents: () => events,
       requestHeader: () => ({ config: selection }),
     },
@@ -631,8 +631,7 @@ try {
   // guard keeps its inert listeners (no managed preset => never switches) until
   // the plugin itself is disposed.
   assert.equal(ctxF._state.hooks.has('agent-preset/selected'), false)
-  assert.equal(ctxF._state.hooks.has('agent/disposed'), false)
-  for (const event of ['agent/created', 'agent/status', 'agent/pre-step', 'agent/request-error']) {
+  for (const event of ['agent/created', 'agent/status', 'agent/pre-step', 'agent/request-error', 'agent/disposed']) {
     assert.ok(ctxF._state.hooks.has(event), 'quota guard listener present: ' + event)
   }
   assert.equal(ctxF._state.tools.has(CONFIG_TOOL), true)
@@ -1014,6 +1013,93 @@ try {
   assert.deepEqual(qRestartEnabled.model.current(), snapQ.quotaGuard.fallback, 'enabled persisted guard works after a normal restart')
   await disposeCtx(ctxQ)
   pass('optional quota guard snapshot, strict guardSave RPC, managed-only switch, separate domain and restart behavior')
+
+  // 19. Per-role backups: main primary and worker/critic role chains via parent session.
+  const profileR = path.join(temp, 'profiles', 'role-backups')
+  const ctxR = makeCtx({ profileDir: profileR, storage: makeStorage(storageRoot, {}) })
+  const quotaTextR = JSON.stringify({
+    'codex/role@example.invalid': {
+      quota: { provider: 'codex', windows: [{ name: '5 hours', used: 95 }, { name: '7 days', used: 20 }] },
+    },
+  })
+  const timersR = []
+  await apply(ctxR, { quotaGuard: {
+    readText: () => quotaTextR,
+    now: () => 1790000000000,
+    timers: {
+      setInterval(fn, ms) { const handle = { fn, ms, unref() {} }; timersR.push(handle); return handle },
+      clearInterval() {},
+    },
+  } })
+  cleanup.push(() => disposeCtx(ctxR))
+  const backupConfigR = {
+    version: 1,
+    models: {
+      leadGpt: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
+      workerGpt: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
+      criticGpt: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
+      executorAlt: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+      helperMain: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+      helperAlt: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+    },
+    modes: {
+      'gpt-pilot': {
+        name: '备选角色测试',
+        role: 'lead',
+        primary: 'leadGpt',
+        primaryBackups: ['executorAlt'],
+        executor: 'workerGpt',
+        executorBackups: ['executorAlt'],
+        helper: 'helperMain',
+        helperBackups: ['helperAlt'],
+        reviewer: 'criticGpt',
+        reviewerBackups: ['helperMain'],
+      },
+    },
+  }
+  let snapR = await read(ctxR)
+  const saveR = await ok(ctxR, { action: 'save', saveOnly: false, config: backupConfigR, revision: snapR.revision })
+  assert.ok(saveR.message.includes('已保存并应用'))
+  const rMain = makeAgent(ctxR, 'r-main', 'relay-gpt-pilot', backupConfigR.models.leadGpt)
+  assert.deepEqual(rMain.model.current(), backupConfigR.models.executorAlt,
+    'main lead switches from primary to its first explicit backup under pressure')
+  const statusMainR = ctxR._state.commands.get('relay_status').handler({ agent: rMain }).text
+  assert.ok(statusMainR.includes('主模型备选顺序'))
+  assert.ok(statusMainR.includes('备选顺序'))
+  assert.equal(statusMainR.includes('executorAlt'), false, 'status output must not expose alias names')
+  const rWorker = makeAgent(ctxR, 'r-worker', 'relay-worker', backupConfigR.models.workerGpt, { parentSession: 'r-main' })
+  assert.deepEqual(rWorker.model.current(), backupConfigR.models.executorAlt,
+    'relay-worker child maps to parent relay_execute chain and uses executorBackups')
+  const rCritic = makeAgent(ctxR, 'r-critic', 'relay-critic', backupConfigR.models.criticGpt, { parentSession: 'r-main' })
+  assert.deepEqual(rCritic.model.current(), backupConfigR.models.helperMain,
+    'relay-critic child maps to parent relay_review chain and uses reviewerBackups')
+  const rHelper = makeAgent(ctxR, 'r-helper', 'relay-worker', backupConfigR.models.helperMain, { parentSession: 'r-main' })
+  assert.deepEqual(rHelper.model.current(), backupConfigR.models.helperMain, 'non-guarded direct helper primary is untouched by pressure')
+  const requestErrorHandlersR = [...(ctxR._state.hooks.get('agent/request-error') ?? [])]
+  const runRequestErrorR = (agent, provider, code) => {
+    let index = 0
+    const next = () => {
+      const handler = requestErrorHandlersR[index]
+      index += 1
+      if (!handler) return 'retry'
+      return handler({ agent, provider, failure: { code } }, next)
+    }
+    return next()
+  }
+  let helperErrorResult = runRequestErrorR(rHelper, 'deepseek-account', 'QUOTA')
+  assert.equal(helperErrorResult, undefined)
+  assert.deepEqual(rHelper.model.current(), backupConfigR.models.helperAlt,
+    'helper child with a QUOTA error continues its relay_quick backup chain, even for a direct provider')
+  const rOrphan = makeAgent(ctxR, 'r-orphan', 'relay-worker', backupConfigR.models.workerGpt, { parentSession: 'missing-parent' })
+  assert.deepEqual(rOrphan.model.current(), { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+    'a child without a resolvable parent falls back only to the legacy fixed fallback, not parent backups')
+  const rUnknownSlot = makeAgent(ctxR, 'r-unknown-slot', 'relay-worker', { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'medium' }, { parentSession: 'r-main' })
+  const unknownErrorResult = runRequestErrorR(rUnknownSlot, 'deepseek-account', 'QUOTA')
+  assert.equal(unknownErrorResult, 'retry')
+  assert.deepEqual(rUnknownSlot.model.current(), { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'medium' },
+    'an unmatched child selection never switches conservatively')
+  await disposeCtx(ctxR)
+  pass('per-role backup chains: main primary, relay_execute/relay_quick/relay_review via parent session, and conservative fallbacks')
 
   process.stdout.write('PASS  host backend suite: ' + passed + ' sections completed\n')
 } finally {

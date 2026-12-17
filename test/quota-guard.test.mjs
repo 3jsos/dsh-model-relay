@@ -35,7 +35,12 @@ after(() => { fs.rmSync(tempRoot, { recursive: true, force: true }) })
 
 const FIXED_NOW = Date.parse('2026-12-17T01:02:03.000Z')
 const FIXED_ISO = new Date(FIXED_NOW).toISOString()
-const GUARD_RUNTIME = { managedPresetFor: agent => agent && typeof agent.managedPreset === 'string' ? agent.managedPreset : null }
+const GUARD_RUNTIME = {
+  managedPresetFor: agent => agent && typeof agent.managedPreset === 'string' ? agent.managedPreset : null,
+  fallbackChainFor: agent => agent && Array.isArray(agent.roleChain)
+    ? { slot: agent.roleSlot ?? 'primary', chain: agent.roleChain }
+    : null,
+}
 
 function enoent() {
   const error = new Error('injected missing quota file')
@@ -223,11 +228,17 @@ function seedGuard(profileDir, settings) {
   writeGuardRaw(profileDir, { format: 1, settings: { ...defaultGuardSettings(), ...settings } })
 }
 
-function makeAgent({ managedPreset = 'relay-quality', selection = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }, id, ctx } = {}) {
+function makeAgent({
+  managedPreset = 'relay-quality',
+  selection = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
+  id, ctx, roleChain, roleSlot = 'primary',
+} = {}) {
   const state = { selection: selection ? { ...selection } : undefined, selected: [] }
   const agent = {
     id: id ?? 'guard-agent-' + nextId(),
     managedPreset,
+    roleChain,
+    roleSlot,
     ctx: { presetId: managedPreset },
     session: {
       header: { agentPreset: managedPreset },
@@ -1125,6 +1136,9 @@ test('fallback provider unregistered, llm unavailable and select failures are sa
   assert.equal(view.lastSwitch, null)
   assert.ok(view.issue.includes('deepseek-account'))
   assert.ok(view.issue.includes('未注册'))
+  assert.ok(view.issue.includes('默认兜底'))
+  assert.ok(view.issue.includes('未配置备选'))
+  assert.ok(view.issue.includes('已配置可用备选'))
   let nextCalled = 0
   const forced = waterfall(env.ctx, 'agent/request-error', {
     agent: noFallback.agent, provider: 'magpie-responses', failure: { code: 'QUOTA' },
@@ -1133,12 +1147,27 @@ test('fallback provider unregistered, llm unavailable and select failures are sa
   assert.equal(nextCalled, 1)
   assert.equal(noFallback.state.selected.length, 0)
 
+  // The default fallback warning must not prevent roles with explicit usable backups from switching.
+  env = await makeGuard(t, { seed: validSettings({ quotasPath: file }), providers: ['magpie-responses', 'vendor-direct'] })
+  const guardedPrimary = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }
+  const directBackup = { provider: 'vendor-direct', model: 'vendor-main' }
+  const explicitWhileDefaultMissing = makeAgent({ ctx: env.ctx, id: 'explicit-while-default-missing', selection: guardedPrimary, roleChain: [guardedPrimary, directBackup] })
+  env.guard.refresh()
+  assert.deepEqual(explicitWhileDefaultMissing.state.selection, directBackup)
+  view = env.guard.view()
+  assert.equal(view.lastSwitch.to.provider, 'vendor-direct')
+  assert.ok(view.issue.includes('默认兜底'))
+  assert.ok(view.issue.includes('未配置备选'))
+  assert.ok(view.issue.includes('已配置可用备选'))
+
   env = await makeGuard(t, { seed: validSettings({ quotasPath: file }), llm: null })
   const noLlm = makeAgent({ ctx: env.ctx })
   env.guard.refresh()
   assert.equal(noLlm.state.selected.length, 0)
   view = env.guard.view()
   assert.ok(view.issue.includes('无法确认'))
+  assert.ok(view.issue.includes('默认兜底'))
+  assert.ok(view.issue.includes('已配置可用备选'))
   let noLlmNext = 0
   const noLlmForced = waterfall(env.ctx, 'agent/request-error', {
     agent: noLlm.agent, provider: 'magpie-responses', failure: { code: 'QUOTA' },
@@ -1244,6 +1273,209 @@ test('request-error forces the fallback from a missing snapshot without re-readi
   const last = env.guard.view().lastSwitch
   assert.equal(last.forced, true)
   assert.equal(last.reason, 'quota-error')
+})
+
+test('explicit backups are tried in order, skip same-pool and unregistered candidates, and continue on errors', async t => {
+  const A = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }
+  const M = { provider: 'magpie', model: 'codex/gpt-6.3-astra' }
+  const D = { provider: 'vendor-direct', model: 'vendor-main' }
+  const E = { provider: 'vendor-alt', model: 'vendor-alt-model' }
+  const file = makeQuotas(pool(account(95, 20)))
+  const env = await makeGuard(t, {
+    seed: validSettings({ quotasPath: file }),
+    providers: ['magpie-responses', 'magpie', 'deepseek-account', 'vendor-direct', 'vendor-alt'],
+  })
+  const chained = makeAgent({ ctx: env.ctx, id: 'backup-main', selection: A, roleChain: [A, M, D, E] })
+  env.guard.refresh()
+  assert.deepEqual(chained.state.selection, D, 'same-pool Magpie codex is skipped; D is the first usable explicit backup')
+  assert.deepEqual(chained.state.selected, [D])
+  let last = env.guard.view().lastSwitch
+  assert.deepEqual(last.from, A)
+  assert.deepEqual(last.to, D)
+  assert.equal(last.reason, '5h-reserve')
+  assert.equal(last.forced, false)
+
+  let nextCalls = 0
+  const retry = () => { nextCalls += 1; return 'retry' }
+  // A stale error for the previous provider is ignored.
+  let result = waterfall(env.ctx, 'agent/request-error', { agent: chained.agent, provider: A.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, 'retry'); assert.equal(nextCalls, 1)
+  assert.deepEqual(chained.state.selection, D)
+
+  // An error on the switched backup continues the same slot chain to E.
+  result = waterfall(env.ctx, 'agent/request-error', { agent: chained.agent, provider: D.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, undefined); assert.equal(nextCalls, 1)
+  assert.deepEqual(chained.state.selection, E)
+  assert.deepEqual(chained.state.selected, [D, E])
+  last = env.guard.view().lastSwitch
+  assert.deepEqual(last.from, D)
+  assert.deepEqual(last.to, E)
+  assert.equal(last.forced, true)
+  assert.equal(last.reason, 'quota-error')
+
+  // Exhausting the explicit chain delegates to the normal retry chain and never adds the fixed default.
+  result = waterfall(env.ctx, 'agent/request-error', { agent: chained.agent, provider: E.provider, failure: { code: 'ACCOUNT_QUOTA' } }, retry)
+  assert.equal(result, 'retry'); assert.equal(nextCalls, 2)
+  assert.deepEqual(chained.state.selection, E)
+  assert.equal(chained.state.selected.some(item => item.provider === 'deepseek-account'), false)
+  env.guard.refresh()
+  assert.deepEqual(chained.state.selection, E, 'fallback is never automatically upgraded')
+  assert.equal(chained.state.selected.length, 2)
+})
+
+test('explicit backup chains do not switch below threshold, when unusable, or fall through to the fixed default', async t => {
+  const A = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }
+  const M = { provider: 'magpie', model: 'codex/gpt-6.3-astra' }
+  const U = { provider: 'vendor-unregistered', model: 'missing-provider-model' }
+  const D = { provider: 'vendor-direct', model: 'vendor-main' }
+  const file = makeQuotas(pool(account(85, 20))) // 15% remaining: default 5% reserve is not over
+  const env = await makeGuard(t, {
+    seed: validSettings({ quotasPath: file }),
+    providers: ['magpie-responses', 'magpie', 'deepseek-account', 'vendor-direct'],
+  })
+  const chained = makeAgent({ ctx: env.ctx, id: 'threshold-backup', selection: A, roleChain: [A, D] })
+  env.guard.refresh()
+  assert.equal(chained.state.selected.length, 0)
+  assert.equal(env.guard.view().lastSwitch, null)
+  fs.writeFileSync(file, JSON.stringify(pool(account(95, 20))), 'utf8')
+  env.guard.refresh()
+  assert.deepEqual(chained.state.selection, D, '5% reserve triggers the explicit backup, not the fixed DeepSeek default')
+  assert.equal(env.guard.view().lastSwitch.forced, false)
+
+  const exhaustedFile = makeQuotas(pool(account(99, 20)))
+  const exhausted = await makeGuard(t, {
+    seed: validSettings({ quotasPath: exhaustedFile }),
+    providers: ['magpie-responses', 'magpie', 'deepseek-account'],
+  })
+  const poolOnly = makeAgent({ ctx: exhausted.ctx, id: 'pool-only', selection: A, roleChain: [A, M, U] })
+  exhausted.guard.refresh()
+  assert.equal(poolOnly.state.selected.length, 0, 'same-pool and unregistered backups leave the session unchanged')
+  assert.deepEqual(poolOnly.state.selection, A)
+  assert.equal(exhausted.guard.view().lastSwitch, null)
+
+  const unregistered = await makeGuard(t, {
+    seed: validSettings({ quotasPath: exhaustedFile }),
+    providers: ['magpie-responses', 'magpie', 'deepseek-account'],
+  })
+  const onlyUnregistered = makeAgent({ ctx: unregistered.ctx, id: 'unregistered-only', selection: A, roleChain: [A, U] })
+  unregistered.guard.refresh()
+  assert.equal(onlyUnregistered.state.selected.length, 0)
+  assert.deepEqual(onlyUnregistered.state.selection, A, 'deepseek-account remains registered but is not an implicit backup')
+})
+
+test('QUOTA errors rotate any managed direct-provider role chain, honor provider freshness and aborted, and only swallow on success', async t => {
+  const A = { provider: 'vendor-a', model: 'model-a' }
+  const B = { provider: 'vendor-b', model: 'model-b' }
+  const C = { provider: 'vendor-c', model: 'model-c' }
+  const M = { provider: 'magpie', model: 'codex/gpt-6.3-astra' }
+  const env = await makeGuard(t, {
+    seed: validSettings({ quotasPath: missingQuotaPath() }),
+    readText: () => { throw enoent() },
+    providers: ['vendor-a', 'vendor-b', 'vendor-c', 'vendor-m', 'magpie-responses', 'magpie', 'deepseek-account'],
+  })
+  assert.equal(env.guard.view().status, 'missing')
+  assert.equal(env.guard.view().pressure, null)
+  const direct = makeAgent({ ctx: env.ctx, id: 'direct-main', selection: A, roleChain: [A, M, B, C] })
+  let nextCalls = 0
+  const retry = () => { nextCalls += 1; return 'retry' }
+  let result = waterfall(env.ctx, 'agent/request-error', { agent: direct.agent, provider: A.provider, failure: { code: 'RATE_LIMIT' } }, retry)
+  assert.equal(result, 'retry'); assert.equal(nextCalls, 1)
+  assert.equal(direct.state.selected.length, 0, 'RATE_LIMIT does not rotate backups')
+  result = waterfall(env.ctx, 'agent/request-error', { agent: direct.agent, provider: B.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, 'retry'); assert.equal(nextCalls, 2)
+  assert.equal(direct.state.selected.length, 0, 'payload provider must match the current selection')
+  result = waterfall(env.ctx, 'agent/request-error', { agent: direct.agent, provider: A.provider, failure: { code: 'QUOTA' }, signal: { aborted: true } }, retry)
+  assert.equal(result, 'retry'); assert.equal(nextCalls, 3)
+  assert.equal(direct.state.selected.length, 0, 'aborted errors are ignored')
+
+  result = waterfall(env.ctx, 'agent/request-error', { agent: direct.agent, provider: A.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, undefined); assert.equal(nextCalls, 3)
+  assert.deepEqual(direct.state.selection, M, 'explicit Magpie codex backups are usable for explicit QUOTA errors')
+  let last = env.guard.view().lastSwitch
+  assert.deepEqual(last.from, A); assert.deepEqual(last.to, M)
+  assert.equal(last.forced, true); assert.equal(last.reason, 'quota-error')
+
+  result = waterfall(env.ctx, 'agent/request-error', { agent: direct.agent, provider: M.provider, failure: { code: 'ACCOUNT_QUOTA' } }, retry)
+  assert.equal(result, undefined); assert.equal(nextCalls, 3)
+  assert.deepEqual(direct.state.selection, B)
+  result = waterfall(env.ctx, 'agent/request-error', { agent: direct.agent, provider: B.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, undefined); assert.equal(nextCalls, 3)
+  assert.deepEqual(direct.state.selection, C)
+  result = waterfall(env.ctx, 'agent/request-error', { agent: direct.agent, provider: C.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, 'retry'); assert.equal(nextCalls, 4, 'an exhausted chain does not swallow next')
+  assert.deepEqual(direct.state.selection, C)
+
+  const single = makeAgent({ ctx: env.ctx, id: 'direct-no-backup', selection: A, roleChain: [A] })
+  result = waterfall(env.ctx, 'agent/request-error', { agent: single.agent, provider: A.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, 'retry'); assert.equal(nextCalls, 5)
+  assert.equal(single.state.selected.length, 0, 'a direct-provider slot without backups does not use the fixed default')
+
+  const legacy = makeAgent({ ctx: env.ctx, id: 'magpie-no-backup', selection: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }, roleChain: [{ provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }] })
+  result = waterfall(env.ctx, 'agent/request-error', { agent: legacy.agent, provider: 'magpie-responses', failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, undefined); assert.equal(nextCalls, 5)
+  assert.deepEqual(legacy.state.selection, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+})
+
+test('backup chain memory resets on external selection changes and clears on agent disposal', async t => {
+  const A = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }
+  const B = { provider: 'vendor-b', model: 'model-b' }
+  const C = { provider: 'vendor-c', model: 'model-c' }
+  const X = { provider: 'vendor-x', model: 'model-x' }
+  const env = await makeGuard(t, {
+    seed: validSettings({ quotasPath: makeQuotas(pool(account(99, 20))) }),
+    providers: ['magpie-responses', 'deepseek-account', 'vendor-b', 'vendor-c', 'vendor-x'],
+  })
+  // Use request-error events to exercise memory without an automatic pressure switch.
+  const chained = makeAgent({ ctx: env.ctx, id: 'memory-main', selection: A, roleChain: [A, B, C] })
+  let nextCalls = 0
+  const retry = () => { nextCalls += 1; return 'retry' }
+  let result = waterfall(env.ctx, 'agent/request-error', { agent: chained.agent, provider: A.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, undefined); assert.deepEqual(chained.state.selection, B)
+  result = waterfall(env.ctx, 'agent/request-error', { agent: chained.agent, provider: B.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, undefined); assert.deepEqual(chained.state.selection, C)
+  assert.deepEqual(chained.state.selected, [B, C])
+
+  // External/manual selection change resets memory to the chain derived for the new current selection.
+  chained.state.selection = { ...A }
+  result = waterfall(env.ctx, 'agent/request-error', { agent: chained.agent, provider: A.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, undefined); assert.deepEqual(chained.state.selection, B)
+  assert.deepEqual(chained.state.selected, [B, C, B])
+
+  // Change the role chain and dispose the agent: the next error must use the fresh chain, not old memory.
+  chained.agent.roleChain = [A, B, X]
+  fire(env.ctx, 'agent/disposed', { agent: chained.agent })
+  result = waterfall(env.ctx, 'agent/request-error', { agent: chained.agent, provider: B.provider, failure: { code: 'QUOTA' } }, retry)
+  assert.equal(result, undefined); assert.deepEqual(chained.state.selection, X)
+  assert.equal(chained.state.selected.some(item => item.provider === C.provider && item.model === C.model), true)
+  assert.deepEqual(chained.state.selected.at(-1), X)
+})
+
+test('disabled guard or unavailable storage never rotates explicit backups', async t => {
+  const A = { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' }
+  const B = { provider: 'vendor-b', model: 'model-b' }
+  const overFile = makeQuotas(pool(account(99, 20)))
+  let env = await makeGuard(t, {
+    seed: validSettings({ quotasPath: overFile, enabled: false }),
+    providers: ['magpie-responses', 'vendor-b', 'deepseek-account'],
+  })
+  const disabled = makeAgent({ ctx: env.ctx, id: 'disabled-backup', selection: A, roleChain: [A, B] })
+  env.guard.refresh()
+  fire(env.ctx, 'agent/status', { agent: disabled.agent, status: 'running' })
+  let nextCalls = 0
+  let result = waterfall(env.ctx, 'agent/request-error', { agent: disabled.agent, provider: A.provider, failure: { code: 'QUOTA' } }, () => { nextCalls += 1; return 'retry' })
+  assert.equal(result, 'retry'); assert.equal(nextCalls, 1)
+  assert.equal(disabled.state.selected.length, 0)
+
+  env = await makeGuard(t, {
+    storageDomain: false,
+    readText: () => JSON.stringify(pool(account(99, 20))),
+    providers: ['magpie-responses', 'vendor-b', 'deepseek-account'],
+  })
+  const readOnly = makeAgent({ ctx: env.ctx, id: 'readonly-backup', selection: A, roleChain: [A, B] })
+  env.guard.refresh()
+  result = waterfall(env.ctx, 'agent/request-error', { agent: readOnly.agent, provider: A.provider, failure: { code: 'QUOTA' } }, () => { nextCalls += 1; return 'retry' })
+  assert.equal(result, 'retry'); assert.equal(nextCalls, 2)
+  assert.equal(readOnly.state.selected.length, 0)
 })
 
 test('dispose clears listeners, timer and store; late timer/handler calls cannot switch', async t => {

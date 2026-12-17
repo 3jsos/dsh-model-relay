@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compile, RelayConfigError, LIMITS, REASONING_EFFORTS } from '../lib/compile.mjs';
 import { defaults as createDefaults } from '../lib/defaults.js';
+import { normalizeRoutes } from '../lib/guard.js';
+import { describeConfigError } from '../lib/store.js';
 import fs from 'node:fs';
 
 // Self-contained fixture: tests must keep passing when the user customizes relay.json.
@@ -802,6 +804,181 @@ test('compile is pure, clones model routes, and cannot leak mutations into confi
   assert.equal(Object.hasOwn(output['relay-quality'].primary, 'reasoningEffort'), false);
   assert.equal(Object.hasOwn(output['relay-quality'].targets.relay_review, 'reasoningEffort'), false);
   assert.equal(Object.hasOwn(noEffort.models.analyst, 'reasoningEffort'), false);
+});
+
+test('optional per-slot backups compile in order and empty/default forms add no route fields', () => {
+  const plain = compile(fresh())[0].insert[0].config.routes['relay-quality'];
+  assert.equal(Object.hasOwn(plain, 'primaryBackups'), false);
+  assert.equal(Object.hasOwn(plain, 'targetBackups'), false);
+
+  const config = fresh();
+  config.modes.quality.primaryBackups = ['worker', 'helper'];
+  config.modes.quality.executorBackups = ['analyst'];
+  config.modes.quality.helperBackups = ['analyst'];
+  config.modes.quality.reviewerBackups = ['worker', 'helper'];
+  const routes = compile(config)[0].insert[0].config.routes;
+  const quality = routes['relay-quality'];
+  assert.deepEqual(quality.primaryBackups, [config.models.worker, config.models.helper]);
+  assert.deepEqual(quality.targetBackups, {
+    relay_execute: [config.models.analyst],
+    relay_quick: [config.models.analyst],
+    relay_review: [config.models.worker, config.models.helper],
+  });
+  assert.deepEqual(quality.targets.relay_execute, config.models.worker);
+  assert.notEqual(quality.primaryBackups[0], config.models.worker, 'backup routes are cloned');
+  assert.notEqual(quality.primaryBackups[0], routes['relay-fast'].primary);
+  assert.equal(quality.primaryBackups[0].provider, 'deepseek-account');
+  assert.equal(quality.primaryBackups[0].model, 'deepseek-flash');
+
+  const single = fresh();
+  single.modes.fast.primaryBackups = ['analyst'];
+  single.modes.fast.executorBackups = [];
+  single.modes.fast.helperBackups = [];
+  const singleRoute = compile(single)[0].insert[0].config.routes['relay-fast'];
+  assert.deepEqual(singleRoute.primaryBackups, [single.models.analyst]);
+  assert.equal(Object.hasOwn(singleRoute, 'targetBackups'), false, 'empty backup arrays are omitted');
+  assert.deepEqual(singleRoute.targets, {
+    relay_review: { provider: 'magpie-responses', model: 'codex/gpt-6.3-astra', reasoningEffort: 'high' },
+  });
+
+  quality.primaryBackups[0].model = 'mutated';
+  assert.equal(compile(config)[0].insert[0].config.routes['relay-quality'].primaryBackups[0].model, 'deepseek-flash');
+  assert.equal(config.models.worker.model, 'deepseek-flash');
+
+  const sameChains = fresh();
+  sameChains.modes.quality.helper = 'worker';
+  sameChains.modes.quality.executorBackups = ['analyst'];
+  sameChains.modes.quality.helperBackups = ['analyst'];
+  assert.doesNotThrow(() => compile(sameChains), 'identical executor/helper primary and backup chains stay distinguishable');
+});
+
+test('backup validation uses INVALID_BACKUP and existing stable codes at safe paths', () => {
+  expectMutationError((c) => { c.modes.quality.primaryBackups = 'worker'; }, 'INVALID_TYPE', '$.modes.quality.primaryBackups');
+  expectMutationError((c) => { c.modes.quality.primaryBackups = null; }, 'INVALID_TYPE', '$.modes.quality.primaryBackups');
+  expectMutationError((c) => { c.modes.quality.primaryBackups = {}; }, 'INVALID_TYPE', '$.modes.quality.primaryBackups');
+  expectMutationError((c) => { c.modes.quality.primaryBackups = [123]; }, 'INVALID_TYPE', '$.modes.quality.primaryBackups[0]');
+  expectMutationError((c) => { c.modes.quality.primaryBackups = ['']; }, 'INVALID_STRING', '$.modes.quality.primaryBackups[0]');
+  expectMutationError((c) => { c.modes.quality.primaryBackups = ['worker', 'helper', 'analyst']; }, 'LIMIT_EXCEEDED', '$.modes.quality.primaryBackups');
+  expectMutationError((c) => { c.modes.quality.executorBackups = ['analyst', 'analyst', 'worker']; }, 'LIMIT_EXCEEDED', '$.modes.quality.executorBackups');
+  expectMutationError((c) => { c.modes.quality.primaryBackups = ['missingAlias']; }, 'DANGLING_REFERENCE', '$.modes.quality.primaryBackups[0]');
+  expectMutationError((c) => { c.modes.quality.primaryBackups = ['analyst']; }, 'INVALID_BACKUP', '$.modes.quality.primaryBackups[0]');
+  expectMutationError((c) => { c.modes.quality.primaryBackups = ['worker', 'worker']; }, 'INVALID_BACKUP', '$.modes.quality.primaryBackups[1]');
+  // Different aliases resolving to the same normalized route are also rejected within one slot.
+  expectMutationError((c) => {
+    c.models.analystCopy = { ...c.models.analyst };
+    c.modes.quality.primaryBackups = ['analystCopy'];
+  }, 'INVALID_BACKUP', '$.modes.quality.primaryBackups[0]');
+  expectMutationError((c) => {
+    c.models.workerCopy = { ...c.models.worker };
+    c.modes.quality.executorBackups = ['workerCopy'];
+  }, 'INVALID_BACKUP', '$.modes.quality.executorBackups[0]');
+  expectMutationError((c) => {
+    c.models.workerCopy = { ...c.models.worker };
+    c.modes.quality.primaryBackups = ['worker', 'workerCopy'];
+  }, 'INVALID_BACKUP', '$.modes.quality.primaryBackups[1]');
+  // A backup route equal to another slot's main route remains allowed (cross-slot reuse).
+  const crossSlotRoute = fresh();
+  crossSlotRoute.modes.quality.executorBackups = ['analyst'];
+  assert.doesNotThrow(() => compile(crossSlotRoute));
+  expectMutationError((c) => { c.modes.quality.reviewerBackups = ['analyst']; }, 'INVALID_BACKUP', '$.modes.quality.reviewerBackups[0]');
+  expectMutationError((c) => { c.modes.fast.executorBackups = ['analyst']; }, 'INVALID_BACKUP', '$.modes.fast.executorBackups');
+  expectMutationError((c) => { c.modes.fast.helperBackups = ['analyst']; }, 'INVALID_BACKUP', '$.modes.fast.helperBackups');
+  for (const field of ['executorBackups', 'helperBackups', 'reviewerBackups']) {
+    expectMutationError((c) => { c.modes.review[field] = ['worker']; }, 'INVALID_BACKUP', '$.modes.review.' + field);
+    expectMutationError((c) => { c.modes.review[field] = []; }, 'INVALID_BACKUP', '$.modes.review.' + field);
+  }
+  // Existing review main-field error remains REVIEW_CANNOT_DELEGATE.
+  expectMutationError((c) => { c.modes.review.executor = 'worker'; }, 'REVIEW_CANNOT_DELEGATE', '$.modes.review.executor');
+
+  // executor/helper cannot share the same main route while carrying different backup chains.
+  expectMutationError((c) => {
+    c.modes.quality.helper = 'worker';
+    c.modes.quality.executorBackups = ['analyst'];
+    c.modes.quality.helperBackups = ['helper'];
+  }, 'INVALID_BACKUP', '$.modes.quality.executorBackups');
+  expectMutationError((c) => {
+    c.models.workerCopy = { ...c.models.worker };
+    c.modes.quality.helper = 'workerCopy';
+    c.modes.quality.executorBackups = ['analyst'];
+    c.modes.quality.helperBackups = ['helper'];
+  }, 'INVALID_BACKUP', '$.modes.quality.executorBackups');
+  expectMutationError((c) => {
+    c.modes.quality.helper = 'worker';
+    c.modes.quality.helperBackups = ['analyst'];
+  }, 'INVALID_BACKUP', '$.modes.quality.helperBackups');
+  expectMutationError((c) => {
+    c.modes.quality.helper = 'worker';
+    c.modes.quality.executorBackups = ['analyst', 'helper'];
+    c.modes.quality.helperBackups = ['helper', 'analyst'];
+  }, 'INVALID_BACKUP', '$.modes.quality.executorBackups');
+
+
+  const secretAlias = 'SECRET_ALIAS_VALUE_DO_NOT_ECHO';
+  const dangling = fresh();
+  dangling.modes.quality.primaryBackups = [secretAlias];
+  let danglingError;
+  try { compile(dangling); } catch (error) { danglingError = error; }
+  assert.ok(danglingError);
+  assert.equal(danglingError.code, 'DANGLING_REFERENCE');
+  assert.equal(danglingError.path, '$.modes.quality.primaryBackups[0]');
+  const describedDangling = describeConfigError(danglingError);
+  assert.ok(describedDangling.includes('DANGLING_REFERENCE'));
+  assert.ok(describedDangling.includes('$.modes.<mode>.primaryBackups[0]'));
+  assert.equal(describedDangling.includes(secretAlias), false);
+
+  const self = fresh();
+  self.modes.quality.primaryBackups = ['analyst'];
+  let selfError;
+  try { compile(self); } catch (error) { selfError = error; }
+  assert.ok(selfError);
+  const describedSelf = describeConfigError(selfError);
+  assert.ok(describedSelf.includes('INVALID_BACKUP'));
+  assert.ok(describedSelf.includes('$.modes.<mode>.primaryBackups[0]'));
+  assert.equal(describedSelf.includes('analyst'), false);
+});
+
+test('normalizeRoutes accepts only controlled target keys and at most two backup routes', () => {
+  const raw = {
+    'relay-x': {
+      role: 'lead',
+      primary: { provider: 'p', model: 'main' },
+      primaryBackups: [
+        { provider: 'p', model: 'b1', extra: 'ignored' },
+        { provider: 'p', model: 'b2' },
+        { provider: 'p', model: 'b3' },
+        { bad: true },
+      ],
+      targets: {
+        relay_execute: { provider: 'p', model: 'exec' },
+        relay_review: { provider: 'p', model: 'review' },
+        arbitrary: { provider: 'p', model: 'nope' },
+      },
+      targetBackups: {
+        relay_execute: [{ provider: 'p', model: 'eb1' }, { provider: 'p', model: 'eb2' }, { provider: 'p', model: 'eb3' }],
+        relay_review: [{ provider: 'p', model: 'rb1' }, { bad: true }],
+        relay_quick: [{ provider: 'p', model: 'unconfigured-target' }],
+        arbitrary: [{ provider: 'p', model: 'evil' }],
+      },
+    },
+    'relay-old': { role: 'execute', primary: { provider: 'p', model: 'old' }, targets: {} },
+  };
+  const routes = normalizeRoutes(raw);
+  assert.equal(routes.size, 2);
+  const route = routes.get('relay-x');
+  assert.deepEqual(route.primary, { provider: 'p', model: 'main' });
+  assert.deepEqual(route.primaryBackups, [{ provider: 'p', model: 'b1' }, { provider: 'p', model: 'b2' }]);
+  assert.deepEqual([...route.targets.keys()], ['relay_execute', 'relay_review']);
+  assert.deepEqual([...route.targetBackups.keys()].sort(), ['relay_execute', 'relay_review']);
+  assert.deepEqual(route.targetBackups.get('relay_execute'), [{ provider: 'p', model: 'eb1' }, { provider: 'p', model: 'eb2' }]);
+  assert.deepEqual(route.targetBackups.get('relay_review'), [{ provider: 'p', model: 'rb1' }]);
+  assert.equal(route.targetBackups.has('relay_quick'), false, 'backups for an unconfigured target are dropped');
+  assert.equal(route.targetBackups.has('arbitrary'), false, 'arbitrary target backup keys are dropped');
+  const old = routes.get('relay-old');
+  assert.deepEqual(old.primaryBackups, []);
+  assert.equal(old.targetBackups.size, 0);
+  const invalid = normalizeRoutes({ 'relay-y': { role: 'lead', primary: { provider: 'p', model: 'm' }, targets: {}, primaryBackups: { not: 'array' }, targetBackups: [] } });
+  assert.deepEqual(invalid.get('relay-y').primaryBackups, []);
+  assert.equal(invalid.get('relay-y').targetBackups.size, 0);
 });
 
 test('defaults() returns fresh v1 defaults that match the public example and carry no secrets or local paths', () => {

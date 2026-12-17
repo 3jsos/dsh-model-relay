@@ -4,11 +4,14 @@ export const RELAY_IMPORT_LIMIT = 512 * 1024
 export const RELAY_EXPORT_NAME = 'dsh-model-relay.json'
 const TOP_KEYS = new Set(['version', 'models', 'modes', 'instruction'])
 const ROUTE_KEYS = new Set(['provider', 'model', 'reasoningEffort'])
-const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'instruction'])
+const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups', 'instruction'])
 const ROLES = new Set(['lead', 'execute', 'review'])
 const EFFORTS = new Set(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const RESERVED_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
 const RESERVED_MODE_IDS = new Set(['worker', 'critic', '__proto__', 'prototype', 'constructor'])
+const MODE_BACKUP_LIMIT = 2
+const MODE_BACKUP_FIELDS = Object.freeze({ primary: 'primaryBackups', executor: 'executorBackups', helper: 'helperBackups', reviewer: 'reviewerBackups' })
+const MODE_BACKUP_SLOTS = ['primary', 'executor', 'helper', 'reviewer']
 const ALIAS_RE = /^[A-Za-z][A-Za-z0-9_-]*$/
 const MODE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -102,6 +105,120 @@ function requireKey(object, key, path) {
   return object[key]
 }
 
+/** Map a role slot to the optional backup array field stored on its mode. */
+export function backupFieldOf(slot) {
+  return Object.prototype.hasOwnProperty.call(MODE_BACKUP_FIELDS, slot) ? MODE_BACKUP_FIELDS[slot] : null
+}
+
+/** Slots that currently have a configured primary model and may carry backups. */
+export function backupSlotsForMode(mode) {
+  if (!mode || typeof mode !== 'object') return []
+  const slots = ['primary']
+  if (mode.role === 'review') return slots
+  for (const slot of ['executor', 'helper', 'reviewer']) {
+    if (typeof mode[slot] === 'string' && mode[slot].length > 0) slots.push(slot)
+  }
+  return slots
+}
+
+/** True when two model aliases resolve to the exact same provider/model/effort route. */
+export function routesEquivalent(models, leftAlias, rightAlias) {
+  if (!models || typeof models !== 'object' || !leftAlias || !rightAlias) return false
+  const left = models[leftAlias]
+  const right = models[rightAlias]
+  if (!left || typeof left !== 'object' || !right || typeof right !== 'object') return false
+  return left.provider === right.provider && left.model === right.model && (left.reasoningEffort || '') === (right.reasoningEffort || '')
+}
+
+function sameBackupList(left, right) {
+  const a = Array.isArray(left) ? left : []
+  const b = Array.isArray(right) ? right : []
+  return a.length === b.length && a.every((item, index) => item === b[index])
+}
+
+/**
+ * Keep only valid backup aliases after a primary, target, or backup changes.
+ * Mutates the supplied (cloned) mode. When executor and helper resolve to the same
+ * route the backend requires identical backup lists, so both are kept in sync.
+ */
+export function reconcileModeBackups(mode, models = null, preferredSlot = null) {
+  if (!mode || typeof mode !== 'object') return mode
+  const allowed = backupSlotsForMode(mode)
+  for (const slot of MODE_BACKUP_SLOTS) {
+    const field = MODE_BACKUP_FIELDS[slot]
+    if (!allowed.includes(slot) || !Array.isArray(mode[field])) { delete mode[field]; continue }
+    const primaryAlias = mode[slot]
+    const seen = new Set()
+    const kept = []
+    for (const item of mode[field]) {
+      if (typeof item !== 'string' || !item || item === primaryAlias || seen.has(item)) continue
+      seen.add(item)
+      if (kept.length < MODE_BACKUP_LIMIT) kept.push(item)
+    }
+    if (kept.length > 0) mode[field] = kept
+    else delete mode[field]
+  }
+  if (allowed.includes('executor') && allowed.includes('helper') && routesEquivalent(models, mode.executor, mode.helper)) {
+    const helperHas = Array.isArray(mode.helperBackups) && mode.helperBackups.length > 0
+    const executorHas = Array.isArray(mode.executorBackups) && mode.executorBackups.length > 0
+    const source = preferredSlot === 'helper' ? 'helper'
+      : preferredSlot === 'executor' ? 'executor'
+      : helperHas && !executorHas ? 'helper' : 'executor'
+    const sourceField = MODE_BACKUP_FIELDS[source]
+    const rawList = Array.isArray(mode[sourceField]) ? mode[sourceField] : []
+    const shared = []
+    for (const item of rawList) {
+      if (typeof item !== 'string' || !item || item === mode.executor || item === mode.helper || shared.includes(item)) continue
+      if (shared.length < MODE_BACKUP_LIMIT) shared.push(item)
+    }
+    if (shared.length > 0) {
+      mode.executorBackups = shared.slice()
+      mode.helperBackups = shared.slice()
+    } else {
+      delete mode.executorBackups
+      delete mode.helperBackups
+    }
+  }
+  return mode
+}
+
+/** Select or clear one backup position; invalid picks are ignored and equivalent routes stay in sync. */
+export function assignModeBackup(mode, slot, index, alias, aliases = null, models = null) {
+  if (!mode || typeof mode !== 'object') return mode
+  const field = backupFieldOf(slot)
+  const syncSlot = slot === 'executor' || slot === 'helper' ? slot : null
+  if (!field || (index !== 0 && index !== 1) || !backupSlotsForMode(mode).includes(slot)) return reconcileModeBackups(mode, models)
+  const raw = Array.isArray(mode[field]) ? mode[field] : []
+  const current = [typeof raw[0] === 'string' ? raw[0] : '', typeof raw[1] === 'string' ? raw[1] : '']
+  const value = typeof alias === 'string' ? alias : ''
+  if (value && Array.isArray(aliases) && !aliases.includes(value)) return reconcileModeBackups(mode, models)
+  const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
+  const siblingCollision = !!value && !!siblingSlot && routesEquivalent(models, mode.executor, mode.helper) && value === mode[siblingSlot]
+  if (value && (value === mode[slot] || siblingCollision || current.some((item, at) => at !== index && item === value))) {
+    return reconcileModeBackups(mode, models, syncSlot)
+  }
+  current[index] = value
+  const next = []
+  for (const item of current) {
+    if (item && !next.includes(item) && next.length < MODE_BACKUP_LIMIT) next.push(item)
+  }
+  if (next.length > 0) mode[field] = next
+  else delete mode[field]
+  return reconcileModeBackups(mode, models, syncSlot)
+}
+
+/** Aliases offered for a backup dropdown: existing, not the slot primary, not the sibling backup. */
+export function backupAliasOptions(mode, slot, index, aliases, models = null) {
+  if (!mode || !Array.isArray(aliases) || (index !== 0 && index !== 1)) return []
+  const field = backupFieldOf(slot)
+  if (!field || !backupSlotsForMode(mode).includes(slot)) return []
+  const list = Array.isArray(mode[field]) ? mode[field] : []
+  const primaryAlias = mode[slot]
+  const other = list.find((item, at) => at !== index && typeof item === 'string' && item) || null
+  const siblingSlot = slot === 'executor' ? 'helper' : slot === 'helper' ? 'executor' : null
+  const siblingPrimary = siblingSlot && routesEquivalent(models, mode.executor, mode.helper) ? mode[siblingSlot] : null
+  return aliases.filter(alias => typeof alias === 'string' && alias && alias !== primaryAlias && alias !== other && alias !== siblingPrimary)
+}
 function normalizeDraft(raw) {
   if (!record(raw)) throw new RelayFormatError('invalidShape')
   assertOnly(raw, TOP_KEYS, '$')
@@ -161,6 +278,36 @@ function normalizeDraft(raw) {
     for (const field of ['executor', 'helper', 'reviewer']) {
       const value = ref(field, role === 'lead' && field === 'executor')
       if (value !== undefined) mode[field] = value
+    }
+    const allowedBackupSlots = backupSlotsForMode(mode)
+    for (const slot of MODE_BACKUP_SLOTS) {
+      const backupField = MODE_BACKUP_FIELDS[slot]
+      if (!own(rawMode, backupField)) continue
+      const fieldPath = pathOf(path, backupField)
+      const value = rawMode[backupField]
+      if (!Array.isArray(value)) throw new RelayFormatError('invalidBackup', { path: fieldPath })
+      const unboundDisallowed = !allowedBackupSlots.includes(slot)
+      if ((role === 'review' && slot !== 'primary') || (unboundDisallowed && value.length > 0)) {
+        throw new RelayFormatError('invalidBackup', { path: fieldPath })
+      }
+      if (unboundDisallowed) continue
+      if (value.length > 2) throw new RelayFormatError('invalidBackup', { path: fieldPath })
+      const primaryAlias = slot === 'primary' ? mode.primary : mode[slot]
+      const seen = new Set()
+      const kept = []
+      for (let index = 0; index < value.length; index += 1) {
+        const item = value[index]
+        const itemPath = fieldPath + '[' + index + ']'
+        if (typeof item !== 'string' || !own(models, item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        if (item === primaryAlias || seen.has(item)) throw new RelayFormatError('invalidBackup', { path: itemPath })
+        seen.add(item)
+        kept.push(item)
+      }
+      if (kept.length > 0) mode[backupField] = kept
+    }
+    if (mode.executor && mode.helper && routesEquivalent(models, mode.executor, mode.helper) && !sameBackupList(mode.executorBackups, mode.helperBackups)) {
+      const conflictField = own(rawMode, 'executorBackups') ? 'executorBackups' : 'helperBackups'
+      throw new RelayFormatError('invalidBackup', { path: pathOf(path, conflictField) })
     }
     if (own(rawMode, 'instruction')) {
       const instruction = text(requireKey(rawMode, 'instruction', path), pathOf(path, 'instruction'), 4000, undefined, true)

@@ -21,6 +21,12 @@ import {
   mergeGuardSnapshot,
   guardRuleView,
   reconcileGuardForm,
+  backupFieldOf,
+  backupSlotsForMode,
+  routesEquivalent,
+  reconcileModeBackups,
+  assignModeBackup,
+  backupAliasOptions,
 } from '../register.mjs'
 import { buildClientSource, checkClient } from '../build.mjs'
 
@@ -98,6 +104,8 @@ assert.equal(zhMeta.description.includes('不会删除'), true, 'uninstall copy 
 assert.equal(zhMeta.description.includes('恢复上次已应用的版本'), true)
 assert.equal(enMeta.description.includes('remain'), true)
 assert.equal(enMeta.description.includes('restores the last applied version'), true)
+assert.ok(zhMeta.description.includes('备选模型') && zhMeta.description.includes('按顺序接替'), 'zh description should mention backup models')
+assert.ok(enMeta.description.includes('backup models') && enMeta.description.includes('take over in order'), 'en description should mention backup models')
 const icon = read('icon.svg')
 assert.equal(crypto.createHash('sha256').update(icon).digest('hex'), 'd7ca219616773f8ffd82e1464d459b05dcb0212d5eb30180e11e4685e7b1f5dc', 'reviewed original icon must stay unchanged')
 assert.ok(Buffer.byteLength(icon, 'utf8') < 262144)
@@ -179,6 +187,237 @@ expectCode(() => createRelayExport(changed, validation, changedSignature, 'rev-1
 const leaky = structuredClone(sample); leaky.models.analyst.apiKey = 'not-a-real-key'
 expectCode(() => createRelayExport(leaky, validation, signature, 'rev-1'), 'credentials')
 pass('legacy relay.json import stays a safe preview; rejects secrets, malformed/dangerous data and limits; export only matches validated unchanged draft')
+
+// 2b. Role backup slots: import/export validation, defaults, UI helpers and route coupling
+const backupModels = {
+  alpha: { provider: 'magpie-responses', model: 'codex/alpha', reasoningEffort: 'high' },
+  beta: { provider: 'magpie', model: 'codex/beta' },
+  gamma: { provider: 'magpie', model: 'codex/gamma' },
+  delta: { provider: 'magpie', model: 'codex/delta' },
+  twin: { provider: 'magpie', model: 'codex/beta' },
+  solo: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+}
+const backupConfig = {
+  version: 1,
+  models: structuredClone(backupModels),
+  modes: {
+    chain: { name: '链路', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma', primaryBackups: ['delta', 'solo'], executorBackups: ['delta'], helperBackups: ['delta'], reviewerBackups: [], instruction: '保持顺序。' },
+    review: { name: '审阅', role: 'review', primary: 'alpha', primaryBackups: ['beta'] },
+    simple: { name: '简单', role: 'execute', primary: 'gamma', primaryBackups: [] },
+  },
+}
+const backupParsed = parseRelayImport(JSON.stringify(backupConfig))
+assert.deepEqual(backupParsed.config.modes.chain.primaryBackups, ['delta', 'solo'], 'backup order must be preserved')
+assert.deepEqual(backupParsed.config.modes.chain.executorBackups, ['delta'])
+assert.deepEqual(backupParsed.config.modes.chain.helperBackups, ['delta'])
+assert.equal('reviewerBackups' in backupParsed.config.modes.chain, false, 'empty backup arrays normalize away')
+assert.equal('primaryBackups' in backupParsed.config.modes.simple, false, 'empty primary backups normalize away')
+assert.deepEqual(backupParsed.config.modes.review.primaryBackups, ['beta'])
+assert.equal(JSON.stringify(backupParsed.config).includes('[]'), false, 'normalized draft never keeps empty backup arrays')
+assert.deepEqual(backupParsed.config.models, backupModels, 'backup fields must not change the models block')
+const backupSignature = stableStringify(backupParsed.config)
+const backupValidation = { ok: true, signature: backupSignature, revision: 'rev-backup', warnings: [] }
+const backupExported = createRelayExport(backupParsed.config, backupValidation, backupSignature, 'rev-backup')
+assert.deepEqual(JSON.parse(backupExported.text).modes.chain.primaryBackups, ['delta', 'solo'])
+assert.deepEqual(JSON.parse(backupExported.text).modes.review.primaryBackups, ['beta'])
+assert.deepEqual(JSON.parse(backupExported.text), backupParsed.config, 'export round-trips backups')
+assert.equal(JSON.stringify(JSON.parse(backupExported.text)).includes('[]'), false)
+const backupBrokenDraft = structuredClone(backupParsed.config)
+backupBrokenDraft.modes.chain.primaryBackups = ['ghost']
+expectCode(() => createRelayExport(backupBrokenDraft, backupValidation, backupSignature, 'rev-backup'), 'invalidBackup')
+
+const backupEmptyUnbound = structuredClone(backupConfig)
+backupEmptyUnbound.modes.simple.helperBackups = []
+backupEmptyUnbound.modes.simple.reviewerBackups = []
+const backupEmptyParsed = parseRelayImport(JSON.stringify(backupEmptyUnbound))
+assert.equal('helperBackups' in backupEmptyParsed.config.modes.simple, false, 'empty backups on an unconfigured optional slot are accepted and omitted')
+assert.equal('reviewerBackups' in backupEmptyParsed.config.modes.simple, false)
+const backupEmptyReview = structuredClone(backupConfig)
+backupEmptyReview.modes.review.primaryBackups = []
+assert.equal('primaryBackups' in parseRelayImport(JSON.stringify(backupEmptyReview)).config.modes.review, false)
+const backupCross = structuredClone(backupConfig)
+backupCross.modes.chain.executorBackups = ['alpha']
+backupCross.modes.chain.helperBackups = ['alpha']
+const backupCrossParsed = parseRelayImport(JSON.stringify(backupCross))
+assert.deepEqual(backupCrossParsed.config.modes.chain.executorBackups, ['alpha'], 'cross-slot aliases are allowed')
+assert.deepEqual(backupCrossParsed.config.modes.chain.helperBackups, ['alpha'])
+const backupUnboundRole = structuredClone(backupConfig)
+backupUnboundRole.modes.simple.helper = 'gamma'
+backupUnboundRole.modes.simple.helperBackups = ['beta']
+assert.deepEqual(parseRelayImport(JSON.stringify(backupUnboundRole)).config.modes.simple.helperBackups, ['beta'], 'a newly configured helper slot may carry backups')
+
+const expectInvalidBackup = (mutate, label) => {
+  const draft = structuredClone(backupConfig)
+  mutate(draft)
+  assert.throws(() => parseRelayImport(JSON.stringify(draft)), error => {
+    assert.ok(error instanceof RelayFormatError, label + ': expected RelayFormatError')
+    assert.equal(error.code, 'invalidBackup', label)
+    assert.equal(typeof error.params.path, 'string', label + ': invalidBackup needs a path')
+    return true
+  }, label)
+}
+expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['delta', 'solo', 'beta'] }, 'more than two backups')
+expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['alpha'] }, 'backup equals the slot primary')
+expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['delta', 'delta'] }, 'duplicate backup within one slot')
+expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['ghost'] }, 'unknown backup alias')
+expectInvalidBackup(d => { d.modes.chain.primaryBackups = ['delta', 7] }, 'non-string backup alias')
+expectInvalidBackup(d => { d.modes.chain.primaryBackups = 'delta' }, 'backup field must be an array')
+expectInvalidBackup(d => { d.modes.chain.primaryBackups = [null] }, 'null backup alias')
+expectInvalidBackup(d => { d.modes.chain.executorBackups = ['beta'] }, 'backup equals executor primary')
+expectInvalidBackup(d => { d.modes.review.primaryBackups = ['alpha'] }, 'review backup equals review primary')
+expectInvalidBackup(d => { d.modes.simple.helperBackups = ['beta'] }, 'backup on an unbound helper slot')
+expectInvalidBackup(d => { d.modes.simple.reviewerBackups = ['beta'] }, 'backup on an unbound reviewer slot')
+expectInvalidBackup(d => { d.modes.review.executorBackups = [] }, 'review mode rejects even empty executor backups')
+expectInvalidBackup(d => { d.modes.review.helperBackups = ['beta'] }, 'review mode rejects helper backups')
+expectInvalidBackup(d => { d.modes.review.reviewerBackups = ['beta'] }, 'review mode rejects reviewer backups')
+expectInvalidBackup(d => {
+  d.modes.pair = { name: '配对', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin', executorBackups: ['delta'], helperBackups: ['solo'] }
+}, 'equivalent executor/helper routes need identical backup lists')
+expectInvalidBackup(d => {
+  d.modes.pair = { name: '配对', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin', executorBackups: ['delta'] }
+}, 'equivalent routes with only one backup list')
+const backupReviewDelegated = structuredClone(backupConfig)
+backupReviewDelegated.modes.review.executor = 'beta'
+expectCode(() => parseRelayImport(JSON.stringify(backupReviewDelegated)), 'reviewDelegation')
+const backupCoupled = structuredClone(backupConfig)
+backupCoupled.modes.pair = { name: '配对', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin', executorBackups: ['delta', 'solo'], helperBackups: ['delta', 'solo'] }
+const backupCoupledParsed = parseRelayImport(JSON.stringify(backupCoupled))
+assert.deepEqual(backupCoupledParsed.config.modes.pair.executorBackups, ['delta', 'solo'])
+assert.deepEqual(backupCoupledParsed.config.modes.pair.helperBackups, ['delta', 'solo'])
+const backupCoupledEmpty = structuredClone(backupConfig)
+backupCoupledEmpty.modes.pair = { name: '配对', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin', executorBackups: [], helperBackups: [] }
+const backupCoupledEmptyParsed = parseRelayImport(JSON.stringify(backupCoupledEmpty))
+assert.equal('executorBackups' in backupCoupledEmptyParsed.config.modes.pair, false)
+assert.equal('helperBackups' in backupCoupledEmptyParsed.config.modes.pair, false)
+
+// Pure helpers used by the Flow editor
+assert.equal(backupFieldOf('primary'), 'primaryBackups')
+assert.equal(backupFieldOf('executor'), 'executorBackups')
+assert.equal(backupFieldOf('helper'), 'helperBackups')
+assert.equal(backupFieldOf('reviewer'), 'reviewerBackups')
+assert.equal(backupFieldOf('other'), null)
+assert.deepEqual(backupSlotsForMode({ role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma' }), ['primary', 'executor', 'helper'])
+assert.deepEqual(backupSlotsForMode({ role: 'review', primary: 'alpha' }), ['primary'], 'review modes only allow primary backups')
+assert.deepEqual(backupSlotsForMode({ role: 'execute', primary: 'alpha', helper: 'gamma' }), ['primary', 'helper'])
+assert.deepEqual(backupSlotsForMode({ role: 'lead', primary: 'alpha', executor: 'beta', helper: '', reviewer: 'delta' }), ['primary', 'executor', 'reviewer'])
+assert.deepEqual(backupSlotsForMode(null), [])
+const routeProbe = { sameA: { provider: 'p', model: 'm' }, sameB: { provider: 'p', model: 'm' }, high: { provider: 'p', model: 'm', reasoningEffort: 'high' }, other: { provider: 'q', model: 'm' } }
+assert.equal(routesEquivalent(routeProbe, 'sameA', 'sameB'), true)
+assert.equal(routesEquivalent(routeProbe, 'sameA', 'high'), false, 'missing effort is not the same route as high')
+assert.equal(routesEquivalent(routeProbe, 'sameA', 'other'), false)
+assert.equal(routesEquivalent(routeProbe, 'missing', 'sameB'), false)
+assert.equal(routesEquivalent(backupModels, 'beta', 'twin'), true)
+const backupOptionNames = ['alpha', 'beta', 'gamma', 'delta']
+const backupOptionMode = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma' }
+assert.deepEqual(backupAliasOptions(backupOptionMode, 'primary', 0, backupOptionNames, backupModels), ['beta', 'gamma', 'delta'])
+backupOptionMode.primaryBackups = ['beta', 'gamma']
+assert.deepEqual(backupAliasOptions(backupOptionMode, 'primary', 0, backupOptionNames, backupModels), ['beta', 'delta'], 'Backup 1 hides the alias chosen in Backup 2')
+assert.deepEqual(backupAliasOptions(backupOptionMode, 'primary', 1, backupOptionNames, backupModels), ['gamma', 'delta'], 'Backup 2 hides the alias chosen in Backup 1')
+assert.deepEqual(backupAliasOptions(backupOptionMode, 'helper', 0, backupOptionNames, backupModels), ['alpha', 'beta', 'delta'], 'helper primary is hidden; other slots are allowed')
+assert.deepEqual(backupAliasOptions({ role: 'review', primary: 'alpha' }, 'executor', 0, backupOptionNames, backupModels), [])
+assert.deepEqual(backupAliasOptions(backupOptionMode, 'primary', 2, backupOptionNames, backupModels), [])
+const backupOptionSyncMode = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'twin' }
+assert.deepEqual(backupAliasOptions(backupOptionSyncMode, 'executor', 0, ['beta', 'gamma', 'twin', 'delta'], backupModels), ['gamma', 'delta'], 'shared executor/helper routes hide the sibling primary')
+assert.deepEqual(backupAliasOptions(backupOptionSyncMode, 'helper', 0, ['beta', 'gamma', 'twin', 'delta'], backupModels), ['gamma', 'delta'])
+
+const backupAssignMode = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma' }
+assert.equal(assignModeBackup(backupAssignMode, 'primary', 0, '', backupOptionNames, backupModels), backupAssignMode)
+assert.equal('primaryBackups' in backupAssignMode, false, 'choosing None must not create an empty backup field')
+assignModeBackup(backupAssignMode, 'primary', 0, 'beta', backupOptionNames, backupModels)
+assert.deepEqual(backupAssignMode.primaryBackups, ['beta'])
+assignModeBackup(backupAssignMode, 'primary', 1, 'gamma', backupOptionNames, backupModels)
+assert.deepEqual(backupAssignMode.primaryBackups, ['beta', 'gamma'])
+assignModeBackup(backupAssignMode, 'primary', 0, 'gamma', backupOptionNames, backupModels)
+assert.deepEqual(backupAssignMode.primaryBackups, ['beta', 'gamma'], 'duplicate choices are ignored')
+assignModeBackup(backupAssignMode, 'primary', 0, 'alpha', backupOptionNames, backupModels)
+assert.deepEqual(backupAssignMode.primaryBackups, ['beta', 'gamma'], 'the slot primary cannot become a backup')
+assignModeBackup(backupAssignMode, 'primary', 0, 'ghost', backupOptionNames, backupModels)
+assert.deepEqual(backupAssignMode.primaryBackups, ['beta', 'gamma'], 'unknown aliases are ignored')
+assignModeBackup(backupAssignMode, 'primary', 0, '', backupOptionNames, backupModels)
+assert.deepEqual(backupAssignMode.primaryBackups, ['gamma'], 'clearing Backup 1 promotes Backup 2 to keep order contiguous')
+assignModeBackup(backupAssignMode, 'primary', 0, '', backupOptionNames, backupModels)
+assert.equal('primaryBackups' in backupAssignMode, false, 'clearing the last backup removes the field')
+
+const backupUnboundMode = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta' }
+assignModeBackup(backupUnboundMode, 'helper', 0, 'delta', backupOptionNames, backupModels)
+assert.equal('helperBackups' in backupUnboundMode, false, 'unbound roles cannot keep backups')
+const backupReviewMode = { name: 'x', role: 'review', primary: 'alpha' }
+assignModeBackup(backupReviewMode, 'executor', 0, 'beta', backupOptionNames, backupModels)
+assert.equal('executorBackups' in backupReviewMode, false, 'review modes cannot gain delegation backups')
+assignModeBackup(backupReviewMode, 'primary', 0, 'beta', backupOptionNames, backupModels)
+assert.deepEqual(backupReviewMode.primaryBackups, ['beta'])
+const backupPrimaryChange = { name: 'x', role: 'execute', primary: 'alpha', primaryBackups: ['beta', 'gamma'] }
+backupPrimaryChange.primary = 'beta'
+reconcileModeBackups(backupPrimaryChange, backupModels)
+assert.deepEqual(backupPrimaryChange.primaryBackups, ['gamma'], 'changing the primary drops its alias from backups')
+const backupDropTarget = { name: 'x', role: 'lead', primary: 'alpha', executor: 'beta', helper: 'gamma', executorBackups: ['delta'], helperBackups: ['delta'] }
+delete backupDropTarget.helper
+reconcileModeBackups(backupDropTarget, backupModels)
+assert.equal('helperBackups' in backupDropTarget, false, 'removing a role target removes its backups')
+assert.deepEqual(backupDropTarget.executorBackups, ['delta'])
+
+const syncModels = { a: { provider: 'p', model: 'm' }, b: { provider: 'p', model: 'm' }, c: { provider: 'q', model: 'm' }, d: { provider: 'q', model: 'm' } }
+const syncAliases = ['a', 'b', 'c', 'd']
+const backupSyncMode = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'b' }
+assignModeBackup(backupSyncMode, 'executor', 0, 'd', syncAliases, syncModels)
+assert.deepEqual(backupSyncMode.executorBackups, ['d'])
+assert.deepEqual(backupSyncMode.helperBackups, ['d'], 'equivalent executor/helper routes keep identical backup lists')
+assignModeBackup(backupSyncMode, 'helper', 1, 'c', syncAliases, syncModels)
+assert.deepEqual(backupSyncMode.executorBackups, ['d', 'c'], 'editing helper backups mirrors them to executor')
+assert.deepEqual(backupSyncMode.helperBackups, ['d', 'c'])
+assignModeBackup(backupSyncMode, 'executor', 0, '', syncAliases, syncModels)
+assert.deepEqual(backupSyncMode.executorBackups, ['c'])
+assert.deepEqual(backupSyncMode.helperBackups, ['c'])
+const backupIndependentMode = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'c' }
+assignModeBackup(backupIndependentMode, 'executor', 0, 'b', syncAliases, syncModels)
+assert.deepEqual(backupIndependentMode.executorBackups, ['b'])
+assert.equal('helperBackups' in backupIndependentMode, false, 'different routes keep backups independent')
+const backupAssignSyncMode = { name: 'x', role: 'lead', primary: 'd', executor: 'a', helper: 'b' }
+assignModeBackup(backupAssignSyncMode, 'executor', 0, 'b', syncAliases, syncModels)
+assert.equal('executorBackups' in backupAssignSyncMode, false, 'the equivalent sibling primary cannot be chosen as a backup')
+const backupSharedSource = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'b', executorBackups: ['b', 'd'] }
+reconcileModeBackups(backupSharedSource, syncModels)
+assert.deepEqual(backupSharedSource.executorBackups, ['d'], 'shared lists drop the helper primary')
+assert.deepEqual(backupSharedSource.helperBackups, ['d'])
+const backupRouteJoin = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'c', executorBackups: ['d'] }
+backupRouteJoin.helper = 'b'
+reconcileModeBackups(backupRouteJoin, syncModels)
+assert.deepEqual(backupRouteJoin.executorBackups, ['d'], 'existing backups propagate when routes become equivalent')
+assert.deepEqual(backupRouteJoin.helperBackups, ['d'])
+const backupRouteJoinConflict = { name: 'x', role: 'lead', primary: 'c', executor: 'a', helper: 'c', executorBackups: ['b', 'd'] }
+backupRouteJoinConflict.helper = 'b'
+reconcileModeBackups(backupRouteJoinConflict, syncModels)
+assert.deepEqual(backupRouteJoinConflict.executorBackups, ['d'], 'a backup that becomes the sibling primary is removed from both lists')
+assert.deepEqual(backupRouteJoinConflict.helperBackups, ['d'])
+pass('role backups validate and normalize on import/export, keep empty/absent slots default, and UI helpers clear conflicts and sync equivalent executor/helper routes')
+
+// 2c. Backup UI wiring: editable selects in Flow, readonly summaries and localized help
+for (const wiring of [
+  "backupFieldOf(slot)",
+  "backupAliasOptions(m, slot, index, models, config.models)",
+  "assignModeBackup(c.modes[id], slot, index, value, models, c.models)",
+  "reconcileModeBackups(c.modes[id], c.models)",
+  "changeBackup: setModeBackup",
+  "t('flow.backupLabel', { index: index + 1 })",
+  "t('flow.backupNone')",
+  "t('flow.backupAria', { title, index: index + 1 })",
+  "t('flow.backupPickFirst')",
+  "t('flow.backupsLabel')",
+  "t('flow.backupsHelpTitle')",
+  "t('flow.backupsHelpGuard')",
+  "t('flow.backupsHelpFallback')",
+  "t('flow.backupsHelpLimits')",
+  "!changeBackup ? backupSummary(slot) : null",
+  "if (next.modes[modeId] && typeof next.modes[modeId] === 'object') reconcileModeBackups(next.modes[modeId], next.models)",
+  "h(Flow, { config: draft, mode: id, t })",
+  "badge(t('flow.backupLabel', { index: index + 1 }), 'blue')",
+  "const fallbackText = [fallback.provider, fallback.model, fallback.reasoningEffort].filter(Boolean).join(' / ')",
+  "t('guard.fallbackTitle')",
+]) assert.equal(client.includes(wiring), true, 'missing backup UI wiring: ' + wiring)
+assert.equal(client.includes("'guard.fallbackTitle': '固定回退目标'"), false)
+assert.equal(client.includes("'guard.fallbackTitle': 'Fixed fallback target'"), false)
+pass('Flow renders two backup selects for configured role slots and readonly backup summaries on the overview chain; guard page uses the new default-fallback label')
+
 
 // 3. Run-state resolution: recorded application is not the same as active routing
 const stateOf = (approved, runtime) => relayRunState({ approved, runtime }).kind
@@ -577,7 +816,7 @@ for (const selected of ['other', key]) {
     assert.ok(Object.prototype.hasOwnProperty.call(zh, used), 'missing zh key ' + used)
     assert.ok(Object.prototype.hasOwnProperty.call(en, used), 'missing en key ' + used)
   }
-  const errorCodes = ['tooLarge', 'invalidJson', 'invalidShape', 'invalidVersion', 'invalidType', 'missingKey', 'missingModels', 'missingModes', 'limitExceeded', 'invalidAlias', 'invalidModeId', 'invalidValue', 'danglingReference', 'missingExecutor', 'reviewDelegation', 'credentials', 'unknownKey', 'unverified']
+  const errorCodes = ['tooLarge', 'invalidJson', 'invalidShape', 'invalidVersion', 'invalidType', 'missingKey', 'missingModels', 'missingModes', 'limitExceeded', 'invalidAlias', 'invalidModeId', 'invalidValue', 'danglingReference', 'missingExecutor', 'reviewDelegation', 'credentials', 'unknownKey', 'unverified', 'invalidBackup']
   for (const suffix of errorCodes) assert.ok(Object.prototype.hasOwnProperty.call(zh, 'import.error.' + suffix), 'missing import error ' + suffix)
   for (const role of ['lead', 'execute', 'review']) assert.ok(Object.prototype.hasOwnProperty.call(zh, 'mode.role.' + role))
   for (const kind of ['apply', 'undo', 'discard', 'refresh', 'exit', 'import']) for (const part of ['title', 'body', 'button']) assert.ok(Object.prototype.hasOwnProperty.call(zh, 'confirm.' + kind + '.' + part), 'missing confirm copy ' + kind + '.' + part)
@@ -618,10 +857,14 @@ assert.ok(guardDictZh['guard.pathHint'].includes('~/.config/magpie/quotas.json')
 assert.ok(guardDictEn['guard.pathHint'].includes('~/.config/magpie/quotas.json') && guardDictEn['guard.pathHint'].includes('home directory') && guardDictEn['guard.pathHint'].includes('custom paths') && guardDictEn['guard.pathHint'].includes('read-only'))
 for (const phrase of ['可选的 Magpie Codex 配额守卫', '默认启用', '5%', '不读取凭据', '不修改 Magpie', '不会自动升级回 GPT', '只读']) assert.equal(guardDictZh['guard.intro'].includes(phrase), true, 'zh intro missing ' + phrase)
 for (const phrase of ['optional Magpie Codex quota guard', 'enabled by default', '5%', 'does not read credentials', 'modify Magpie', 'automatically upgrade back to GPT', 'read-only']) assert.equal(guardDictEn['guard.intro'].includes(phrase), true, 'en intro missing ' + phrase)
-for (const phrase of ['仅对此插件管理的 relay 预设', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', 'deepseek-account / deepseek-flash high']) assert.equal(guardDictZh['guard.scope'].includes(phrase), true, 'zh scope missing ' + phrase)
-for (const phrase of ['relay presets managed by this plugin', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', 'deepseek-account / deepseek-flash high']) assert.equal(guardDictEn['guard.scope'].includes(phrase), true, 'en scope missing ' + phrase)
-for (const phrase of ['held', 'QUOTA', 'ACCOUNT_QUOTA', '不按阈值回退', '文件缺失或无效']) assert.equal(guardDictZh['guard.edges'].includes(phrase), true, 'zh edges missing ' + phrase)
-for (const phrase of ['all Codex accounts are held', 'QUOTA', 'ACCOUNT_QUOTA', 'does not trigger threshold fallback', 'missing or invalid']) assert.equal(guardDictEn['guard.edges'].includes(phrase), true, 'en edges missing ' + phrase)
+for (const phrase of ['仅对此插件管理的 relay 预设', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', '备选位', '优先按备选链接替', '未配置备选', 'deepseek-account / deepseek-flash / high']) assert.equal(guardDictZh['guard.scope'].includes(phrase), true, 'zh scope missing ' + phrase)
+for (const phrase of ['relay presets managed by this plugin', 'guardedProviders', 'codex/', 'magpie-responses', 'magpie', 'backup models', 'prefers that backup chain', 'without backups', 'deepseek-account / deepseek-flash / high']) assert.equal(guardDictEn['guard.scope'].includes(phrase), true, 'en scope missing ' + phrase)
+assert.equal(guardDictZh['guard.scope'].includes('回退目标固定为'), false, 'old fixed fallback copy must be gone')
+assert.equal(guardDictEn['guard.scope'].includes('fallback target is fixed'), false, 'old fixed fallback copy must be gone')
+assert.equal(guardDictZh['guard.fallbackTitle'], '默认兜底（未配置备选时）')
+assert.equal(guardDictEn['guard.fallbackTitle'], 'Default fallback (when no backups are configured)')
+for (const phrase of ['held', 'QUOTA', 'ACCOUNT_QUOTA', '不按阈值回退', '文件缺失或无效', '备选接替仅在配额守卫启用时生效', '关闭守卫不会自动切换', '不会自动切回原模型']) assert.equal(guardDictZh['guard.edges'].includes(phrase), true, 'zh edges missing ' + phrase)
+for (const phrase of ['all Codex accounts are held', 'QUOTA', 'ACCOUNT_QUOTA', 'does not trigger threshold fallback', 'missing or invalid', 'Backups apply only while the quota guard is enabled', 'turning the guard off stops automatic switching', 'never automatically switches back to the original model']) assert.equal(guardDictEn['guard.edges'].includes(phrase), true, 'en edges missing ' + phrase)
 for (const phrase of ['立即生效', '保存并应用', '模型草稿']) assert.equal(guardDictZh['guard.immediate'].includes(phrase), true, 'zh immediate missing ' + phrase)
 for (const phrase of ['takes effect immediately', 'Save & apply', 'model draft']) assert.equal(guardDictEn['guard.immediate'].includes(phrase), true, 'en immediate missing ' + phrase)
 for (const phrase of ['手动切回 GPT', '新建会话', '仍会接受守卫检查']) assert.equal(guardDictZh['guard.afterFallback'].includes(phrase), true, 'zh after-fallback missing ' + phrase)
@@ -694,4 +937,27 @@ assert.equal(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(guardCopyAll)
 assert.equal(/sk-[A-Za-z0-9_-]{8,}/.test(guardCopyAll), false, 'guard UI copy must not include a token-like secret')
 await guardLocaleHarness.dispose()
 pass('bilingual guard copy covers optional defaults, read-only scope, codex/held rules, warning states, validation and draft separation without leaking accounts or secrets')
+
+// 7. Bilingual backup copy: slot labels, None option, guard-driven takeover, default fallback and validation text
+for (const keyName of ['flow.backupLabel', 'flow.backupNone', 'flow.backupAria', 'flow.backupPickFirst', 'flow.backupsLabel', 'flow.backupsHelpTitle', 'flow.backupsHelpGuard', 'flow.backupsHelpFallback', 'flow.backupsHelpLimits', 'import.error.invalidBackup']) {
+  assert.ok(guardDictZh[keyName], 'missing zh backup key ' + keyName)
+  assert.ok(guardDictEn[keyName], 'missing en backup key ' + keyName)
+}
+assert.equal(guardDictZh['flow.backupLabel'], '备选 {index}')
+assert.equal(guardDictEn['flow.backupLabel'], 'Backup {index}')
+assert.equal(guardDictZh['flow.backupNone'], '不使用')
+assert.equal(guardDictEn['flow.backupNone'], 'None')
+assert.ok(guardDictZh['flow.backupAria'].includes('{title}') && guardDictZh['flow.backupAria'].includes('{index}'))
+assert.ok(guardDictEn['flow.backupAria'].includes('{title}') && guardDictEn['flow.backupAria'].includes('{index}'))
+assert.ok(guardDictZh['flow.backupPickFirst'].includes('备选 1') && guardDictEn['flow.backupPickFirst'].includes('Backup 1'))
+for (const phrase of ['配额守卫启用', '保留阈值', 'QUOTA', 'ACCOUNT_QUOTA', '按备选 1、备选 2 的顺序', '直接 API 无法在请求前读取余额', '下一轮或后续步骤']) assert.equal(guardDictZh['flow.backupsHelpGuard'].includes(phrase), true, 'zh backup guard help missing ' + phrase)
+for (const phrase of ['quota guard is enabled', 'reserve threshold', 'QUOTA', 'ACCOUNT_QUOTA', 'Backup 1, then Backup 2', 'cannot read balances before a request', 'next turn or later steps']) assert.equal(guardDictEn['flow.backupsHelpGuard'].includes(phrase), true, 'en backup guard help missing ' + phrase)
+for (const phrase of ['不再自动追加默认 DeepSeek 兜底', '未配置备选时维持原来的默认兜底']) assert.equal(guardDictZh['flow.backupsHelpFallback'].includes(phrase), true, 'zh backup fallback help missing ' + phrase)
+for (const phrase of ['default DeepSeek fallback', 'without backups', 'previous default fallback remains']) assert.equal(guardDictEn['flow.backupsHelpFallback'].includes(phrase), true, 'en backup fallback help missing ' + phrase)
+for (const phrase of ['最多两个备选', '不能与主模型相同或互相重复', '只能为已配置的角色槽设置', '主执行与助手的主路由相同时', '备选链必须一致', '关闭配额守卫后不会自动切换', '不会自动切回原模型']) assert.equal(guardDictZh['flow.backupsHelpLimits'].includes(phrase), true, 'zh backup limits help missing ' + phrase)
+for (const phrase of ['up to two backups', 'differ from the primary and from each other', 'configured role slot', 'executor and helper share the same primary route', 'backup lists must match', 'Turning the quota guard off stops automatic switching', 'never restored automatically']) assert.equal(guardDictEn['flow.backupsHelpLimits'].includes(phrase), true, 'en backup limits help missing ' + phrase)
+for (const phrase of ['{path}', '最多 2 个', '互不重复', '主执行与助手主路由相同时']) assert.equal(guardDictZh['import.error.invalidBackup'].includes(phrase), true, 'zh invalidBackup message missing ' + phrase)
+for (const phrase of ['{path}', 'at most two', 'distinct', 'backup lists must match']) assert.equal(guardDictEn['import.error.invalidBackup'].includes(phrase), true, 'en invalidBackup message missing ' + phrase)
+assert.equal(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test([guardDictZh['flow.backupsHelpGuard'], guardDictEn['flow.backupsHelpGuard'], guardDictZh['import.error.invalidBackup'], guardDictEn['import.error.invalidBackup']].join('\n')), false)
+pass('bilingual backup copy covers slot labels, None option, guard-dependent takeover, default fallback and validation text')
 console.log('PASS  ' + checks + ' test groups passed (offline, Node built-ins only)')
