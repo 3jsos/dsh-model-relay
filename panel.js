@@ -124,7 +124,7 @@ window.__ModuleLoader__.load({
         'save.needDirty': '没有需要保存的草稿修改。', 'save.readOnly': '当前 DSH Profile 存储不可写。', 'apply.needValidate': '请先校验当前草稿，再保存并应用。', 'apply.readOnly': '当前 DSH Profile 存储不可写。',  'apply.noChanges': '当前配置已应用，没有需要应用的更改。', 'undo.none': '没有可撤销的历史。', 'undo.readOnly': '当前 DSH Profile 存储不可写。',
         'footer.persistNote': '保存草稿只写入当前 Profile，不改变运行中的路由。保存并应用不会自动测试模型或开始授权。', 'footer.applyHint': '保存并应用会更新此插件管理的接力预设，并使新会话可选择它们。',
         'busy.read': '正在读取配置', 'busy.validate': '正在校验配置、模型目录与推理强度', 'busy.saveDraft': '正在保存草稿', 'busy.apply': '正在保存并应用', 'busy.undo': '正在撤销并重新应用', 'busy.test': '正在测试连接', 'busy.import': '正在读取所选文件',
-        'msg.validationPassed': '校验通过。现在可以导出已验证草稿；确认后可保存并应用。', 'msg.validationFailed': '校验发现 {count} 个问题：', 'msg.draftSaved': '草稿已保存到当前 Profile，尚未应用。新会话不会使用未应用的草稿。', 'msg.appliedWithNewSession': '已保存并应用。请新建会话并选择接力预设；已有会话保留原绑定。', 'msg.undoneWithNewSession': '已撤销并应用上一版本。请新建会话并选择接力预设；已有会话保留原绑定。', 'msg.savedNotApplied': '配置已保存，但尚未应用。请查看运行诊断。', 'msg.draftSavedApplied': '草稿已保存；当前已应用版本正在运行。', 'msg.startupFailed': '配置已保存，但接力预设启动失败或未在运行。请查看运行诊断，修复后重新校验并保存并应用。',
+        'msg.validationPassed': '校验通过。现在可以导出已验证草稿；确认后可保存并应用。', 'msg.validationFailed': '校验发现 {count} 个问题：', 'msg.draftSaved': '草稿已保存到当前 Profile，尚未应用。新会话不会使用未应用的草稿。', 'msg.appliedWithNewSession': '已保存并应用，新会话生效：请新建会话并选择接力预设；已有会话保留原绑定。', 'msg.undoneWithNewSession': '已撤销并应用上一版本。请新建会话并选择接力预设；已有会话保留原绑定。', 'msg.savedNotApplied': '配置已保存，但尚未应用。请查看运行诊断。', 'msg.draftSavedApplied': '草稿已保存；当前已应用版本正在运行。', 'msg.startupFailed': '配置已保存，但接力预设启动失败或未在运行。请查看运行诊断，修复后重新校验并保存并应用。',
         'msg.externalChanged': '配置已被其他页面或操作更新。请先保存草稿，或放弃修改后刷新。', 'msg.sessionChanged': '活动会话已变化；未保存的草稿仍然保留。需要最新诊断时请先保存或放弃草稿后刷新。', 'msg.imported': '已载入为草稿预览，尚未保存或应用。请校验草稿。', 'msg.discarded': '已放弃未保存的修改。',
         'confirm.apply.title': '保存并应用当前配置？', 'confirm.apply.body': '将保存草稿并更新本插件管理的接力预设。已在运行的会话保留原绑定；请新建会话选择接力预设。此操作不会发送测试请求。', 'confirm.apply.button': '确认保存并应用',
         'confirm.undo.title': '撤销最近一次配置变更？', 'confirm.undo.body': '将恢复上一版本并尝试重新应用。仅影响本插件的配置与注册；现有会话保留原绑定。', 'confirm.undo.button': '确认撤销',
@@ -140,10 +140,10 @@ window.__ModuleLoader__.load({
         'candidate.primaryBadge': '主模型 · primary',
         'candidate.backupBadge': '备选',
         'candidate.countBadge': '{count} 个候选',
-        'candidate.help': '每个模型别名包含 1–3 个候选，第一项为主模型，其余为备选；同一别名内的候选不能重复相同的提供商、模型 ID 与推理强度。有效单价留空表示不参与成本调度；档位与峰时计价只影响成本调度。',
+        'candidate.help': '第一个是主模型；后面的备选按顺序回退，最多 3 个。档位与有效单价在各项的“分时成本设置（可选）”里，仅在启用成本调度时使用。',
         'candidate.add': '添加候选',
         'candidate.addLimit': '每个模型别名最多 3 个候选。',
-        'candidate.addHint': '新候选默认继承主候选的提供商、模型 ID 与推理强度，需要改成不同路由；默认档位 3、未定价、不启用峰时倍率。',
+        'candidate.addHint': '新备选沿用主候选的提供商，模型 ID 留空并自动聚焦；请选择或填写一个不同的模型（可从目录选择），默认使用适配器推理强度。',
         'candidate.remove': '移除',
         'candidate.keepOne': '每个别名至少保留一个候选。',
         'candidate.moveUp': '上移',
@@ -191,6 +191,34 @@ window.__ModuleLoader__.load({
         'import.error.invalidCandidate': '候选模型配置无效：{path}。每个模型别名包含 1–3 个候选；档位须为 1/2/3（省略为 3）、单价须为非负有限数（省略表示不参与成本调度）、峰时计价为布尔值；同一别名内候选的提供商/模型/推理强度不能重复。',
         'import.error.modeBackupsRemoved': '旧版模式备选字段已移除：{path}。请删除模式上的 *Backups 字段，把候选模型配置到对应模型别名的 candidates 中。',
         'import.error.costCandidatesMoved': '旧版成本调度全局 candidates 已移除：{path}。请删除该字段，把档位、有效单价与峰时计价配置到各模型别名的 candidates 中。',
+        'steps.aria': '应用步骤',
+        'steps.one': '1 校验草稿',
+        'steps.two': '2 保存并应用',
+        'steps.three': '3 新会话选择接力预设',
+        'candidate.labelPrimary': '主模型',
+        'candidate.labelBackup': '备选 {number}',
+        'candidate.addBackup': '添加备选',
+        'candidate.addBackupTitle': '添加一个备选候选，然后选择或填写不同的模型',
+        'candidate.makePrimary': '设为主模型',
+        'candidate.makePrimaryTitle': '移到第一位并作为主模型',
+        'candidate.moveUpHint': '向前移动一位',
+        'candidate.moveDownHint': '向后移动一位',
+        'candidate.costDetails': '分时成本设置（可选）',
+        'candidate.costDetailsHint': '留空仍可用作备选/回退；仅成本调度需要单价。',
+        'candidate.costSummary.none': '未设置',
+        'candidate.costSummary.price': '价 {price}',
+        'candidate.costSummary.unpriced': '未定价',
+        'candidate.costSummary.tier': '档位 {tier}',
+        'candidate.costSummary.peak': '峰时倍率',
+        'flow.editCandidates': '编辑候选',
+        'flow.editCandidatesTitle': '在模型别名页编辑 {alias} 的候选',
+        'cost.valueTitle': '把便宜的时段留给合适的执行模型',
+        'cost.valueBody': '可选：根据时段与有效成本，从角色绑定别名内的候选中自动选择更划算的模型；不读取真实账单。',
+        'cost.emptyStep1': '在“模型与账号 → 模型别名”中为候选填写档位与有效单价（留空不参与）。',
+        'cost.emptyStep2': '启用后，按需调整峰时工作日、时段、倍率与角色最低档位。',
+        'cost.emptyStep3': '校验草稿并保存、应用；新会话生效。',
+        'cost.editCandidates': '前往配置 {alias} 候选',
+        'cost.editCandidatesTitle': '在模型别名页编辑候选模型、档位与单价',
         'import.error.tooLarge': '文件超过 {max} KB 的导入上限。', 'import.error.invalidJson': '文件不是有效的 JSON。', 'import.error.invalidShape': '文件不是可识别的接力配置草稿。', 'import.error.invalidVersion': '仅支持 version 为 1 的旧版 relay.json。', 'import.error.invalidType': '配置项类型无效：{path}。', 'import.error.missingKey': '缺少必填配置项：{path}。', 'import.error.missingModels': '配置至少需要一个模型别名。', 'import.error.missingModes': '配置至少需要一个协作模式。', 'import.error.limitExceeded': '内容超过允许的长度或数量上限（最多 {max}）。', 'import.error.invalidAlias': '模型别名格式无效：{path}。', 'import.error.invalidModeId': '模式 ID 格式无效或使用了保留名称：{path}。', 'import.error.invalidValue': '配置值无效：{path}。', 'import.error.danglingReference': '存在指向未知模型别名的绑定：{path}。', 'import.error.missingExecutor': '主代理为 lead 的模式必须绑定主执行。', 'import.error.reviewDelegation': '只读审阅模式不能配置派工对象。', 'import.error.credentials': '文件中包含疑似凭据或凭据字段，已拒绝导入。请在 DSH 的模型设置中管理密钥和账号授权。', 'import.error.unknownKey': '包含不支持的字段：{field}。', 'import.error.unverified': '只有通过校验且未再修改的当前草稿可以导出，请重新校验。',
         'action.saveGuard': '保存守卫设置',
         'action.reloadGuard': '重新载入已保存设置',
@@ -299,8 +327,8 @@ window.__ModuleLoader__.load({
         'cost.heading': '成本调度',
         'cost.badgeEnabled': '已开启',
         'cost.badgeDisabled': '已关闭',
-        'cost.emptyTitle': '尚未配置成本调度',
-        'cost.emptyBody': '当前不会调度。启用后会生成默认分时设置（时区 Asia/Shanghai、周一至周五 09:00–12:00 与 14:00–18:00、倍率 2、executor 档 3 / helper 档 1），作为模型草稿的一部分；候选模型、档位、有效单价与峰时计价请在“模型与账号 → 模型别名”配置，然后校验并保存/应用。',
+        'cost.emptyTitle': '尚未启用成本调度',
+        'cost.emptyBody': '成本调度当前关闭；关闭时保留配置但不参与调度。',
         'cost.enable': '启用成本调度',
         'cost.intro': '可选的成本调度：仅在已配置并开启时，按峰时与有效成本为执行角色从其模型别名内的候选中择优。它不读取真实账单；候选的有效单价是你自定义的“有效成本单位 / 每百万 token”，配置在每个模型别名里。',
         'cost.roleScope': '只调度执行角色：execute 模式主代理与 executor 目标使用 executor 档，helper 目标使用 helper 档；lead/review 主代理、reviewer 与 critic 不调度。候选属于所绑定的模型别名，不会跨别名挑选；helper 通常较轻量，executor 承担更重任务。',
@@ -446,7 +474,7 @@ window.__ModuleLoader__.load({
         'save.needDirty': 'There are no draft changes to save.', 'save.readOnly': 'The current DSH profile storage is not writable.', 'apply.needValidate': 'Validate the current draft before saving and applying.', 'apply.readOnly': 'The current DSH profile storage is not writable.', 'apply.noChanges': 'The current configuration is applied; there are no changes to apply.', 'undo.none': 'There is no history to undo.', 'undo.readOnly': 'The current DSH profile storage is not writable.',
         'footer.persistNote': 'Save draft writes only to the current profile and leaves active routing unchanged. Save & apply never tests models or starts authorization automatically.', 'footer.applyHint': 'Save & apply updates the relay presets managed by this plugin and makes them available to new sessions.',
         'busy.read': 'Reading configuration', 'busy.validate': 'Validating configuration, model catalog, and reasoning effort', 'busy.saveDraft': 'Saving draft', 'busy.apply': 'Saving and applying', 'busy.undo': 'Undoing and applying again', 'busy.test': 'Testing connection', 'busy.import': 'Reading the selected file',
-        'msg.validationPassed': 'Validation passed. You can now export the validated draft, or confirm Save & apply.', 'msg.validationFailed': 'Validation found {count} issue(s):', 'msg.draftSaved': 'Draft saved to the current profile; it is not applied yet. New sessions will not use an unapplied draft.', 'msg.appliedWithNewSession': 'Saved and applied. Start a new session and choose a relay preset; existing sessions keep their bindings.', 'msg.undoneWithNewSession': 'Undid and applied the previous version. Start a new session and choose a relay preset; existing sessions keep their bindings.', 'msg.savedNotApplied': 'Configuration saved, but not applied yet. Check runtime diagnostics.', 'msg.draftSavedApplied': 'Draft saved; the applied version is currently running.', 'msg.startupFailed': 'Configuration saved, but its relay presets failed to start or are not running. Check diagnostics, fix the issue, then validate and Save & apply again.',
+        'msg.validationPassed': 'Validation passed. You can now export the validated draft, or confirm Save & apply.', 'msg.validationFailed': 'Validation found {count} issue(s):', 'msg.draftSaved': 'Draft saved to the current profile; it is not applied yet. New sessions will not use an unapplied draft.', 'msg.appliedWithNewSession': 'Saved and applied. Takes effect in new sessions: start a new session and choose a relay preset; existing sessions keep their bindings.', 'msg.undoneWithNewSession': 'Undid and applied the previous version. Start a new session and choose a relay preset; existing sessions keep their bindings.', 'msg.savedNotApplied': 'Configuration saved, but not applied yet. Check runtime diagnostics.', 'msg.draftSavedApplied': 'Draft saved; the applied version is currently running.', 'msg.startupFailed': 'Configuration saved, but its relay presets failed to start or are not running. Check diagnostics, fix the issue, then validate and Save & apply again.',
         'msg.externalChanged': 'Another page or operation changed the configuration. Save your draft first, or discard changes and refresh.', 'msg.sessionChanged': 'The active session changed; your unsaved draft is still here. Save or discard it, then refresh for the latest diagnostics.', 'msg.imported': 'Loaded as a draft preview; not saved or applied yet. Validate the draft.', 'msg.discarded': 'Discarded the unsaved changes.',
         'confirm.apply.title': 'Save and apply the current configuration?', 'confirm.apply.body': 'This saves the draft and updates the relay presets managed by this plugin. Running sessions keep their bindings; start a new session and choose a relay preset. It sends no test requests.', 'confirm.apply.button': 'Confirm save & apply',
         'confirm.undo.title': 'Undo the most recent configuration change?', 'confirm.undo.body': 'This restores the previous version and tries to apply it again. It affects only this plugin’s configuration and registrations; existing sessions keep their bindings.', 'confirm.undo.button': 'Confirm undo',
@@ -462,10 +490,10 @@ window.__ModuleLoader__.load({
         'candidate.primaryBadge': 'Primary model',
         'candidate.backupBadge': 'Backup',
         'candidate.countBadge': '{count} candidates',
-        'candidate.help': 'Each model alias holds 1–3 candidates: the first is primary and the rest are backups. Candidates within one alias cannot repeat the same provider, model ID, and reasoning effort. An empty price excludes a candidate from cost routing; tier and peak-aware pricing affect cost routing only.',
+        'candidate.help': 'The first candidate is the primary; backups fall back in order, up to 3 candidates. Tier and effective price live under “Time-of-day cost settings (optional)” in each candidate and matter only when cost routing is enabled.',
         'candidate.add': 'Add candidate',
         'candidate.addLimit': 'Each model alias allows at most 3 candidates.',
-        'candidate.addHint': 'A new candidate starts with the primary candidate’s provider, model ID, and reasoning effort (change it to a distinct route); default tier is 3, unpriced, peak-aware off.',
+        'candidate.addHint': 'A new backup keeps the primary’s provider; its model ID is empty and focused. Choose or enter a different model (the catalog is available), using the adapter default effort.',
         'candidate.remove': 'Remove',
         'candidate.keepOne': 'Keep at least one candidate per alias.',
         'candidate.moveUp': 'Move up',
@@ -513,6 +541,34 @@ window.__ModuleLoader__.load({
         'import.error.invalidCandidate': 'Invalid candidate model configuration: {path}. Each model alias contains 1–3 candidates; tier must be 1, 2, or 3 (default 3), price must be finite and non-negative (omitted means excluded from cost routing), and peak-aware must be a boolean; provider/model/effort routes cannot repeat inside one alias.',
         'import.error.modeBackupsRemoved': 'Legacy mode backup fields were removed: {path}. Delete the *Backups field from the mode and configure candidate models inside the corresponding model alias instead.',
         'import.error.costCandidatesMoved': 'Legacy global costScheduler candidates were removed: {path}. Delete this field and configure tier, effective price, and peak-aware pricing inside each model alias instead.',
+        'steps.aria': 'Apply steps',
+        'steps.one': '1 Validate draft',
+        'steps.two': '2 Save & apply',
+        'steps.three': '3 Pick the relay preset in a new session',
+        'candidate.labelPrimary': 'Primary model',
+        'candidate.labelBackup': 'Backup {number}',
+        'candidate.addBackup': 'Add backup',
+        'candidate.addBackupTitle': 'Add a backup candidate, then choose or enter a different model',
+        'candidate.makePrimary': 'Make primary',
+        'candidate.makePrimaryTitle': 'Move to first position and use as primary',
+        'candidate.moveUpHint': 'Move one position earlier',
+        'candidate.moveDownHint': 'Move one position later',
+        'candidate.costDetails': 'Time-of-day cost settings (optional)',
+        'candidate.costDetailsHint': 'Leaving price empty still works for backups and fallback; only cost routing needs a price.',
+        'candidate.costSummary.none': 'Not set',
+        'candidate.costSummary.price': 'Price {price}',
+        'candidate.costSummary.unpriced': 'Unpriced',
+        'candidate.costSummary.tier': 'Tier {tier}',
+        'candidate.costSummary.peak': 'Peak multiplier',
+        'flow.editCandidates': 'Edit candidates',
+        'flow.editCandidatesTitle': 'Edit candidates for {alias} on the Model aliases page',
+        'cost.valueTitle': 'Use cheaper capacity for the right executor',
+        'cost.valueBody': 'Optional: automatically pick a better-value model from candidates inside each role’s bound alias based on time window and effective cost. It does not read actual billing.',
+        'cost.emptyStep1': 'Under Models & accounts → Model aliases, set a tier and effective price on candidates (empty price is excluded).',
+        'cost.emptyStep2': 'Enable it, then adjust peak weekdays, windows, multiplier, and role minimum tiers as needed.',
+        'cost.emptyStep3': 'Validate, save and apply; changes take effect in new sessions.',
+        'cost.editCandidates': 'Edit {alias} candidates',
+        'cost.editCandidatesTitle': 'Edit candidate models, tiers, and prices on the Model aliases page',
         'import.error.tooLarge': 'The file exceeds the {max} KB import limit.', 'import.error.invalidJson': 'The file is not valid JSON.', 'import.error.invalidShape': 'The file is not a recognizable relay configuration draft.', 'import.error.invalidVersion': 'Only legacy relay.json files with version 1 are supported.', 'import.error.invalidType': 'A setting has the wrong type: {path}.', 'import.error.missingKey': 'A required setting is missing: {path}.', 'import.error.missingModels': 'Configuration needs at least one model alias.', 'import.error.missingModes': 'Configuration needs at least one collaboration mode.', 'import.error.limitExceeded': 'Content exceeds the allowed limit (at most {max}).', 'import.error.invalidAlias': 'Invalid model alias name: {path}.', 'import.error.invalidModeId': 'Invalid or reserved mode ID: {path}.', 'import.error.invalidValue': 'Invalid configuration value: {path}.', 'import.error.danglingReference': 'A binding points to an unknown model alias: {path}.', 'import.error.missingExecutor': 'A mode with the lead role requires an executor.', 'import.error.reviewDelegation': 'Read-only review modes cannot configure delegation targets.', 'import.error.credentials': 'The file contains a credential or credential-like field and was rejected. Manage keys and account authorization in DSH model settings.', 'import.error.unknownKey': 'Unsupported field: {field}.', 'import.error.unverified': 'Only the current validated and unchanged draft can be exported. Validate it again.',
         'action.saveGuard': 'Save guard settings',
         'action.reloadGuard': 'Reload saved settings',
@@ -621,8 +677,8 @@ window.__ModuleLoader__.load({
         'cost.heading': 'Cost routing',
         'cost.badgeEnabled': 'On',
         'cost.badgeDisabled': 'Off',
-        'cost.emptyTitle': 'Cost routing is not configured',
-        'cost.emptyBody': 'Nothing is scheduled yet. Enabling creates default scheduling settings (Asia/Shanghai, weekdays 1–5, 09:00–12:00 and 14:00–18:00, multiplier 2, executor tier 3 / helper tier 1) as part of the model draft. Configure candidate models, tiers, effective prices, and peak-aware pricing under Models & accounts → Model aliases, then validate and save or apply.',
+        'cost.emptyTitle': 'Cost routing is not enabled yet',
+        'cost.emptyBody': 'Cost routing is off. Its settings are kept, but nothing is scheduled while off.',
         'cost.enable': 'Enable cost routing',
         'cost.intro': 'Optional cost routing: only when configured and enabled, it uses peak periods and effective cost to pick among the candidates inside each executor role’s bound model alias. It does not read actual billing; candidate prices are configurable effective cost units per million tokens, set inside each model alias.',
         'cost.roleScope': 'Only execution roles are scheduled: the primary agent in execute modes and executor targets use the executor tier, while helper targets use the helper tier; lead/review primaries, reviewer, and critic are not scheduled. Candidates live inside the bound model alias and are never chosen across aliases; helper is typically lighter while executor takes heavier work.',
@@ -715,7 +771,7 @@ window.__ModuleLoader__.load({
       const message = t('import.error.' + error.code, error.params || {})
       return message === 'import.error.' + error.code ? (error.message || t('error.unknown')) : message
     }
-    function Flow({ config, mode, t, change }) {
+    function Flow({ config, mode, t, change, onEditAlias }) {
       const m = config.modes[mode]
       if (!m) return null
       const primaryNames = { lead: t('primary.lead'), execute: t('primary.execute'), review: t('primary.review') }
@@ -741,7 +797,8 @@ window.__ModuleLoader__.load({
         if (!required) options.unshift(['', t('flow.off')])
         return h('div', { className: 'dmr-node' + (primary ? ' primary' : '') + (!alias ? ' optional' : ''), key: slot },
           row(glyph(primary ? 'cluster' : slot === 'reviewer' ? 'shield' : 'layers'), strong(title), primary && badge(t('primaryBadge'), 'blue')),
-          change ? select(alias, options, v => change(slot, v), { 'aria-label': t('flow.aliasLabel', { title }) }) : strong(alias),
+          wrap(change ? select(alias, options, v => change(slot, v), { 'aria-label': t('flow.aliasLabel', { title }) }) : strong(alias),
+            alias && onEditAlias ? btn(t('flow.editCandidates'), () => onEditAlias(alias), { kind: 'quiet', icon: 'edit', title: t('flow.editCandidatesTitle', { alias }) }) : null),
           route ? box('dmr-description', route.model, sub(route.provider + ' · ' + effortsLabel(route.reasoningEffort, t))) : sub(t('flow.optional')),
           candidateSummary(alias))
       }
@@ -807,8 +864,8 @@ window.__ModuleLoader__.load({
         box('dmr-callout', t('accounts.note')),
         native && typeof render === 'function' ? h('div', { className: 'dmr-native' }, render('settings.section.view', { id: 'models', close: () => refresh() })) : badge(t('native.missing'), 'warn'))
     }
-    function CandidateRow({ alias, index, count, candidate, providers, onChange, onMove, onRemove, errors, call, report, busy, run, t }) {
-      const [meta, setMeta] = useState(null), [confirm, setConfirm] = useState(false), [tested, setTested] = useState('')
+    function CandidateRow({ alias, index, count, candidate, providers, onChange, onMove, onMakePrimary, onRemove, errors, call, report, busy, run, t, focusModel }) {
+      const [meta, setMeta] = useState(null), [confirm, setConfirm] = useState(false), [tested, setTested] = useState(''), [costOpen, setCostOpen] = useState(false)
       const route = candidateRoute(candidate)
       const provider = providers.find(p => p.id === candidate.provider)
       const signature = JSON.stringify(candidate)
@@ -841,24 +898,33 @@ window.__ModuleLoader__.load({
       }
       const priceText = candidate.price === undefined || candidate.price === null ? '' : String(candidate.price)
       const displayPrice = formatPrice(candidate.price)
-      const priceSummary = displayPrice !== '' ? (candidate.peakAware === true ? t('candidate.pricedSummaryPeak', { price: displayPrice }) : t('candidate.pricedSummary', { price: displayPrice })) : t('candidate.unpriced')
-      return box('dmr-candidate-row dmr-stack' + (index === 0 ? ' primary' : '') + (general.length > 0 ? ' invalid' : ''),
+      const tierValue = Number.isInteger(candidate.tier) ? candidate.tier : 3
+      const hasCost = displayPrice !== '' || tierValue !== 3 || candidate.peakAware === true
+      const costSummary = hasCost
+        ? [(displayPrice !== '' ? t('candidate.costSummary.price', { price: displayPrice }) : t('candidate.costSummary.unpriced')), t('candidate.costSummary.tier', { tier: tierValue }), ...(candidate.peakAware === true ? [t('candidate.costSummary.peak')] : [])].join(' · ')
+        : t('candidate.costSummary.none')
+      const label = index === 0 ? t('candidate.labelPrimary') : t('candidate.labelBackup', { number: index })
+      return box('dmr-candidate-row dmr-stack' + (index === 0 ? ' primary' : '') + (general.length > 0 ? ' invalid' : '') + (focusModel ? ' focus-model' : ''),
         h('div', { className: 'dmr-candidate-head' },
-          wrap(strong(t('candidate.label', { index: index + 1 })), index === 0 ? badge(t('candidate.primaryBadge'), 'blue') : badge(t('candidate.backupBadge'), ''), !(provider && provider.registered) ? badge(t('provider.unregistered'), 'warn') : null),
+          wrap(strong(label), !(provider && provider.registered) ? badge(t('provider.unregistered'), 'warn') : null),
           wrap(
-            btn(t('candidate.moveUp'), () => onMove(index, -1), { kind: 'quiet', disabled: index === 0 }),
-            btn(t('candidate.moveDown'), () => onMove(index, 1), { kind: 'quiet', disabled: index === count - 1 }),
+            index > 0 ? btn(t('candidate.makePrimary'), () => onMakePrimary(index), { kind: 'quiet', title: t('candidate.makePrimaryTitle') }) : null,
+            btn(t('candidate.moveUp'), () => onMove(index, -1), { kind: 'quiet', disabled: index === 0, title: index === 0 ? undefined : t('candidate.moveUpHint') }),
+            btn(t('candidate.moveDown'), () => onMove(index, 1), { kind: 'quiet', disabled: index === count - 1, title: index === count - 1 ? undefined : t('candidate.moveDownHint') }),
             btn(t('candidate.remove'), () => onRemove(index), { kind: 'quiet', disabled: count <= 1, title: count <= 1 ? t('candidate.keepOne') : undefined }))),
         box('dmr-fields dmr-candidate-fields',
           field(t('field.provider'), h(Fragment, null, select(candidate.provider || '', providerOptions, id => onChange(index, c => { c.provider = id; delete c.reasoningEffort }), { 'aria-label': t('candidate.providerAria', { index: index + 1 }), 'aria-invalid': invalid('provider') || undefined }), errorNode('provider'))),
-          field(t('field.modelId'), h(Fragment, null, input(candidate.model || '', v => onChange(index, c => { c.model = v }), { list: listId, maxLength: 128, 'aria-label': t('candidate.modelAria', { index: index + 1 }), 'aria-invalid': invalid('model') || undefined }), h('datalist', { id: listId }, (meta && meta.models || []).map(id => h('option', { key: id, value: id }))), errorNode('model'))),
+          field(t('field.modelId'), h(Fragment, null, input(candidate.model || '', v => onChange(index, c => { c.model = v }), { list: listId, maxLength: 128, autoFocus: !!focusModel, className: 'dmr-input' + (focusModel ? ' dmr-candidate-model-focus' : ''), 'aria-label': t('candidate.modelAria', { index: index + 1 }), 'aria-invalid': invalid('model') || undefined }), h('datalist', { id: listId }, (meta && meta.models || []).map(id => h('option', { key: id, value: id }))), errorNode('model'))),
           field(t('field.effort'), h(Fragment, null, select(candidate.reasoningEffort || '', [['', t('flow.adapterDefault')], ...levels.map(id => [id, effortName(id, t) + ' · ' + id + (meta && !(meta.efforts || []).includes(id) ? ' · ' + t('provider.effortUnconfirmed') : '')])], v => onChange(index, c => nonempty(c, 'reasoningEffort', v)), { 'aria-label': t('candidate.effortAria', { index: index + 1 }), 'aria-invalid': invalid('reasoningEffort') || undefined }), errorNode('reasoningEffort')))),
         meta && meta.models && meta.models.length > 0 && field(t('field.catalog'), select('', [['', t('model.catalogPlaceholder')], ...meta.models.map(id => [id, id])], v => { if (v) onChange(index, c => { c.model = v; delete c.reasoningEffort }) }, { 'aria-label': t('candidate.catalogAria', { index: index + 1 }) })),
-        box('dmr-candidate-pricing',
-          field(t('candidate.tier'), h(Fragment, null, select(String(candidate.tier === undefined ? 3 : candidate.tier), [['1', t('candidate.tier1')], ['2', t('candidate.tier2')], ['3', t('candidate.tier3')]], v => onChange(index, c => { c.tier = Number(v) }), { 'aria-label': t('candidate.tierAria', { index: index + 1 }), 'aria-invalid': invalid('tier') || undefined }), errorNode('tier'))),
-          field(t('candidate.price'), h(Fragment, null, input(priceText, v => onChange(index, c => { if (v === '') delete c.price; else c.price = v }), { type: 'number', min: 0, step: 'any', inputMode: 'decimal', placeholder: t('candidate.pricePlaceholder'), 'aria-label': t('candidate.priceAria', { index: index + 1 }), 'aria-invalid': invalid('price') || undefined }), errorNode('price')), sub(t('candidate.priceHint'))),
-          field(t('candidate.peakAware'), h(Fragment, null, h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: candidate.peakAware === true, onChange: e => onChange(index, c => { c.peakAware = e.target.checked }), 'aria-label': t('candidate.peakAwareAria', { index: index + 1 }) }), h('span', null, candidate.peakAware === true ? t('candidate.peakAwareOn') : t('candidate.peakAwareOff'))), errorNode('peakAware')), t('candidate.peakAwareHint'))),
-        wrap(sub(t('candidate.priceOverview')), badge(priceSummary, displayPrice !== '' ? 'blue' : '')),
+        h('details', { className: 'dmr-candidate-cost', open: costOpen, onToggle: e => { const next = e && e.currentTarget && typeof e.currentTarget.open === 'boolean' ? e.currentTarget.open : !costOpen; setCostOpen(next) } },
+          h('summary', { className: 'dmr-candidate-cost-summary' }, wrap(strong(t('candidate.costDetails')), badge(costSummary, hasCost ? 'blue' : ''))),
+          box('dmr-candidate-cost-body dmr-stack',
+            sub(t('candidate.costDetailsHint')),
+            box('dmr-candidate-pricing',
+              field(t('candidate.tier'), h(Fragment, null, select(String(candidate.tier === undefined ? 3 : candidate.tier), [['1', t('candidate.tier1')], ['2', t('candidate.tier2')], ['3', t('candidate.tier3')]], v => onChange(index, c => { c.tier = Number(v) }), { 'aria-label': t('candidate.tierAria', { index: index + 1 }), 'aria-invalid': invalid('tier') || undefined }), errorNode('tier'))),
+              field(t('candidate.price'), h(Fragment, null, input(priceText, v => onChange(index, c => { if (v === '') delete c.price; else c.price = v }), { type: 'number', min: 0, step: 'any', inputMode: 'decimal', placeholder: t('candidate.pricePlaceholder'), 'aria-label': t('candidate.priceAria', { index: index + 1 }), 'aria-invalid': invalid('price') || undefined }), errorNode('price')), sub(t('candidate.priceHint'))),
+              field(t('candidate.peakAware'), h(Fragment, null, h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: candidate.peakAware === true, onChange: e => onChange(index, c => { c.peakAware = e.target.checked }), 'aria-label': t('candidate.peakAwareAria', { index: index + 1 }) }), h('span', null, candidate.peakAware === true ? t('candidate.peakAwareOn') : t('candidate.peakAwareOff'))), errorNode('peakAware')), t('candidate.peakAwareHint'))))),
         ...general.map((message, i) => h('span', { key: 'candidate-general-' + i, className: 'dmr-field-error', role: 'alert' }, message)),
         !(provider && provider.registered) && box('dmr-callout warn', t('model.providerUnregistered')),
         meta && meta.error && box('dmr-callout warn', meta.error),
@@ -867,6 +933,7 @@ window.__ModuleLoader__.load({
     }
     function ModelEditor({ name, model, providers, change, call, report, busy, run, t, errors }) {
       const candidates = modelCandidatesOf(model)
+      const [focusIndex, setFocusIndex] = useState(null)
       const commit = fn => change(m => {
         if (!Array.isArray(m.candidates)) {
           const list = modelCandidatesOf(m).map(candidate => {
@@ -880,17 +947,21 @@ window.__ModuleLoader__.load({
         }
         fn(m.candidates)
       })
-      const changeCandidate = (index, fn) => commit(list => { if (list[index]) fn(list[index]) })
-      const moveCandidate = (index, direction) => commit(list => { const other = index + direction; if (other < 0 || other >= list.length) return; [list[index], list[other]] = [list[other], list[index]] })
-      const removeCandidate = index => commit(list => { if (list.length > 1 && index >= 0 && index < list.length) list.splice(index, 1) })
-      const addCandidate = () => commit(list => {
-        if (list.length >= 3) return
-        const primary = list[0] || {}
-        const next = { provider: primary.provider || '', model: primary.model || '' }
-        if (primary.reasoningEffort) next.reasoningEffort = primary.reasoningEffort
-        next.tier = 3; next.peakAware = false
-        list.push(next)
-      })
+      const changeCandidate = (index, fn) => { commit(list => { if (list[index]) fn(list[index]) }); if (focusIndex === index) setFocusIndex(null) }
+      const moveCandidate = (index, direction) => { commit(list => { const other = index + direction; if (other < 0 || other >= list.length) return; [list[index], list[other]] = [list[other], list[index]] }); setFocusIndex(null) }
+      const makePrimary = index => { commit(list => { if (index > 0 && index < list.length) { const item = list.splice(index, 1)[0]; list.unshift(item) } }); setFocusIndex(null) }
+      const removeCandidate = index => { commit(list => { if (list.length > 1 && index >= 0 && index < list.length) list.splice(index, 1) }); setFocusIndex(null) }
+      const addCandidate = () => {
+        let addedIndex = -1
+        commit(list => {
+          if (list.length >= 3) return
+          const primary = list[0] || {}
+          const provider = primary.provider || ((providers.find(p => p.registered) || providers[0] || {}).id || '')
+          list.push({ provider, model: '', tier: 3, peakAware: false })
+          addedIndex = list.length - 1
+        })
+        if (addedIndex >= 0) setFocusIndex(addedIndex)
+      }
       const rowErrors = {}, globalErrors = []
       const messageFor = (entry, field) => {
         if (field === 'tier') return t('candidate.error.tier')
@@ -915,11 +986,13 @@ window.__ModuleLoader__.load({
         else if (!bucket[field]) bucket[field] = messageFor(entry, field)
       }
       return box('dmr-card dmr-stack dmr-model-editor',
-        wrap(strong(name), badge(t('candidate.countBadge', { count: candidates.length }), 'blue')),
+        h('div', { className: 'dmr-wrap dmr-model-editor-head' },
+          wrap(strong(name), badge(t('candidate.countBadge', { count: candidates.length }), 'blue')),
+          btn(t('candidate.addBackup'), addCandidate, { icon: 'plus', kind: 'primary', disabled: candidates.length >= 3, title: candidates.length >= 3 ? t('candidate.addLimit') : t('candidate.addBackupTitle') })),
         sub(t('candidate.help')),
-        ...candidates.map((candidate, index) => h(CandidateRow, { key: name + '-candidate-' + index, alias: name, index, count: candidates.length, candidate, providers, onChange: changeCandidate, onMove: moveCandidate, onRemove: removeCandidate, errors: rowErrors[index] || { general: [] }, call, report, busy, run, t })),
+        ...candidates.map((candidate, index) => h(CandidateRow, { key: name + '-candidate-' + index, alias: name, index, count: candidates.length, candidate, providers, onChange: changeCandidate, onMove: moveCandidate, onMakePrimary: makePrimary, onRemove: removeCandidate, errors: rowErrors[index] || { general: [] }, call, report, busy, run, t, focusModel: focusIndex === index })),
         ...globalErrors.map((message, i) => h('div', { key: 'model-editor-error-' + i, className: 'dmr-field-error', role: 'alert' }, message)),
-        wrap(btn(t('candidate.add'), addCandidate, { icon: 'plus', disabled: candidates.length >= 3, title: candidates.length >= 3 ? t('candidate.addLimit') : undefined }), sub(t('candidate.addHint'))))
+        sub(t('candidate.addHint')))
     }
         function Add({ kind, t, create }) {
       const [id, setId] = useState(''), [role, setRole] = useState('lead'), [error, show] = useState('')
@@ -1034,7 +1107,7 @@ window.__ModuleLoader__.load({
         )
       )
     }
-    function Cost({ draft, t, change, check }) {
+    function Cost({ draft, t, change, check, onEditAlias }) {
       const cs = draft && draft.costScheduler
       const checkResult = check || (cs ? validateCostScheduler(cs, draft.models, { allowNumericText: true }) : { ok: false, settings: null, errors: [] })
       const errors = checkResult && Array.isArray(checkResult.errors) ? checkResult.errors : []
@@ -1044,19 +1117,32 @@ window.__ModuleLoader__.load({
       const prefixErrorNode = prefix => errorForPrefix(prefix) ? h('span', { className: 'dmr-field-error', role: 'alert' }, errorForPrefix(prefix)) : null
       const tierOptions = [['1', t('cost.tier1')], ['2', t('cost.tier2')], ['3', t('cost.tier3')]]
       const fmt = value => typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value * 10000) / 10000) : '—'
-      const intro = box('dmr-card dmr-stack dmr-guard-intro',
-        h('p', null, t('cost.intro')), h('p', null, t('cost.roleScope')), h('p', null, t('cost.costExplanation')), h('p', null, t('cost.runtimeNote')))
-      if (!cs) {
+      const models = draft && draft.models ? draft.models : {}
+      const modes = draft && draft.modes ? draft.modes : {}
+      const executorAlias = costBoundAliases(models, modes, 'executor')[0] || preferredModelAlias(models, modes)
+      const editButton = executorAlias && onEditAlias ? btn(t('cost.editCandidates', { alias: executorAlias }), () => onEditAlias(executorAlias), { kind: 'quiet', icon: 'edit', title: t('cost.editCandidatesTitle') }) : null
+      const enableCost = () => change(c => {
+        if (!c.costScheduler || typeof c.costScheduler !== 'object' || Array.isArray(c.costScheduler)) c.costScheduler = defaultCostScheduler()
+        else c.costScheduler.enabled = true
+      })
+      const quickSteps = h('ol', { className: 'dmr-cost-steps' }, h('li', { key: 'step1' }, t('cost.emptyStep1')), h('li', { key: 'step2' }, t('cost.emptyStep2')), h('li', { key: 'step3' }, t('cost.emptyStep3')))
+      if (!cs || cs.enabled === false) {
         return box('dmr-stack',
-          heading(t('cost.heading')),
-          intro,
-          box('dmr-callout', t('cost.candidatesMoved')),
-          box('dmr-card dmr-stack', strong(t('cost.emptyTitle')), sub(t('cost.emptyBody')),
-            wrap(btn(t('cost.enable'), () => change(c => { c.costScheduler = defaultCostScheduler() }), { icon: 'plus' }))))
+          heading(t('cost.heading'), badge(t('cost.badgeDisabled'), '')),
+          box('dmr-card dmr-stack',
+            strong(t('cost.emptyTitle')),
+            sub(t('cost.emptyBody')),
+            strong(t('cost.valueTitle')),
+            sub(t('cost.valueBody')),
+            quickSteps,
+            wrap(btn(t('cost.enable'), enableCost, { icon: 'plus', kind: 'primary' }), editButton)),
+          box('dmr-callout', t('cost.candidatesMoved')))
       }
       const edit = fn => change(c => { if (c.costScheduler && typeof c.costScheduler === 'object') fn(c.costScheduler, c) })
       const setRoleTier = (role, value) => edit(cost => { const next = { executor: costRoleTier(cost, 'executor'), helper: costRoleTier(cost, 'helper') }; next[role] = Number(value); cost.roleTiers = next })
       const enabled = cs.enabled !== false
+      const intro = box('dmr-card dmr-stack dmr-guard-intro',
+        h('p', null, t('cost.intro')), h('p', null, t('cost.roleScope')), h('p', null, t('cost.costExplanation')), h('p', null, t('cost.runtimeNote')))
       const settingsCard = box('dmr-card dmr-stack',
         box('dmr-heading', strong(t('cost.settingsTitle'))),
         field(t('cost.enabled'), h(Fragment, null, h('span', { className: 'dmr-guard-check' }, h('input', { type: 'checkbox', checked: enabled, onChange: e => edit(cost => { cost.enabled = e.target.checked }) }), h('span', null, enabled ? t('cost.enabledOn') : t('cost.enabledOff'))), errorNode('enabled')), t('cost.enabledHint')),
@@ -1099,7 +1185,6 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dmr-cost-preview-now' },
             preview.local ? h('span', null, t('cost.previewNow', { date: preview.local.date, weekday: t('cost.weekday.' + preview.local.weekday), time: preview.local.time, timezone: settings.timezone })) : null,
             h('span', { className: 'dmr-wrap' }, badge(preview.peak.inPeak ? t('cost.previewPeakActive', { multiplier: fmt(preview.peak.multiplier) }) : t('cost.previewPeakInactive'), preview.peak.inPeak ? 'warn' : ''), sub(t('cost.peakReason.' + preview.peak.reason)))),
-          !preview.enabled ? box('dmr-callout', t('cost.previewDisabled')) : null,
           ...['executor', 'helper'].map(role => {
             const pick = preview.roles[role]
             const bound = preview.bindings[role] || []
@@ -1110,13 +1195,13 @@ window.__ModuleLoader__.load({
                 wrap(strong(t('cost.previewChoice', { alias: pick.alias })), badge(t('cost.previewEffective', { cost: fmt(pick.effectiveCost) }), pick.inPeak ? 'warn' : 'good')),
                 sub(t('cost.previewDetail', { tier: pick.tier, basePrice: fmt(pick.basePrice), multiplier: fmt(pick.appliedMultiplier) })),
                 sub(t('cost.previewCandidate', { index: pick.candidateIndex + 1 })))
-                : sub(!preview.enabled ? t('cost.previewDisabled') : bound.length === 0 ? t('cost.previewNoBound') : t('cost.previewNoCandidate')),
+                : sub(bound.length === 0 ? t('cost.previewNoBound') : t('cost.previewNoCandidate')),
               bound.length > 0 ? sub(t('cost.previewBoundAliases', { aliases: bound.join(' · ') })) : null)
           }),
           sub(t('cost.previewDisclaimer')))
       }
       return box('dmr-stack',
-        heading(t('cost.heading'), badge(enabled ? t('cost.badgeEnabled') : t('cost.badgeDisabled'), enabled ? 'good' : '')),
+        heading(t('cost.heading'), wrap(badge(enabled ? t('cost.badgeEnabled') : t('cost.badgeDisabled'), enabled ? 'good' : ''), editButton)),
         intro, box('dmr-callout', t('cost.candidatesMoved')), settingsCard, peakCard, previewCard)
     }
         function Center({ ctx, t, props, call }) {
@@ -1332,6 +1417,13 @@ window.__ModuleLoader__.load({
         if (bodyRef.current) bodyRef.current.scrollTop = 0
       }
 
+      function openAlias(target) {
+        if (lock.current || !draftRef.current || !target || !draftRef.current.models || !draftRef.current.models[target]) return
+        setAlias(target)
+        setSection('alias')
+        go('models')
+      }
+
       function exitCenter() {
         if (ctx.layout && typeof ctx.layout.selectPanel === 'function') ctx.layout.selectPanel(null)
       }
@@ -1521,7 +1613,7 @@ window.__ModuleLoader__.load({
         const models = Object.keys(draft.models || {})
         const modes = Object.keys(draft.modes || {})
         const id = modes.includes(mode) ? mode : modes[0]
-        const name = models.includes(alias) ? alias : models[0]
+        const name = models.includes(alias) ? alias : preferredModelAlias(draft.models, draft.modes)
         const m = id ? draft.modes[id] : null
         const rt = data.runtime || {}
         const primaryNames = { lead: t('primary.lead'), execute: t('primary.execute'), review: t('primary.review') }
@@ -1576,7 +1668,7 @@ window.__ModuleLoader__.load({
 
         if (page === 'guard') return h(Guard, { data, t, form: guardForm, dirty: guardDirty, conflict: guardConflict, check: guardCheck, busy: !!busyKey, canSave: canSaveGuard, change: changeGuard, save: saveGuard, discard: discardGuard })
 
-        if (page === 'cost') return h(Cost, { draft, t, change, check: costCheckResult })
+        if (page === 'cost') return h(Cost, { draft, t, change, check: costCheckResult, onEditAlias: openAlias })
 
         if (page === 'diagnostics') return h(Diagnostics, { data, t })
 
@@ -1624,7 +1716,7 @@ window.__ModuleLoader__.load({
             box('dmr-heading', strong('relay-' + id), badge(primaryNames[m.role] || m.role, 'blue')),
             field(t('mode.nameLabel'), input(m.name, v => setModeField('name', v), { maxLength: 64 })),
             row(glyph('shield'), sub(t('mode.role.' + m.role))),
-            h(Flow, { config: draft, mode: id, t, change: setModeField }),
+            h(Flow, { config: draft, mode: id, t, change: setModeField, onEditAlias: openAlias }),
             h('details', null, h('summary', null, t('mode.extra')), box('dmr-stack dmr-details-body',
               field(t('mode.currentInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: m.instruction || '', onChange: e => setModeField('instruction', e.target.value) })),
               field(t('mode.allInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: draft.instruction || '', onChange: e => change(c => nonempty(c, 'instruction', e.target.value)) })),
@@ -1647,7 +1739,9 @@ window.__ModuleLoader__.load({
           h('header', { className: 'dmr-header' },
             box('dmr-brand', box('dmr-brand-mark', glyph('cluster', 23)), box('dmr-brand-copy', h('h1', null, t('title')), sub(t('subtitle')))),
             wrap(btn(t('action.refresh'), requestRefresh, { icon: 'refresh', kind: 'quiet', disabled: !!busyKey }), btn(t('action.back'), requestExit, { icon: 'back', kind: 'quiet', disabled: !!busyKey }))),
-          h('nav', { className: 'dmr-tabs', 'aria-label': t('title') }, ...tabs.map(([id, title]) => h('button', { type: 'button', key: id, disabled: !!busyKey, onClick: () => go(id), 'aria-current': id === page ? 'page' : undefined }, title))),
+          box('dmr-navwrap',
+            h('nav', { className: 'dmr-tabs', 'aria-label': t('title') }, ...tabs.map(([id, title]) => h('button', { type: 'button', key: id, disabled: !!busyKey, onClick: () => go(id), 'aria-current': id === page ? 'page' : undefined }, title))),
+            box('dmr-steps', { 'aria-label': t('steps.aria') }, ...['steps.one', 'steps.two', 'steps.three'].map(key => h('span', { key, className: 'dmr-step' }, t(key))))),
           h('fieldset', { className: 'dmr-content', disabled: !!busyKey }, content))),
         footerVisible && h('footer', { className: 'dmr-footer' }, box('dmr-width',
           busyKey && box('dmr-busy', h('progress', { 'aria-label': busy }), h('span', null, busy)),

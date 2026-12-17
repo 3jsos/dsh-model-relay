@@ -795,6 +795,14 @@ export function reconcileGuardForm({ localForm = null, baseRevision = null, snap
   }
 }
 
+/** Model-alias page default: first mode's executor-bound alias, otherwise the first model alias. */
+export function preferredModelAlias(models, modes) {
+  const names = models && typeof models === 'object' && !Array.isArray(models) ? Object.keys(models) : []
+  if (names.length === 0) return ''
+  const firstMode = modes && typeof modes === 'object' && !Array.isArray(modes) ? modes[Object.keys(modes)[0]] : null
+  const executorAlias = firstMode && firstMode.executor && names.includes(firstMode.executor) ? firstMode.executor : ''
+  return executorAlias || names[0]
+}
 /** Stable JSON for draft comparison and validation fingerprints. */
 export function stableStringify(value) {
   if (value === undefined) return 'null'

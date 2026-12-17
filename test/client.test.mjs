@@ -21,6 +21,7 @@ import {
   mergeGuardSnapshot,
   guardRuleView,
   reconcileGuardForm,
+  preferredModelAlias,
   validateDraftModels,
   modelCandidatesOf,
   primaryModelRoute,
@@ -321,29 +322,41 @@ pass('candidate models validate/normalize inside each alias (1..3, defaults, opt
 // 2c. Candidate editor wiring, mode binding cleanup, primary route reads
 const panelSource = read('panel.js')
 const candidateWiring = [
-  "function CandidateRow({ alias, index, count, candidate, providers, onChange, onMove, onRemove, errors, call, report, busy, run, t }) {",
+  "function CandidateRow({ alias, index, count, candidate, providers, onChange, onMove, onMakePrimary, onRemove, errors, call, report, busy, run, t, focusModel }) {",
   "function ModelEditor({ name, model, providers, change, call, report, busy, run, t, errors }) {",
-  'const route = candidateRoute(candidate)',
+  "const route = candidateRoute(candidate)",
   "const data = await call({ action: 'model', model: route })",
   "const { ms } = await call({ action: 'test', model: route })",
   "change(c => fn(c.models[name]))",
-  'if (!Array.isArray(m.candidates)) {',
-  'delete m.provider; delete m.model; delete m.reasoningEffort',
+  "if (!Array.isArray(m.candidates)) {",
+  "delete m.provider; delete m.model; delete m.reasoningEffort",
   "copy.tier = 3; copy.peakAware = false",
-  "next.tier = 3; next.peakAware = false",
-  'if (list.length >= 3) return',
-  'if (list.length > 1 && index >= 0 && index < list.length) list.splice(index, 1)',
-  '[list[index], list[other]] = [list[other], list[index]]',
-  "t('candidate.add')",
+  "if (list.length >= 3) return",
+  "if (list.length > 1 && index >= 0 && index < list.length) list.splice(index, 1)",
+  "[list[index], list[other]] = [list[other], list[index]]",
+  "const makePrimary = index => {",
+  "const item = list.splice(index, 1)[0]; list.unshift(item)",
+  "const provider = primary.provider || ((providers.find(p => p.registered) || providers[0] || {}).id || '')",
+  "list.push({ provider, model: '', tier: 3, peakAware: false })",
+  "if (addedIndex >= 0) setFocusIndex(addedIndex)",
+  "autoFocus: !!focusModel",
+  "className: 'dmr-input' + (focusModel ? ' dmr-candidate-model-focus' : '')",
+  "focusModel: focusIndex === index",
+  "t('candidate.addBackup')",
+  "t('candidate.addBackupTitle')",
+  "t('candidate.makePrimary')",
+  "t('candidate.makePrimaryTitle')",
+  "t('candidate.labelPrimary')",
+  "t('candidate.labelBackup', { number: index })",
+  "t('candidate.addHint')",
+  "t('candidate.moveUpHint')",
+  "t('candidate.moveDownHint')",
   "t('candidate.remove')",
   "t('candidate.moveUp')",
   "t('candidate.moveDown')",
-  "t('candidate.primaryBadge')",
-  "t('candidate.backupBadge')",
   "t('candidate.pricePlaceholder')",
   "t('candidate.tier')",
   "t('candidate.peakAware')",
-  "t('candidate.unpriced')",
   "t('candidate.keepOne')",
   "t('candidate.addLimit')",
   "t('candidate.testName', { alias, index: index + 1 })",
@@ -357,29 +370,41 @@ const candidateWiring = [
   "t('candidate.error.duplicate')",
   "candidate.error.tier",
   "candidate.error.price",
-  'validateDraftModels(draft.models, { allowNumericText: true })',
-  'const modelInvalid = !!(modelCheckResult && !modelCheckResult.ok)',
+  "t('candidate.costDetails')",
+  "t('candidate.costDetailsHint')",
+  "t('candidate.costSummary.none')",
+  "t('candidate.costSummary.price', { price: displayPrice })",
+  "t('candidate.costSummary.tier', { tier: tierValue })",
+  "h('details', { className: 'dmr-candidate-cost', open: costOpen, onToggle:",
+  "h('summary', { className: 'dmr-candidate-cost-summary' }",
+  "validateDraftModels(draft.models, { allowNumericText: true })",
+  "const modelInvalid = !!(modelCheckResult && !modelCheckResult.ok)",
   "const invalidTitle = modelInvalid ? t('candidate.fixBeforeSubmit') : costInvalid ? t('cost.fixBeforeSubmit') : undefined",
-  'canSaveDraft = canSave && dirty && !busyKey && !modelInvalid && !costInvalid',
-  'const draftState = normalizeDraftForSubmit()',
+  "canSaveDraft = canSave && dirty && !busyKey && !modelInvalid && !costInvalid",
+  "const draftState = normalizeDraftForSubmit()",
   "draftState.scope === 'models' ? t('candidate.invalidBeforeSubmit') : t('cost.invalidBeforeSubmit')",
-  'const modelChecked = validateDraftModels(current.models, { allowNumericText: true })',
-  'next.models = modelChecked.models',
-  'errors: modelCheckResult && !modelCheckResult.ok ? modelCheckResult.errors.filter(error => error.alias === name) : []',
-  'mainRoute(model)',
-  'primaryModelRoute(model)',
-  'modelCandidatesOf(model)',
+  "const modelChecked = validateDraftModels(current.models, { allowNumericText: true })",
+  "next.models = modelChecked.models",
+  "errors: modelCheckResult && !modelCheckResult.ok ? modelCheckResult.errors.filter(error => error.alias === name) : []",
+  "const name = models.includes(alias) ? alias : preferredModelAlias(draft.models, draft.modes)",
+  "function openAlias(target) {",
+  "setAlias(target)",
+  "setSection('alias')",
+  "go('models')",
+  "mainRoute(model)",
+  "primaryModelRoute(model)",
+  "modelCandidatesOf(model)",
 ]
 for (const wiring of candidateWiring) assert.equal(client.includes(wiring), true, 'missing candidate model wiring: ' + wiring)
 for (const stale of ['primaryBackups', 'executorBackups', 'helperBackups', 'reviewerBackups', 'reconcileModeBackups', 'assignModeBackup', 'backupAliasOptions', 'backupFieldOf', 'backupSlotsForMode', 'changeBackup', 'setModeBackup', 'flow.backupLabel', 'flow.backupNone', 'flow.backupAria', 'flow.backupPickFirst', 'flow.backupsLabel', 'flow.backupsHelpTitle', 'flow.backupsHelpGuard', 'flow.backupsHelpFallback', 'flow.backupsHelpLimits', 'import.error.invalidBackup', 'cost.candidatesTitle', 'cost.candidatesEmpty', 'cost.candidateLabel', 'cost.addCandidate', 'cost.moveUp', 'cost.moveDown', 'cost.peakAwareOn', 'costScheduler.candidates.map', 'costScheduler.candidates[0]']) {
   assert.equal(panelSource.includes(stale), false, 'removed backup/global-candidate UI/copy must not remain in panel.js: ' + stale)
 }
-for (const wiring of ["t('flow.candidateCount', { count: list.length })", "t('flow.candidateSummary', { index: index + 2", "t('flow.candidatesInAlias')", 'h(Flow, { config: draft, mode: id, t, change: setModeField })', 'h(Flow, { config: draft, mode: id, t })']) assert.equal(client.includes(wiring), true, 'missing Flow candidate summary wiring: ' + wiring)
+for (const wiring of ["t('flow.candidateCount', { count: list.length })", "t('flow.candidateSummary', { index: index + 2", "t('flow.candidatesInAlias')", "t('flow.editCandidates')", "t('flow.editCandidatesTitle', { alias })", 'h(Flow, { config: draft, mode: id, t, change: setModeField, onEditAlias: openAlias })', 'h(Flow, { config: draft, mode: id, t })']) assert.equal(client.includes(wiring), true, 'missing Flow candidate summary/edit wiring: ' + wiring)
 const panelCss = read('panel.css')
 assert.equal(panelCss.includes('.dmr-cost-candidate-grid'), false, 'removed global cost candidate table CSS must be gone')
 assert.equal(panelCss.includes('.dmr-backup'), false, 'removed mode backup CSS must be gone')
 assert.ok(panelCss.includes('.dmr-candidate-row') && panelCss.includes('.dmr-candidate-fields') && panelCss.includes('.dmr-candidate-pricing'), 'candidate editor CSS should exist')
-pass('model alias candidate editor wiring, Flow readonly candidate summary, primary-route diagnostics and removal of mode/global backup UI are in place')
+pass('model alias candidate editor wiring, Flow readonly candidate summary/edit CTA, primary-route diagnostics and removal of mode/global backup UI are in place')
 // 2d. Cost scheduling policy (no global candidates) and role-bound alias candidate previews
 const costDefault = defaultCostScheduler()
 assert.deepEqual(costDefault, { enabled: true, timezone: 'Asia/Shanghai', peak: { weekdays: [1, 2, 3, 4, 5], windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }], multiplier: 2, skipDates: [] }, roleTiers: { executor: 3, helper: 1 } }, 'cost defaults hold only scheduling fields; candidates live on aliases')
@@ -656,9 +681,22 @@ const costTabs = costTabMatch[0]
 const costTabAt = costTabs.indexOf("['cost', t('nav.cost')]")
 assert.ok(costTabAt > costTabs.indexOf("['guard', t('nav.guard')]") && costTabAt < costTabs.indexOf("['diagnostics'"), 'cost tab must sit between Quota guard and Diagnostics')
 for (const wiring of [
-  "if (page === 'cost') return h(Cost, { draft, t, change, check: costCheckResult })",
-  "function Cost({ draft, t, change, check }) {",
-  "c.costScheduler = defaultCostScheduler()",
+  "if (page === 'cost') return h(Cost, { draft, t, change, check: costCheckResult, onEditAlias: openAlias })",
+  "function Cost({ draft, t, change, check, onEditAlias }) {",
+  "const enableCost = () => change(c => {",
+  "c.costScheduler.enabled = true",
+  "if (!cs || cs.enabled === false) {",
+  "t('cost.emptyStep1')",
+  "t('cost.emptyStep2')",
+  "t('cost.emptyStep3')",
+  "t('cost.valueTitle')",
+  "t('cost.valueBody')",
+  "t('cost.emptyTitle')",
+  "t('cost.emptyBody')",
+  "t('cost.editCandidates', { alias: executorAlias })",
+  "t('cost.editCandidatesTitle')",
+  "const executorAlias = costBoundAliases(models, modes, 'executor')[0] || preferredModelAlias(models, modes)",
+  "if (!c.costScheduler || typeof c.costScheduler !== 'object' || Array.isArray(c.costScheduler)) c.costScheduler = defaultCostScheduler()",
   "validateCostScheduler(cs, draft.models, { allowNumericText: true })",
   "validateCostScheduler(draft.costScheduler, draft.models, { allowNumericText: true })",
   "const costInvalid = !!(costCheckResult && !costCheckResult.ok)",
@@ -673,16 +711,78 @@ for (const wiring of [
   "t('cost.costExplanation')",
   "t('cost.fixBeforeSubmit')",
 ]) assert.equal(client.includes(wiring), true, 'missing cost UI wiring: ' + wiring)
-for (const wiring of ["t('cost.previewBoundAliases', { aliases: bound.join(' · ') })", "t('cost.previewNoCandidate')", "t('cost.previewDisabled')", "t('cost.previewUnavailable')", "t('cost.previewDisclaimer')", "costPreview(settings, draft.models, draft.modes, Date.now())", 'draftState = normalizeDraftForSubmit()', 'validateCostScheduler(current.costScheduler, current.models, { allowNumericText: true })', 'next.costScheduler = costChecked.settings']) assert.equal(client.includes(wiring), true, 'missing cost preview/status wiring: ' + wiring)
-const costUiStart = panelSource.indexOf('function Cost({ draft, t, change, check }) {')
+for (const wiring of ["t('cost.previewBoundAliases', { aliases: bound.join(' · ') })", "t('cost.previewNoCandidate')", "t('cost.previewUnavailable')", "t('cost.previewDisclaimer')", "costPreview(settings, draft.models, draft.modes, Date.now())", 'draftState = normalizeDraftForSubmit()', 'validateCostScheduler(current.costScheduler, current.models, { allowNumericText: true })', 'next.costScheduler = costChecked.settings']) assert.equal(client.includes(wiring), true, 'missing cost preview/status wiring: ' + wiring)
+const costUiStart = panelSource.indexOf('function Cost({ draft, t, change, check, onEditAlias }) {')
 const costUiEnd = panelSource.indexOf('function Center(', costUiStart)
 assert.ok(costUiStart >= 0 && costUiEnd > costUiStart, 'cost component must exist before Center')
 const costUiSource = panelSource.slice(costUiStart, costUiEnd)
-for (const forbidden of ['cost.addCandidate', 'cost.candidatesTitle', 'cost.candidateLabel', 'cost.candidatesEmpty', 'cost.peakAware', 'candidate.add', 'candidate.price', 'costScheduler.candidates', 'settings.candidates', 'cost.moveUp', 'cost.addLimit']) {
-  assert.equal(costUiSource.includes(forbidden), false, 'global candidate control/text must not remain in Cost page: ' + forbidden)
+for (const forbidden of ['cost.addCandidate', 'cost.candidatesTitle', 'cost.candidateLabel', 'cost.candidatesEmpty', 'cost.peakAware', 'candidate.add', 'candidate.price', 'candidate.makePrimary', 'costScheduler.candidates', 'settings.candidates', 'cost.moveUp', 'cost.addLimit', 'cost.previewDisabled']) {
+  assert.equal(costUiSource.includes(forbidden), false, 'disabled/cost page must stay compact and free of global candidate controls: ' + forbidden)
 }
-for (const required of ['dmr-cost-weekdays', 'dmr-cost-windows', 'peak.multiplier', 'roleTiers.executor', 'roleTiers.helper', 'cost.weekday.', 'cost.peakReason.']) assert.equal(costUiSource.includes(required), true, 'cost page should keep scheduling controls: ' + required)
-pass('cost routing tab/editor keeps only enabled, timezone, peak and roleTiers; preview uses bound alias candidates and draft gating is wired')
+for (const required of ['dmr-cost-weekdays', 'dmr-cost-windows', 'peak.multiplier', 'roleTiers.executor', 'roleTiers.helper', 'cost.weekday.', 'cost.peakReason.', 'dmr-cost-steps', 'cost.editCandidates', 'cost.valueTitle', 'cost.enable']) assert.equal(costUiSource.includes(required), true, 'cost page should keep scheduling controls, quick steps and edit CTA: ' + required)
+// Compact disabled branch returns before detailed peak/preview controls; enabling flips the existing policy on without losing settings.
+const compactAt = costUiSource.indexOf('if (!cs || cs.enabled === false) {')
+const detailedAt = costUiSource.indexOf('let peakCard')
+const compactEndAt = costUiSource.indexOf('const edit = fn =>', compactAt)
+assert.ok(compactEndAt > compactAt, 'compact branch ends before detailed settings helpers')
+const compactSource = costUiSource.slice(compactAt, compactEndAt)
+assert.ok(compactAt >= 0 && detailedAt > compactAt, 'compact cost branch must exist before detailed settings')
+for (const required of ['cost.emptyTitle', 'cost.emptyBody', 'cost.valueTitle', 'cost.valueBody', 'quickSteps', 'cost.enable', 'editButton']) assert.equal(compactSource.includes(required), true, 'compact cost branch missing ' + required)
+for (const forbidden of ['dmr-cost-weekdays', 'dmr-cost-windows', 'cost.previewTitle', 'cost.addWindow', 'cost.peakTitle', 'cost.settingsTitle']) assert.equal(compactSource.includes(forbidden), false, 'compact disabled cost page must not show detailed peak/preview controls: ' + forbidden)
+pass('cost routing tab/editor keeps only enabled, timezone, peak and roleTiers; disabled page is compact with enable/steps/edit CTA and preview uses bound alias candidates')
+
+// 2f. beta.6 usability: default alias, add-backup catalog path, clear labels/make primary, collapsible cost fields, steps and bounded footer
+assert.equal(preferredModelAlias({ analyst: {}, worker: {}, helper: {} }, { quality: { role: 'lead', primary: 'analyst', executor: 'worker' }, fast: { role: 'execute', primary: 'worker' } }), 'worker', 'models page defaults to the first mode executor alias')
+assert.equal(preferredModelAlias({ helper: {}, worker: {}, analyst: {} }, { fast: { role: 'execute', primary: 'worker', executor: 'helper' } }), 'helper', 'first mode executor wins over model insertion order')
+assert.equal(preferredModelAlias({ analyst: {}, helper: {} }, { quality: { role: 'lead', primary: 'analyst' } }), 'analyst', 'without a first-mode executor alias, fall back to the first alias')
+assert.equal(preferredModelAlias({}, { fast: { executor: 'worker' } }), '', 'empty models returns no selection')
+assert.equal(panelSource.includes("t('candidate.addBackup')"), true, 'prominent Add backup button exists')
+assert.equal(panelSource.includes("btn(t('candidate.addBackup'), addCandidate, { icon: 'plus', kind: 'primary'") , true, 'Add backup button is a primary action near the alias title')
+assert.equal(panelSource.includes("list.push({ provider, model: '', tier: 3, peakAware: false })"), true, 'new backups use an empty model instead of cloning the primary route')
+assert.equal(panelSource.includes("const provider = primary.provider || ((providers.find(p => p.registered) || providers[0] || {}).id || '')"), true, 'new backup defaults provider from primary or first registered provider')
+assert.equal(panelSource.includes('autoFocus: !!focusModel'), true, 'new backup model field autofocuses')
+assert.equal(panelSource.includes("className: 'dmr-input' + (focusModel ? ' dmr-candidate-model-focus' : '')"), true, 'new backup model field is highlighted')
+assert.equal(panelSource.includes("focusModel: focusIndex === index"), true, 'only the newly added row receives model focus')
+assert.equal(panelSource.includes("const label = index === 0 ? t('candidate.labelPrimary') : t('candidate.labelBackup', { number: index })"), true, 'candidate labels are Primary model / Backup 1 / Backup 2')
+assert.equal(panelSource.includes("t('candidate.makePrimary')") && panelSource.includes("t('candidate.makePrimaryTitle')"), true, 'non-primary candidates expose Make primary')
+assert.equal(panelSource.includes('const item = list.splice(index, 1)[0]; list.unshift(item)'), true, 'Make primary moves the candidate to first position')
+assert.equal(panelSource.includes("index > 0 ? btn(t('candidate.makePrimary'), () => onMakePrimary(index)"), true, 'Make primary is only offered on non-primary rows')
+assert.equal(panelSource.includes("disabled: count <= 1, title: count <= 1 ? t('candidate.keepOne') : undefined"), true, 'last candidate removal stays disabled')
+assert.equal(panelSource.includes("candidates.length >= 3, title: candidates.length >= 3 ? t('candidate.addLimit')"), true, 'Add backup disables at three candidates')
+// Collapsible optional cost settings keep core fields uncluttered.
+assert.equal(panelSource.includes("h('details', { className: 'dmr-candidate-cost', open: costOpen, onToggle:"), true, 'candidate cost fields live in a details element')
+assert.equal(panelSource.includes("h('summary', { className: 'dmr-candidate-cost-summary' } , wrap(strong(t('candidate.costDetails'))"), false)
+assert.equal(panelSource.includes("h('summary', { className: 'dmr-candidate-cost-summary' }, wrap(strong(t('candidate.costDetails')), badge(costSummary, hasCost ? 'blue' : '')))"), true, 'details summary shows the title and current cost summary')
+assert.equal(panelSource.includes("t('candidate.costSummary.none')") && panelSource.includes("t('candidate.costSummary.price', { price: displayPrice })") && panelSource.includes("t('candidate.costSummary.tier', { tier: tierValue })"), true, 'cost summary computes unset/priced/tier/peak text')
+assert.equal(panelSource.includes("t('candidate.costDetailsHint')"), true, 'cost details explain empty price still works for fallback')
+assert.equal(panelSource.includes("t('candidate.priceOverview')"), false, 'always-visible price overview row is gone; summary replaces it')
+const pricingAt = panelSource.indexOf("box('dmr-candidate-pricing',")
+const detailsAt = panelSource.indexOf("h('details', { className: 'dmr-candidate-cost'", 0)
+const detailsClose = panelSource.indexOf('        ...general.map', detailsAt)
+assert.ok(detailsAt >= 0 && detailsClose > detailsAt, 'candidate cost details block found')
+assert.ok(pricingAt > detailsAt && pricingAt < detailsClose, 'tier/price/peakAware fields are nested inside details, not among core fields')
+assert.equal(panelSource.slice(0, detailsAt).includes("box('dmr-candidate-pricing'"), false, 'no pricing grid renders before the details summary')
+// Cross-page edit CTAs and progress hint.
+assert.equal(panelSource.includes("t('flow.editCandidates')") && panelSource.includes("onEditAlias(alias)"), true, 'Flow edit-candidates CTA jumps to the bound alias')
+assert.equal(panelSource.includes("onEditAlias: openAlias") && panelSource.match(/onEditAlias: openAlias/g).length >= 2, true, 'Flow modes and Cost receive the openAlias navigation callback')
+assert.equal(panelSource.includes("t('steps.aria')") && panelSource.includes("['steps.one', 'steps.two', 'steps.three']"), true, 'three-step progress bar is rendered on every page inside the scroll area')
+assert.equal(panelSource.includes("box('dmr-navwrap'"), true, 'tabs and progress hint share a sticky nav wrapper')
+assert.equal(panelSource.includes("setPage(id); setAdding(false); setConfirm(null)"), true, 'navigation still resets scroll instead of changing save semantics')
+// Bounded layout: outer flex column cannot spill, body alone scrolls, footer stays in flow with space below content.
+const cssBlock = selector => { const start = panelCss.indexOf(selector + ' {'); assert.ok(start >= 0, 'missing CSS block ' + selector); return panelCss.slice(start, panelCss.indexOf('}', start) + 1) }
+const centerCss = cssBlock('.dmr-center')
+const bodyCss = cssBlock('.dmr-body')
+const footerCss = cssBlock('.dmr-footer')
+const contentCss = cssBlock('.dmr-content')
+const navCss = cssBlock('.dmr-navwrap')
+for (const phrase of ['display: flex', 'flex-direction: column', 'min-height: 0', 'height: 100%', 'max-height: 100%', 'overflow: hidden']) assert.equal(centerCss.includes(phrase), true, 'outer center must be strictly bounded: ' + phrase)
+for (const phrase of ['flex: 1 1 0%', 'min-height: 0', 'overflow-y: auto', 'overscroll-behavior: contain', 'scroll-padding-bottom: 72px']) assert.equal(bodyCss.includes(phrase), true, 'body is the independent scroll region with bottom scroll padding: ' + phrase)
+for (const phrase of ['position: relative', 'z-index: 4', 'flex: 0 0 auto', 'max-height: 45%', 'overflow: auto']) assert.equal(footerCss.includes(phrase), true, 'footer stays in normal flex flow and scrolls itself if tall: ' + phrase)
+assert.equal(/position:\s*(fixed|sticky|absolute)/.test(footerCss), false, 'footer must not be fixed/absolute/sticky over content')
+assert.equal(contentCss.includes('padding: 22px 0 72px'), true, 'content has bottom breathing room so controls are never under the footer')
+assert.equal(navCss.includes('position: sticky') && navCss.includes('top: 0') && navCss.includes('z-index: 3'), true, 'tabs/progress stay reachable while scrolling')
+assert.ok(panelCss.includes('.dmr-candidate-cost > summary') && panelCss.includes('.dmr-candidate-cost-body') && panelCss.includes('.dmr-candidate-model-focus'), 'collapsible cost and focus highlight have theme-token styles')
+pass('beta.6 usability is wired: worker-first alias, catalog-path empty backup, clear labels/make-primary, collapsible cost details, compact cost off state, edit CTAs, three-step hint and non-overlapping bounded scroll/footer')
 // 3. Run-state resolution: recorded application is not the same as active routing
 const stateOf = (approved, runtime) => relayRunState({ approved, runtime }).kind
 assert.equal(stateOf(true, { appliedActive: true, draftActive: true, active: true }), 'applied')
@@ -1206,6 +1306,10 @@ pass('bilingual guard copy covers optional defaults, read-only scope, codex/held
 const candidateKeys = [
   'flow.candidateCount', 'flow.candidateSummary', 'flow.candidatesInAlias',
   'candidate.label', 'candidate.primaryBadge', 'candidate.backupBadge', 'candidate.countBadge', 'candidate.help', 'candidate.add', 'candidate.addLimit', 'candidate.addHint',
+  'candidate.labelPrimary', 'candidate.labelBackup', 'candidate.addBackup', 'candidate.addBackupTitle', 'candidate.makePrimary', 'candidate.makePrimaryTitle',
+  'candidate.moveUpHint', 'candidate.moveDownHint', 'candidate.costDetails', 'candidate.costDetailsHint',
+  'candidate.costSummary.none', 'candidate.costSummary.price', 'candidate.costSummary.unpriced', 'candidate.costSummary.tier', 'candidate.costSummary.peak',
+  'flow.editCandidates', 'flow.editCandidatesTitle', 'steps.aria', 'steps.one', 'steps.two', 'steps.three',
   'candidate.remove', 'candidate.keepOne', 'candidate.moveUp', 'candidate.moveDown', 'candidate.testName',
   'candidate.providerAria', 'candidate.modelAria', 'candidate.effortAria', 'candidate.catalogAria',
   'candidate.tier', 'candidate.tierAria', 'candidate.tier1', 'candidate.tier2', 'candidate.tier3',
@@ -1229,10 +1333,32 @@ for (const keyName of ['candidate.label', 'candidate.providerAria', 'candidate.m
   assert.ok(guardDictZh[keyName].includes('{index}') || guardDictZh[keyName].includes('{max}'), 'zh ' + keyName + ' placeholder')
   assert.ok(guardDictEn[keyName].includes('{index}') || guardDictEn[keyName].includes('{max}'), 'en ' + keyName + ' placeholder')
 }
-for (const phrase of ['1–3', '主模型', '备选', '同一别名', '有效单价留空', '成本调度']) assert.equal(guardDictZh['candidate.help'].includes(phrase), true, 'zh candidate help missing ' + phrase)
-for (const phrase of ['1–3', 'primary', 'backups', 'one alias', 'empty price', 'cost routing']) assert.equal(guardDictEn['candidate.help'].includes(phrase), true, 'en candidate help missing ' + phrase)
-for (const phrase of ['继承主候选', '默认档位 3', '未定价']) assert.equal(guardDictZh['candidate.addHint'].includes(phrase), true, 'zh add hint missing ' + phrase)
-for (const phrase of ['primary candidate', 'default tier is 3', 'unpriced']) assert.equal(guardDictEn['candidate.addHint'].includes(phrase), true, 'en add hint missing ' + phrase)
+for (const phrase of ['第一个是主模型', '按顺序回退', '最多 3 个', '分时成本设置（可选）', '仅在启用成本调度时使用']) assert.equal(guardDictZh['candidate.help'].includes(phrase), true, 'zh candidate help missing ' + phrase)
+for (const phrase of ['first candidate is the primary', 'fall back in order', 'up to 3 candidates', 'Time-of-day cost settings (optional)', 'only when cost routing is enabled']) assert.equal(guardDictEn['candidate.help'].includes(phrase), true, 'en candidate help missing ' + phrase)
+for (const phrase of ['沿用主候选的提供商', '模型 ID 留空并自动聚焦', '不同的模型', '目录选择']) assert.equal(guardDictZh['candidate.addHint'].includes(phrase), true, 'zh add hint missing ' + phrase)
+for (const phrase of ['keeps the primary’s provider', 'empty and focused', 'different model', 'catalog is available']) assert.equal(guardDictEn['candidate.addHint'].includes(phrase), true, 'en add hint missing ' + phrase)
+assert.equal(guardDictZh['candidate.labelPrimary'], '主模型')
+assert.equal(guardDictEn['candidate.labelPrimary'], 'Primary model')
+assert.ok(guardDictZh['candidate.labelBackup'].includes('备选 {number}') && guardDictEn['candidate.labelBackup'].includes('Backup {number}'))
+assert.equal(guardDictZh['candidate.addBackup'], '添加备选')
+assert.equal(guardDictEn['candidate.addBackup'], 'Add backup')
+assert.equal(guardDictZh['candidate.makePrimary'], '设为主模型')
+assert.equal(guardDictEn['candidate.makePrimary'], 'Make primary')
+for (const phrase of ['分时成本设置（可选）']) assert.ok(guardDictZh['candidate.costDetails'].includes(phrase))
+assert.ok(guardDictEn['candidate.costDetails'].includes('Time-of-day cost settings (optional)'))
+for (const phrase of ['留空', '备选', '回退', '仅成本调度需要单价']) assert.equal(guardDictZh['candidate.costDetailsHint'].includes(phrase), true, 'zh cost details hint missing ' + phrase)
+for (const phrase of ['empty', 'backups', 'fallback', 'only cost routing needs a price']) assert.equal(guardDictEn['candidate.costDetailsHint'].includes(phrase), true, 'en cost details hint missing ' + phrase)
+assert.equal(guardDictZh['candidate.costSummary.none'], '未设置')
+assert.equal(guardDictEn['candidate.costSummary.none'], 'Not set')
+for (const [keyName, holder, phrase] of [['price', 'candidate.costSummary.price', '{price}'], ['tier', 'candidate.costSummary.tier', '{tier}'], ['peak', 'candidate.costSummary.peak', '峰时']]) { assert.ok(guardDictZh[holder].includes(phrase), 'zh ' + keyName) }
+assert.ok(guardDictEn['candidate.costSummary.price'].includes('{price}') && guardDictEn['candidate.costSummary.tier'].includes('{tier}') && guardDictEn['candidate.costSummary.peak'].includes('Peak'))
+for (const keyName of ['steps.one', 'steps.two', 'steps.three']) { assert.ok(guardDictZh[keyName] && guardDictEn[keyName], 'missing progress step ' + keyName) }
+assert.ok(guardDictZh['steps.one'].includes('校验草稿') && guardDictZh['steps.two'].includes('保存并应用') && guardDictZh['steps.three'].includes('新会话'))
+assert.ok(guardDictEn['steps.one'].includes('Validate draft') && guardDictEn['steps.two'].includes('Save & apply') && guardDictEn['steps.three'].includes('new session'))
+assert.equal(guardDictZh['flow.editCandidates'], '编辑候选')
+assert.equal(guardDictEn['flow.editCandidates'], 'Edit candidates')
+assert.ok(guardDictZh['flow.editCandidatesTitle'].includes('{alias}') && guardDictEn['flow.editCandidatesTitle'].includes('{alias}'))
+assert.ok(guardDictZh['msg.appliedWithNewSession'].includes('新会话生效') && guardDictEn['msg.appliedWithNewSession'].includes('Takes effect in new sessions'))
 for (const phrase of ['留空', '不参与成本调度']) assert.equal(guardDictZh['candidate.pricePlaceholder'].includes(phrase), true, 'zh price placeholder missing ' + phrase)
 for (const phrase of ['Empty', 'excluded from cost routing']) assert.equal(guardDictEn['candidate.pricePlaceholder'].includes(phrase), true, 'en price placeholder missing ' + phrase)
 for (const phrase of ['未定价', '不参与成本调度']) assert.equal(guardDictZh['candidate.unpriced'].includes(phrase), true, 'zh unpriced summary missing ' + phrase)
@@ -1268,7 +1394,7 @@ assert.equal(/sk-[A-Za-z0-9_-]{8,}/.test(candidateCopyAll), false, 'candidate co
 pass('bilingual candidate copy explains in-alias primary/backups, unpriced exclusion, duplicate/uniqueness errors and removed legacy fields')
 
 // 8. Bilingual cost routing copy: scheduling-only fields, bound aliases and migrated candidates
-for (const keyName of ['nav.cost', 'cost.heading', 'cost.badgeEnabled', 'cost.badgeDisabled', 'cost.emptyTitle', 'cost.emptyBody', 'cost.enable', 'cost.intro', 'cost.roleScope', 'cost.costExplanation', 'cost.runtimeNote', 'cost.settingsTitle', 'cost.enabled', 'cost.enabledOn', 'cost.enabledOff', 'cost.enabledHint', 'cost.timezone', 'cost.timezoneAria', 'cost.timezoneHint', 'cost.roleTiers.executor', 'cost.roleTiers.helper', 'cost.roleTierHint', 'cost.tier1', 'cost.tier2', 'cost.tier3', 'cost.peakTitle', 'cost.peakMissing', 'cost.addPeak', 'cost.weekdays', 'cost.weekdaysHint', 'cost.windows', 'cost.windowsHint', 'cost.windowStart', 'cost.windowEnd', 'cost.windowAriaStart', 'cost.windowAriaEnd', 'cost.addWindow', 'cost.removeWindow', 'cost.remove', 'cost.multiplier', 'cost.multiplierHint', 'cost.skipDates', 'cost.skipDatesPlaceholder', 'cost.skipDatesHint', 'cost.candidatesMoved', 'cost.previewTitle', 'cost.previewNow', 'cost.previewNote', 'cost.previewPeakActive', 'cost.previewPeakInactive', 'cost.previewDisabled', 'cost.previewRoleExecutor', 'cost.previewRoleHelper', 'cost.previewRoleTier', 'cost.previewChoice', 'cost.previewEffective', 'cost.previewDetail', 'cost.previewCandidate', 'cost.previewNoCandidate', 'cost.previewNoBound', 'cost.previewBoundAliases', 'cost.previewUnavailable', 'cost.previewDisclaimer', 'cost.invalidBeforeSubmit', 'cost.fixBeforeSubmit', 'import.error.invalidCostScheduler']) {
+for (const keyName of ['nav.cost', 'cost.heading', 'cost.badgeEnabled', 'cost.badgeDisabled', 'cost.emptyTitle', 'cost.emptyBody', 'cost.valueTitle', 'cost.valueBody', 'cost.emptyStep1', 'cost.emptyStep2', 'cost.emptyStep3', 'cost.editCandidates', 'cost.editCandidatesTitle', 'cost.enable', 'cost.intro', 'cost.roleScope', 'cost.costExplanation', 'cost.runtimeNote', 'cost.settingsTitle', 'cost.enabled', 'cost.enabledOn', 'cost.enabledOff', 'cost.enabledHint', 'cost.timezone', 'cost.timezoneAria', 'cost.timezoneHint', 'cost.roleTiers.executor', 'cost.roleTiers.helper', 'cost.roleTierHint', 'cost.tier1', 'cost.tier2', 'cost.tier3', 'cost.peakTitle', 'cost.peakMissing', 'cost.addPeak', 'cost.weekdays', 'cost.weekdaysHint', 'cost.windows', 'cost.windowsHint', 'cost.windowStart', 'cost.windowEnd', 'cost.windowAriaStart', 'cost.windowAriaEnd', 'cost.addWindow', 'cost.removeWindow', 'cost.remove', 'cost.multiplier', 'cost.multiplierHint', 'cost.skipDates', 'cost.skipDatesPlaceholder', 'cost.skipDatesHint', 'cost.candidatesMoved', 'cost.previewTitle', 'cost.previewNow', 'cost.previewNote', 'cost.previewPeakActive', 'cost.previewPeakInactive', 'cost.previewDisabled', 'cost.previewRoleExecutor', 'cost.previewRoleHelper', 'cost.previewRoleTier', 'cost.previewChoice', 'cost.previewEffective', 'cost.previewDetail', 'cost.previewCandidate', 'cost.previewNoCandidate', 'cost.previewNoBound', 'cost.previewBoundAliases', 'cost.previewUnavailable', 'cost.previewDisclaimer', 'cost.invalidBeforeSubmit', 'cost.fixBeforeSubmit', 'import.error.invalidCostScheduler']) {
   assert.ok(guardDictZh[keyName], 'missing zh cost key ' + keyName)
   assert.ok(guardDictEn[keyName], 'missing en cost key ' + keyName)
 }
@@ -1299,8 +1425,17 @@ for (const phrase of ['主模型', '备选', '有效单价', '最低档位', '�
 for (const phrase of ['primary', 'backups', 'configured price', 'role minimum', 'peak window', 'skip date', 'peak multiplier', 'lowest effective cost']) assert.equal(guardDictEn['cost.costExplanation'].includes(phrase), true, 'en cost explanation missing ' + phrase)
 for (const phrase of ['新 agent 创建', '手工选择模型或配额守卫回退后不会抢回', '模型草稿', '校验并保存或应用', '关闭时保留配置但不调度']) assert.equal(guardDictZh['cost.runtimeNote'].includes(phrase), true, 'zh cost runtime note missing ' + phrase)
 for (const phrase of ['new agent is created', 'quota guard fallbacks are not taken back', 'model draft', 'require validation and save or apply', 'turning it off keeps the configuration']) assert.equal(guardDictEn['cost.runtimeNote'].includes(phrase), true, 'en cost runtime note missing ' + phrase)
-for (const phrase of ['Asia/Shanghai', '09:00–12:00', '14:00–18:00', '倍率 2', '模型别名']) assert.equal(guardDictZh['cost.emptyBody'].includes(phrase), true, 'zh cost empty body missing ' + phrase)
-for (const phrase of ['Asia/Shanghai', '09:00–12:00', '14:00–18:00', 'multiplier 2', 'Model aliases']) assert.equal(guardDictEn['cost.emptyBody'].includes(phrase), true, 'en cost empty body missing ' + phrase)
+for (const phrase of ['成本调度当前关闭', '保留配置', '不参与调度']) assert.equal(guardDictZh['cost.emptyBody'].includes(phrase), true, 'zh cost empty body missing ' + phrase)
+for (const phrase of ['Cost routing is off', 'settings are kept', 'nothing is scheduled']) assert.equal(guardDictEn['cost.emptyBody'].includes(phrase), true, 'en cost empty body missing ' + phrase)
+for (const phrase of ['便宜的时段', '执行模型']) assert.equal(guardDictZh['cost.valueTitle'].includes(phrase), true, 'zh cost value title missing ' + phrase)
+for (const phrase of ['cheaper capacity', 'right executor']) assert.equal(guardDictEn['cost.valueTitle'].includes(phrase), true, 'en cost value title missing ' + phrase)
+for (const phrase of ['有效成本', '绑定别名', '不读取真实账单']) assert.equal(guardDictZh['cost.valueBody'].includes(phrase), true, 'zh cost value body missing ' + phrase)
+for (const phrase of ['effective cost', 'bound alias', 'does not read actual billing']) assert.equal(guardDictEn['cost.valueBody'].includes(phrase), true, 'en cost value body missing ' + phrase)
+for (const keyName of ['cost.emptyStep1', 'cost.emptyStep2', 'cost.emptyStep3']) { assert.ok(guardDictZh[keyName].length > 10 && guardDictEn[keyName].length > 10, 'cost quick step should be concise but useful: ' + keyName) }
+assert.ok(guardDictZh['cost.emptyStep1'].includes('模型别名') && guardDictZh['cost.emptyStep2'].includes('峰时') && guardDictZh['cost.emptyStep3'].includes('新会话'))
+assert.ok(guardDictEn['cost.emptyStep1'].includes('Model aliases') && guardDictEn['cost.emptyStep2'].includes('peak') && guardDictEn['cost.emptyStep3'].includes('new sessions'))
+assert.ok(guardDictZh['cost.editCandidates'].includes('{alias}') && guardDictZh['cost.editCandidates'].includes('候选'))
+assert.ok(guardDictEn['cost.editCandidates'].includes('{alias}') && guardDictEn['cost.editCandidates'].includes('candidates'))
 for (const phrase of ['模型与账号 → 模型别名', '候选模型', '档位', '有效单价', '峰时计价', '本页只配置分时规则']) assert.equal(guardDictZh['cost.candidatesMoved'].includes(phrase), true, 'zh cost moved hint missing ' + phrase)
 for (const phrase of ['Models & accounts → Model aliases', 'Candidate models', 'tiers', 'effective prices', 'This page only configures scheduling']) assert.equal(guardDictEn['cost.candidatesMoved'].includes(phrase), true, 'en cost moved hint missing ' + phrase)
 for (const phrase of ['绑定', '最低有效价', '候选顺序']) assert.equal(guardDictZh['cost.previewNote'].includes(phrase), true, 'zh preview note missing ' + phrase)

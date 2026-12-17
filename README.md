@@ -1,6 +1,6 @@
 # 模型协作中心 · dsh-model-relay
 
-`v1.0.0-beta.5` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
+`v1.0.0-beta.6` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
 
 模型协作中心是 DeepSeek Harness（DSH）的本地插件：把不同模型按角色组织成“接力”协作模式，在界面里管理模型别名、角色绑定与运行诊断，并核对当前会话实际使用的模型。它不提供模型，也不代理模型请求；模型接入、协议、凭据、沙箱与计费仍由 DSH 和你配置的提供商负责。
 
@@ -44,7 +44,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 其他来源：
 
-- **GitHub Release 压缩包**：标签 [`v1.0.0-beta.5`](https://github.com/3jsos/dsh-model-relay/releases/tag/v1.0.0-beta.5) 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.5.tgz` 与 `dsh-model-relay-1.0.0-beta.5.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
+- **GitHub Release 压缩包**：标签 [`v1.0.0-beta.6`](https://github.com/3jsos/dsh-model-relay/releases/tag/v1.0.0-beta.6) 的工作流成功后，从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 下载 `dsh-model-relay-1.0.0-beta.6.tgz` 与 `dsh-model-relay-1.0.0-beta.6.tgz.sha256`。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。发布是否完成以 Releases 页面为准。
 - **本地源码目录**（开发者）：把仓库的**绝对目录路径**填入**添加插件**。DSH 以链接方式使用目录；修改 `panel.js`、`panel.css` 或 `register.mjs` 后要运行 `node build.mjs`，并按需重新启用或重启 DSH。
 - **不要从 npm 安装**：包标记为 `private`，本版本不发布到 npm，也没有插件市场条目。
 
@@ -106,7 +106,8 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 候选属于模型别名，不再是模式里的跨别名备选。在 **模型与账号 → 模型别名** 编辑每个别名：兼容旧单路由简写（别名直接写 `provider` / `model` / `reasoningEffort?`），或使用 `models.<alias>.candidates` 数组（**1–3 项**）。数组第一项为主候选（primary），其余按顺序为备选；两种写法不能混用，含 `candidates` 时别名对象只能有该字段。同一别名内各候选的 `provider` / `model` / `reasoningEffort` 路由必须互不相同。候选属于模型草稿，随校验、保存并应用、历史及导入/导出保留；已有会话保留原绑定。
 
 - **候选项字段**：`{provider, model, reasoningEffort?, tier?, price?, peakAware?}`。`provider`、`model` 必填；`reasoningEffort` 可选（使用适配器默认）；`tier` 默认 `3`（1 轻量 / 2 标准 / 3 高能力）；`price` 可选，留空表示不参与成本调度但**仍可作为备选或回退**；`peakAware` 默认 `false`。旧单路由简写视为单候选，因未定价而不参与成本调度。
-- **界面操作**：模型别名页的候选编辑器支持主候选 + 最多两个备选，可增删、上移/下移排序，并对**单个候选**发起连接测试；至少保留 1 项、最多 3 项。协作模式页的角色槽只绑定**一个**模型别名，仅显示该别名的候选摘要，不再有备选下拉。
+- **更易配置的候选界面**：默认优先选中 executor 绑定的别名（默认草稿为 `worker`）；候选显示“主模型”“备选 1/2”标签，备选可点“设为主模型”移到第一位。候选编辑器支持最多 3 项，可增删、上移/下移排序，并对单个候选测试连接。点“添加候选”时沿用主候选的 provider，但模型 ID 留空并自动聚焦，可手动填写或从目录选择，**不会克隆主路由**（新备选默认 tier 3、未定价、不启用峰时计价）。档位、有效单价与峰时计价折叠在各候选的“分时成本设置（可选）”中，留空仍可作备选或回退。协作模式页只绑定一个别名、显示候选摘要，并提供“编辑候选”入口。
+- **引导与反馈**：导航栏下显示“1 校验草稿 → 2 保存并应用 → 3 新会话选择接力预设”三步进度；底部操作栏为内容预留空间，避免遮挡末尾字段。成本调度页未启用时只显示精简引导、启用按钮与前往配置 executor 别名（默认 `worker`）候选的入口。保存并应用成功后提示新会话生效；已有会话保留原绑定。
 - **旧字段会被拒绝**：`primaryBackups`、`executorBackups`、`helperBackups`、`reviewerBackups` 已弃用；`costScheduler.candidates` 也已移除。它们是 beta.3 / beta.4 的预发布契约，属于破坏性变更，**不自动迁移，校验与导入会拒绝**；请删除旧字段并将候选与成本字段配置到对应模型别名的 `candidates`。`review` 模式仍不能配置派工角色。
 - **配额与分时共用别名候选链**：配额守卫按绑定别名的主→备顺序接替；成本调度也只在该角色绑定别名的候选内选择有效价最低者，**绝不跨别名混选**。详见下节与 [docs/PROVIDERS.md](docs/PROVIDERS.md)。
 
@@ -131,7 +132,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 }
 ```
 
-峰时倍率 2 下 DeepSeek Flash 有效价为 0.30，高于 Sol 的 0.20，因此选 Sol；谷时 DeepSeek Flash 为 0.15，低于 Sol 的 0.20，因此选 DeepSeek Flash。worker 被当作 executor 或 helper 时都只从它自己的候选内选择；helper 若绑定另一别名，也只从那个别名内选。**模型目录与自定义价的限制：**目前相关目录中存在的是 GPT-6.2 Sol（不是 6.3 Sol）；截至文档编写时它出现在 Magpie gateway、DSH 侧未见注册，需先在 Magpie 授予 DSH 并在 DSH 模型设置登记为 provider/model。DeepSeek 峰时官方价仍低于 Codex 参考价，示例的峰时切换只来自你设置的有效单价/机会成本，不代表 Sol 自动更便宜。
+峰时倍率 2 下 DeepSeek Flash 有效价为 0.30，高于 Sol 的 0.20，因此选 Sol；谷时 DeepSeek Flash 为 0.15，低于 Sol 的 0.20，因此选 DeepSeek Flash。worker 被当作 executor 或 helper 时都只从它自己的候选内选择；helper 若绑定另一别名，也只从那个别名内选。**这不是默认配置或推荐价格**：以上仅展示当前支持的写法，`price` 是用户自定义的有效成本单位，请按自身授权价格与机会成本替换。**模型目录与自定义价的限制：**目前相关目录中存在的是 GPT-6.2 Sol（不是 6.3 Sol）；截至文档编写时它出现在 Magpie gateway、DSH 侧未见注册，需先在 Magpie 授予 DSH 并在 DSH 模型设置登记为 provider/model。DeepSeek 峰时官方价仍低于 Codex 参考价，示例的峰时切换只来自你设置的有效单价/机会成本，不代表 Sol 自动更便宜。
 
 ## 成本护栏与上下文压缩（固定默认）
 
