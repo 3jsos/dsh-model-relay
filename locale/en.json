@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Model Relay",
+    "description": "Manage model aliases, collaboration modes, and relay presets for the current DSH profile from the left sidebar. Validate a draft, then choose Save draft or confirm Save and apply. Applying takes effect in new sessions that select a relay preset; existing sessions keep their bindings. Legacy relay.json imports are previews only, and only an unchanged, validated draft can be exported. Connection tests run only after your confirmation, send a single “Reply OK.” request, and consume model quota. Account sign-in opens only when you start it, using DSH native provider settings and credentials. Disabling or uninstalling releases only this plugin’s own runtime registrations; drafts, the applied configuration, and history stored in the current profile remain, and re-enabling in the same profile restores the last applied version."
+  }
+}

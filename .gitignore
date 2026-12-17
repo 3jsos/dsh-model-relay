@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+.relay-backups/
+*.tgz
+*.sha256
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+*.log
+.relay-check-*/
+# Root-local configuration: only package.json belongs in the repository; examples/ stays tracked.
+/*.json
+!/package.json
+/relay.json

@@ -1,0 +1,240 @@
+// Registration and client-side shape guards shared by the built browser module.
+// The build inlines this file; no runtime imports or platform services live here.
+export const RELAY_IMPORT_LIMIT = 512 * 1024
+export const RELAY_EXPORT_NAME = 'dsh-model-relay.json'
+const TOP_KEYS = new Set(['version', 'models', 'modes', 'instruction'])
+const ROUTE_KEYS = new Set(['provider', 'model', 'reasoningEffort'])
+const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'instruction'])
+const ROLES = new Set(['lead', 'execute', 'review'])
+const EFFORTS = new Set(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+const RESERVED_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
+const RESERVED_MODE_IDS = new Set(['worker', 'critic', '__proto__', 'prototype', 'constructor'])
+const ALIAS_RE = /^[A-Za-z][A-Za-z0-9_-]*$/
+const MODE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+\/-]*$/
+const CREDENTIAL_NAME_RE = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|token|secret|password|passwd|pwd|credential|credentials|authorization|bearer|cookie)$/i
+const CREDENTIAL_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{8,}\b/,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /\bBearer\s+[A-Za-z0-9._~+\/=-]{8,}/i,
+  /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/i,
+  /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd|credential)\b\s*[:=]\s*["']?(?=[A-Za-z0-9_.\/+=-]*[0-9])[A-Za-z0-9_.\/+=-]{8,}/i,
+  /(?:密钥|令牌|口令|密码|凭证)\s*[:=：]\s*["']?[A-Za-z0-9_.\/+=-]{6,}/,
+]
+
+export class RelayFormatError extends Error {
+  constructor(code, params = {}) {
+    super(code)
+    this.name = 'RelayFormatError'
+    this.code = code
+    this.params = params
+  }
+}
+
+/** Register the root sidebar entry and main panel with only this caller's slot effects. */
+export function register(ctx, key, t, Panel, Icon) {
+  const offMain = ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key,
+  }, Panel))
+  const offIcon = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: key,
+    order: 40,
+    label: () => t('title'),
+  }, Icon))
+  return () => {
+    offIcon()
+    offMain()
+  }
+}
+
+function own(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key)
+}
+
+function record(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function pathOf(base, key) {
+  return /^[A-Za-z0-9_-]+$/.test(key) ? base + '.' + key : base + '[' + JSON.stringify(key) + ']'
+}
+
+function assertOnly(object, allowed, path) {
+  for (const key of Object.keys(object)) {
+    if (CREDENTIAL_NAME_RE.test(key)) throw new RelayFormatError('credentials', { path: pathOf(path, key) })
+    if (!allowed.has(key)) throw new RelayFormatError('unknownKey', { path: pathOf(path, key), field: key })
+  }
+}
+
+function assertNoCredentials(text) {
+  for (const pattern of CREDENTIAL_PATTERNS) {
+    if (pattern.test(text)) throw new RelayFormatError('credentials')
+  }
+}
+
+function text(value, path, max, pattern, multiline = false) {
+  if (typeof value !== 'string') throw new RelayFormatError('invalidType', { path })
+  let result = value
+  if (multiline) {
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(result)) throw new RelayFormatError('invalidValue', { path })
+    result = result.replace(/\r\n?/g, '\n').trim()
+  } else {
+    if (/[\u0000-\u001f\u007f]/.test(result)) throw new RelayFormatError('invalidValue', { path })
+    result = result.trim()
+  }
+  if (!result.length) throw new RelayFormatError('missingKey', { path })
+  if (result.length > max) throw new RelayFormatError('limitExceeded', { path, max })
+  if (pattern && !pattern.test(result)) throw new RelayFormatError('invalidValue', { path })
+  assertNoCredentials(result)
+  return result
+}
+
+function requireKey(object, key, path) {
+  if (!own(object, key)) throw new RelayFormatError('missingKey', { path: pathOf(path, key) })
+  return object[key]
+}
+
+function normalizeDraft(raw) {
+  if (!record(raw)) throw new RelayFormatError('invalidShape')
+  assertOnly(raw, TOP_KEYS, '$')
+  if (requireKey(raw, 'version', '$') !== 1) throw new RelayFormatError('invalidVersion')
+  const rawModels = requireKey(raw, 'models', '$')
+  if (!record(rawModels)) throw new RelayFormatError('invalidShape')
+  const aliases = Object.keys(rawModels)
+  if (!aliases.length) throw new RelayFormatError('missingModels')
+  if (aliases.length > 32) throw new RelayFormatError('limitExceeded', { path: '$.models', max: 32 })
+  const models = {}
+  for (const alias of aliases) {
+    if (CREDENTIAL_NAME_RE.test(alias)) throw new RelayFormatError('credentials', { path: pathOf('$.models', alias) })
+    if (RESERVED_NAMES.has(alias) || alias.length > 32 || !ALIAS_RE.test(alias)) throw new RelayFormatError('invalidAlias', { path: pathOf('$.models', alias) })
+    const rawRoute = rawModels[alias]
+    const path = pathOf('$.models', alias)
+    if (!record(rawRoute)) throw new RelayFormatError('invalidShape')
+    assertOnly(rawRoute, ROUTE_KEYS, path)
+    const provider = text(requireKey(rawRoute, 'provider', path), pathOf(path, 'provider'), 64, PROVIDER_RE)
+    const model = text(requireKey(rawRoute, 'model', path), pathOf(path, 'model'), 128, MODEL_RE)
+    const route = { provider, model }
+    if (own(rawRoute, 'reasoningEffort')) {
+      const effort = requireKey(rawRoute, 'reasoningEffort', path)
+      if (typeof effort !== 'string' || !EFFORTS.has(effort)) throw new RelayFormatError('invalidValue', { path: pathOf(path, 'reasoningEffort') })
+      route.reasoningEffort = effort
+    }
+    Object.defineProperty(models, alias, { value: route, enumerable: true, writable: true, configurable: true })
+  }
+  const rawModes = requireKey(raw, 'modes', '$')
+  if (!record(rawModes)) throw new RelayFormatError('invalidShape')
+  const modeIds = Object.keys(rawModes)
+  if (!modeIds.length) throw new RelayFormatError('missingModes')
+  if (modeIds.length > 24) throw new RelayFormatError('limitExceeded', { path: '$.modes', max: 24 })
+  const modes = {}
+  let instructionTotal = 0
+  for (const modeId of modeIds) {
+    if (CREDENTIAL_NAME_RE.test(modeId)) throw new RelayFormatError('credentials', { path: pathOf('$.modes', modeId) })
+    if (RESERVED_MODE_IDS.has(modeId) || modeId.length > 32 || !MODE_ID_RE.test(modeId)) throw new RelayFormatError('invalidModeId', { path: pathOf('$.modes', modeId) })
+    const rawMode = rawModes[modeId]
+    const path = pathOf('$.modes', modeId)
+    if (!record(rawMode)) throw new RelayFormatError('invalidShape')
+    assertOnly(rawMode, MODE_KEYS, path)
+    const name = text(requireKey(rawMode, 'name', path), pathOf(path, 'name'), 64)
+    const role = requireKey(rawMode, 'role', path)
+    if (typeof role !== 'string' || !ROLES.has(role)) throw new RelayFormatError('invalidValue', { path: pathOf(path, 'role') })
+    const ref = (field, required = false) => {
+      if (!own(rawMode, field)) {
+        if (required) throw new RelayFormatError(field === 'executor' && role === 'lead' ? 'missingExecutor' : 'missingKey', { path: pathOf(path, field) })
+        return undefined
+      }
+      const value = requireKey(rawMode, field, path)
+      if (typeof value !== 'string' || !own(models, value)) throw new RelayFormatError('danglingReference', { path: pathOf(path, field) })
+      return value
+    }
+    const primary = ref('primary', true)
+    if (role === 'review' && ['executor', 'helper', 'reviewer'].some(field => own(rawMode, field))) throw new RelayFormatError('reviewDelegation', { path })
+    const mode = { name, role, primary }
+    for (const field of ['executor', 'helper', 'reviewer']) {
+      const value = ref(field, role === 'lead' && field === 'executor')
+      if (value !== undefined) mode[field] = value
+    }
+    if (own(rawMode, 'instruction')) {
+      const instruction = text(requireKey(rawMode, 'instruction', path), pathOf(path, 'instruction'), 4000, undefined, true)
+      instructionTotal += instruction.length
+      mode.instruction = instruction
+    }
+    Object.defineProperty(modes, modeId, { value: mode, enumerable: true, writable: true, configurable: true })
+  }
+  const normalized = { version: 1, models, modes }
+  if (own(raw, 'instruction')) {
+    const instruction = text(requireKey(raw, 'instruction', '$'), '$.instruction', 4000, undefined, true)
+    instructionTotal += instruction.length
+    normalized.instruction = instruction
+  }
+  if (instructionTotal > 8000) throw new RelayFormatError('limitExceeded', { path: '$.instruction', max: 8000 })
+  return normalized
+}
+
+/** Parse a legacy relay.json as a preview draft. No credentials or unknown fields pass. */
+export function parseRelayImport(input) {
+  if (typeof input !== 'string') throw new RelayFormatError('invalidJson')
+  const source = input.replace(/^\uFEFF/, '')
+  const bytes = new TextEncoder().encode(source).length
+  if (bytes > RELAY_IMPORT_LIMIT) throw new RelayFormatError('tooLarge', { max: 512 })
+  let raw
+  try { raw = JSON.parse(source) } catch { throw new RelayFormatError('invalidJson') }
+  const config = normalizeDraft(raw)
+  const modeNames = Object.keys(config.modes).map(id => config.modes[id].name)
+  return {
+    config,
+    summary: {
+      models: Object.keys(config.models).length,
+      modes: Object.keys(config.modes).length,
+      aliases: Object.keys(config.models),
+      modeNames,
+    },
+  }
+}
+
+/** Resolve the run state from the Host snapshot without conflating recorded vs active. */
+export function relayRunState(data) {
+  const runtime = data && data.runtime && typeof data.runtime === 'object' ? data.runtime : {}
+  const approved = !!(data && data.approved === true)
+  const appliedActive = runtime.appliedActive === true || (runtime.appliedActive === undefined && runtime.active === true)
+  const draftActive = runtime.draftActive === true
+  const foreign = runtime.foreign === true
+  const kind = approved && appliedActive ? 'applied'
+    : approved ? 'startup-failed'
+    : appliedActive ? 'old-running'
+    : draftActive ? 'draft-running'
+    : 'inactive'
+  return { kind, approved, appliedActive, draftActive, foreign }
+}
+
+/** Stable JSON for draft comparison and validation fingerprints. */
+export function stableStringify(value) {
+  if (value === undefined) return 'null'
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return '[' + value.map(item => stableStringify(item)).join(',') + ']'
+  const keys = Object.keys(value).filter(key => value[key] !== undefined).sort()
+  return '{' + keys.map(key => JSON.stringify(key) + ':' + stableStringify(value[key])).join(',') + '}'
+}
+
+/** Build a download only when validation still matches the current draft and revision. */
+export function createRelayExport(draft, validation, signature, revision) {
+  if (!validation || validation.ok !== true || validation.signature !== signature || validation.revision !== revision) {
+    throw new RelayFormatError('unverified')
+  }
+  let serialized
+  try { serialized = JSON.stringify(draft) } catch { throw new RelayFormatError('invalidShape') }
+  const parsed = parseRelayImport(serialized)
+  return {
+    filename: RELAY_EXPORT_NAME,
+    text: JSON.stringify(parsed.config, null, 2) + '\n',
+    config: parsed.config,
+  }
+}

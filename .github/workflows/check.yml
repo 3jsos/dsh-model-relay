@@ -1,0 +1,54 @@
+name: Check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Node ${{ matrix.node }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Rebuild committed client bundle
+        run: node build.mjs
+      - name: Check frontend artifact has no diff
+        run: git diff --exit-code -- client.js
+      - name: Verify files, artifacts, privacy, and tests
+        run: node verify.mjs
+      - name: Check the default example
+        run: node cli.mjs check
+      - name: Preflight release packaging
+        run: node tools/package.mjs --out dist
+      - name: Pack npm tarball without scripts
+        shell: bash
+        env:
+          npm_config_ignore_scripts: 'true'
+          npm_config_update_notifier: 'false'
+          npm_config_audit: 'false'
+          npm_config_fund: 'false'
+        run: npm pack --ignore-scripts --pack-destination dist
+      - name: Check packed tarball and write SHA256
+        run: node tools/package.mjs --sha256 --out dist

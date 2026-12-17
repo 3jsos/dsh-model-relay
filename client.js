@@ -1,0 +1,1049 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-model-relay',
+  factory(require) {
+    const React = require('react')
+    const { createElement: h, useState, useEffect, useRef, Fragment } = React
+    const key = 'dsh-model-relay:center'
+    // Registration and client-side shape guards shared by the built browser module.
+// The build inlines this file; no runtime imports or platform services live here.
+const RELAY_IMPORT_LIMIT = 512 * 1024
+const RELAY_EXPORT_NAME = 'dsh-model-relay.json'
+const TOP_KEYS = new Set(['version', 'models', 'modes', 'instruction'])
+const ROUTE_KEYS = new Set(['provider', 'model', 'reasoningEffort'])
+const MODE_KEYS = new Set(['name', 'role', 'primary', 'executor', 'helper', 'reviewer', 'instruction'])
+const ROLES = new Set(['lead', 'execute', 'review'])
+const EFFORTS = new Set(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+const RESERVED_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
+const RESERVED_MODE_IDS = new Set(['worker', 'critic', '__proto__', 'prototype', 'constructor'])
+const ALIAS_RE = /^[A-Za-z][A-Za-z0-9_-]*$/
+const MODE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+\/-]*$/
+const CREDENTIAL_NAME_RE = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|token|secret|password|passwd|pwd|credential|credentials|authorization|bearer|cookie)$/i
+const CREDENTIAL_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{8,}\b/,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /\bBearer\s+[A-Za-z0-9._~+\/=-]{8,}/i,
+  /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/i,
+  /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd|credential)\b\s*[:=]\s*["']?(?=[A-Za-z0-9_.\/+=-]*[0-9])[A-Za-z0-9_.\/+=-]{8,}/i,
+  /(?:密钥|令牌|口令|密码|凭证)\s*[:=：]\s*["']?[A-Za-z0-9_.\/+=-]{6,}/,
+]
+
+class RelayFormatError extends Error {
+  constructor(code, params = {}) {
+    super(code)
+    this.name = 'RelayFormatError'
+    this.code = code
+    this.params = params
+  }
+}
+
+/** Register the root sidebar entry and main panel with only this caller's slot effects. */
+function register(ctx, key, t, Panel, Icon) {
+  const offMain = ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key,
+  }, Panel))
+  const offIcon = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: key,
+    order: 40,
+    label: () => t('title'),
+  }, Icon))
+  return () => {
+    offIcon()
+    offMain()
+  }
+}
+
+function own(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key)
+}
+
+function record(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function pathOf(base, key) {
+  return /^[A-Za-z0-9_-]+$/.test(key) ? base + '.' + key : base + '[' + JSON.stringify(key) + ']'
+}
+
+function assertOnly(object, allowed, path) {
+  for (const key of Object.keys(object)) {
+    if (CREDENTIAL_NAME_RE.test(key)) throw new RelayFormatError('credentials', { path: pathOf(path, key) })
+    if (!allowed.has(key)) throw new RelayFormatError('unknownKey', { path: pathOf(path, key), field: key })
+  }
+}
+
+function assertNoCredentials(text) {
+  for (const pattern of CREDENTIAL_PATTERNS) {
+    if (pattern.test(text)) throw new RelayFormatError('credentials')
+  }
+}
+
+function text(value, path, max, pattern, multiline = false) {
+  if (typeof value !== 'string') throw new RelayFormatError('invalidType', { path })
+  let result = value
+  if (multiline) {
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(result)) throw new RelayFormatError('invalidValue', { path })
+    result = result.replace(/\r\n?/g, '\n').trim()
+  } else {
+    if (/[\u0000-\u001f\u007f]/.test(result)) throw new RelayFormatError('invalidValue', { path })
+    result = result.trim()
+  }
+  if (!result.length) throw new RelayFormatError('missingKey', { path })
+  if (result.length > max) throw new RelayFormatError('limitExceeded', { path, max })
+  if (pattern && !pattern.test(result)) throw new RelayFormatError('invalidValue', { path })
+  assertNoCredentials(result)
+  return result
+}
+
+function requireKey(object, key, path) {
+  if (!own(object, key)) throw new RelayFormatError('missingKey', { path: pathOf(path, key) })
+  return object[key]
+}
+
+function normalizeDraft(raw) {
+  if (!record(raw)) throw new RelayFormatError('invalidShape')
+  assertOnly(raw, TOP_KEYS, '$')
+  if (requireKey(raw, 'version', '$') !== 1) throw new RelayFormatError('invalidVersion')
+  const rawModels = requireKey(raw, 'models', '$')
+  if (!record(rawModels)) throw new RelayFormatError('invalidShape')
+  const aliases = Object.keys(rawModels)
+  if (!aliases.length) throw new RelayFormatError('missingModels')
+  if (aliases.length > 32) throw new RelayFormatError('limitExceeded', { path: '$.models', max: 32 })
+  const models = {}
+  for (const alias of aliases) {
+    if (CREDENTIAL_NAME_RE.test(alias)) throw new RelayFormatError('credentials', { path: pathOf('$.models', alias) })
+    if (RESERVED_NAMES.has(alias) || alias.length > 32 || !ALIAS_RE.test(alias)) throw new RelayFormatError('invalidAlias', { path: pathOf('$.models', alias) })
+    const rawRoute = rawModels[alias]
+    const path = pathOf('$.models', alias)
+    if (!record(rawRoute)) throw new RelayFormatError('invalidShape')
+    assertOnly(rawRoute, ROUTE_KEYS, path)
+    const provider = text(requireKey(rawRoute, 'provider', path), pathOf(path, 'provider'), 64, PROVIDER_RE)
+    const model = text(requireKey(rawRoute, 'model', path), pathOf(path, 'model'), 128, MODEL_RE)
+    const route = { provider, model }
+    if (own(rawRoute, 'reasoningEffort')) {
+      const effort = requireKey(rawRoute, 'reasoningEffort', path)
+      if (typeof effort !== 'string' || !EFFORTS.has(effort)) throw new RelayFormatError('invalidValue', { path: pathOf(path, 'reasoningEffort') })
+      route.reasoningEffort = effort
+    }
+    Object.defineProperty(models, alias, { value: route, enumerable: true, writable: true, configurable: true })
+  }
+  const rawModes = requireKey(raw, 'modes', '$')
+  if (!record(rawModes)) throw new RelayFormatError('invalidShape')
+  const modeIds = Object.keys(rawModes)
+  if (!modeIds.length) throw new RelayFormatError('missingModes')
+  if (modeIds.length > 24) throw new RelayFormatError('limitExceeded', { path: '$.modes', max: 24 })
+  const modes = {}
+  let instructionTotal = 0
+  for (const modeId of modeIds) {
+    if (CREDENTIAL_NAME_RE.test(modeId)) throw new RelayFormatError('credentials', { path: pathOf('$.modes', modeId) })
+    if (RESERVED_MODE_IDS.has(modeId) || modeId.length > 32 || !MODE_ID_RE.test(modeId)) throw new RelayFormatError('invalidModeId', { path: pathOf('$.modes', modeId) })
+    const rawMode = rawModes[modeId]
+    const path = pathOf('$.modes', modeId)
+    if (!record(rawMode)) throw new RelayFormatError('invalidShape')
+    assertOnly(rawMode, MODE_KEYS, path)
+    const name = text(requireKey(rawMode, 'name', path), pathOf(path, 'name'), 64)
+    const role = requireKey(rawMode, 'role', path)
+    if (typeof role !== 'string' || !ROLES.has(role)) throw new RelayFormatError('invalidValue', { path: pathOf(path, 'role') })
+    const ref = (field, required = false) => {
+      if (!own(rawMode, field)) {
+        if (required) throw new RelayFormatError(field === 'executor' && role === 'lead' ? 'missingExecutor' : 'missingKey', { path: pathOf(path, field) })
+        return undefined
+      }
+      const value = requireKey(rawMode, field, path)
+      if (typeof value !== 'string' || !own(models, value)) throw new RelayFormatError('danglingReference', { path: pathOf(path, field) })
+      return value
+    }
+    const primary = ref('primary', true)
+    if (role === 'review' && ['executor', 'helper', 'reviewer'].some(field => own(rawMode, field))) throw new RelayFormatError('reviewDelegation', { path })
+    const mode = { name, role, primary }
+    for (const field of ['executor', 'helper', 'reviewer']) {
+      const value = ref(field, role === 'lead' && field === 'executor')
+      if (value !== undefined) mode[field] = value
+    }
+    if (own(rawMode, 'instruction')) {
+      const instruction = text(requireKey(rawMode, 'instruction', path), pathOf(path, 'instruction'), 4000, undefined, true)
+      instructionTotal += instruction.length
+      mode.instruction = instruction
+    }
+    Object.defineProperty(modes, modeId, { value: mode, enumerable: true, writable: true, configurable: true })
+  }
+  const normalized = { version: 1, models, modes }
+  if (own(raw, 'instruction')) {
+    const instruction = text(requireKey(raw, 'instruction', '$'), '$.instruction', 4000, undefined, true)
+    instructionTotal += instruction.length
+    normalized.instruction = instruction
+  }
+  if (instructionTotal > 8000) throw new RelayFormatError('limitExceeded', { path: '$.instruction', max: 8000 })
+  return normalized
+}
+
+/** Parse a legacy relay.json as a preview draft. No credentials or unknown fields pass. */
+function parseRelayImport(input) {
+  if (typeof input !== 'string') throw new RelayFormatError('invalidJson')
+  const source = input.replace(/^\uFEFF/, '')
+  const bytes = new TextEncoder().encode(source).length
+  if (bytes > RELAY_IMPORT_LIMIT) throw new RelayFormatError('tooLarge', { max: 512 })
+  let raw
+  try { raw = JSON.parse(source) } catch { throw new RelayFormatError('invalidJson') }
+  const config = normalizeDraft(raw)
+  const modeNames = Object.keys(config.modes).map(id => config.modes[id].name)
+  return {
+    config,
+    summary: {
+      models: Object.keys(config.models).length,
+      modes: Object.keys(config.modes).length,
+      aliases: Object.keys(config.models),
+      modeNames,
+    },
+  }
+}
+
+/** Resolve the run state from the Host snapshot without conflating recorded vs active. */
+function relayRunState(data) {
+  const runtime = data && data.runtime && typeof data.runtime === 'object' ? data.runtime : {}
+  const approved = !!(data && data.approved === true)
+  const appliedActive = runtime.appliedActive === true || (runtime.appliedActive === undefined && runtime.active === true)
+  const draftActive = runtime.draftActive === true
+  const foreign = runtime.foreign === true
+  const kind = approved && appliedActive ? 'applied'
+    : approved ? 'startup-failed'
+    : appliedActive ? 'old-running'
+    : draftActive ? 'draft-running'
+    : 'inactive'
+  return { kind, approved, appliedActive, draftActive, foreign }
+}
+
+/** Stable JSON for draft comparison and validation fingerprints. */
+function stableStringify(value) {
+  if (value === undefined) return 'null'
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return '[' + value.map(item => stableStringify(item)).join(',') + ']'
+  const keys = Object.keys(value).filter(key => value[key] !== undefined).sort()
+  return '{' + keys.map(key => JSON.stringify(key) + ':' + stableStringify(value[key])).join(',') + '}'
+}
+
+/** Build a download only when validation still matches the current draft and revision. */
+function createRelayExport(draft, validation, signature, revision) {
+  if (!validation || validation.ok !== true || validation.signature !== signature || validation.revision !== revision) {
+    throw new RelayFormatError('unverified')
+  }
+  let serialized
+  try { serialized = JSON.stringify(draft) } catch { throw new RelayFormatError('invalidShape') }
+  const parsed = parseRelayImport(serialized)
+  return {
+    filename: RELAY_EXPORT_NAME,
+    text: JSON.stringify(parsed.config, null, 2) + '\n',
+    config: parsed.config,
+  }
+}
+    const endpoint = 'dsh-model-relay-v1'
+    const css = "/* Model relay center — all colors resolve through DSH theme tokens. */\n.dmr-center {\n  --fg: var(--dsw-alias-label-primary);\n  --muted: var(--dsw-alias-label-secondary);\n  --subtle: var(--dsw-alias-label-tertiary);\n  --base: var(--dsw-alias-bg-base);\n  --card: var(--dsw-alias-bg-layer-1);\n  --line: var(--dsw-alias-border-l1);\n  --edge: var(--dsw-alias-border-l2);\n  --edge-strong: var(--dsw-alias-border-l3);\n  --accent: var(--dsw-alias-brand-primary);\n  --primary: var(--dsw-alias-button-primary-fill);\n  --primary-hover: var(--dsw-alias-button-primary-hover);\n  --on-primary: var(--dsw-alias-label-primary-inverted);\n  --hover: var(--dsw-alias-button-ghost-active-fill);\n  --hover-strong: var(--dsw-alias-button-ghost-active-hover);\n  --good: var(--dsw-alias-state-success-primary);\n  --warn: var(--dsw-alias-state-warn-primary);\n  --danger: var(--dsw-alias-state-error-primary);\n  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--base));\n  --good-soft: color-mix(in srgb, var(--good) 10%, var(--base));\n  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--base));\n  --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--base));\n  container: dmr / inline-size;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  width: 100%;\n  color: var(--fg);\n  background: var(--base);\n  font: inherit;\n  font-size: 14px;\n  line-height: 1.55;\n  overflow-wrap: anywhere;\n}\n.dmr-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }\n.dmr-width { box-sizing: border-box; width: 100%; max-width: 1000px; margin: auto; padding-inline: clamp(20px, 4vw, 44px); }\n.dmr-center h1, .dmr-center h2 { margin: 0; color: var(--fg); font-weight: 600; line-height: 1.4; }\n.dmr-center h1 { font-size: 24px; letter-spacing: 0.01em; }\n.dmr-center h2 { font-size: 16px; }\n.dmr-center strong { font-weight: 600; }\n.dmr-center a { color: var(--accent); }\n.dmr-center p { margin: 0; }\n.dmr-center summary { cursor: pointer; font-weight: 500; }\n.dmr-center pre { box-sizing: border-box; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dmr-center progress { accent-color: var(--accent); }\n.dmr-hidden { display: none !important; }\n.dmr-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-top: max(28px, var(--dsh-frame-top-clearance, 0px)); padding-bottom: 16px; }\n.dmr-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }\n.dmr-brand-mark { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--dsw-radius-md); color: var(--accent); background: var(--accent-soft); }\n.dmr-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-brand-copy .dmr-sub { font-size: 13px; }\n.dmr-tabs { display: flex; gap: 26px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }\n.dmr-tabs button { appearance: none; flex: none; padding: 8px 0 11px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; white-space: nowrap; transition: color 0.12s, border-color 0.12s; }\n.dmr-tabs button[aria-current='page'] { border-color: var(--accent); color: var(--fg); font-weight: 600; }\n.dmr-tabs button:disabled { opacity: 0.5; cursor: default; }\n.dmr-content { display: block; box-sizing: border-box; min-width: 0; margin: 0; padding: 22px 0 36px; border: 0; }\n.dmr-stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }\n.dmr-stack > .dmr-heading:not(:first-child) { margin-top: 6px; }\n.dmr-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }\n.dmr-row, .dmr-wrap, .dmr-btn { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dmr-wrap { flex-wrap: wrap; }\n.dmr-row > svg, .dmr-wrap > svg, .dmr-line > svg, .dmr-btn > svg { flex: none; }\n.dmr-row > svg { color: var(--muted); }\n.dmr-sub { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.55; }\n.dmr-description { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dmr-description > .dmr-sub { font-size: 12px; }\n.dmr-card, .dmr-list { box-sizing: border-box; min-width: 0; padding: 20px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-lg); background: var(--card); }\n.dmr-list { padding: 0; overflow: hidden; }\n.dmr-list:empty { display: none; }\n.dmr-line { appearance: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 14px 18px; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-line + .dmr-line { border-top: 1px solid var(--line); }\n.dmr-line > .dmr-description { flex: 1 1 120px; }\n.dmr-line > strong, .dmr-line > .dmr-sub { flex: 1 1 auto; min-width: 0; }\n.dmr-line > svg { color: var(--muted); }\n.dmr-line > svg:last-child { color: var(--subtle); }\n.dmr-stat { appearance: none; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: background-color 0.12s; }\n.dmr-stat > .dmr-sub { font-size: 12px; }\n.dmr-stat strong { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.3; }\n.dmr-stats .dmr-row { justify-content: space-between; }\n.dmr-btn { appearance: none; justify-content: center; flex-shrink: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; transition: background-color 0.12s, border-color 0.12s, color 0.12s; }\n.dmr-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }\n.dmr-btn.quiet, .dmr-btn.link { border-color: transparent; background: transparent; }\n.dmr-btn.quiet { color: var(--muted); }\n.dmr-btn.link { padding: 4px 6px; color: var(--accent); }\n.dmr-btn.quiet, .dmr-btn.link { min-height: 30px; }\n.dmr-btn:disabled, .dmr-segments button:disabled, .dmr-input:disabled, .dmr-line:disabled, .dmr-stat:disabled { opacity: 0.5; cursor: default; }\n.dmr-center :is(.dmr-btn, .dmr-input, .dmr-line, .dmr-stat, .dmr-tabs button, .dmr-segments button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }\n.dmr-callout { box-sizing: border-box; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); color: var(--fg); font-size: 13px; }\n.dmr-callout.info { border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); background: var(--accent-soft); }\n.dmr-callout.good { border-color: color-mix(in srgb, var(--good) 24%, var(--line)); background: var(--good-soft); }\n.dmr-callout.warn { border-color: color-mix(in srgb, var(--warn) 28%, var(--line)); background: var(--warn-soft); }\n.dmr-callout.dmr-stack { gap: 10px; }\n.dmr-badge { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }\n.dmr-badge.good, .dmr-badge.warn, .dmr-badge.blue { color: var(--fg); background: var(--hover); }\n.dmr-badge.good { background: var(--good-soft); }\n.dmr-badge.warn { background: var(--warn-soft); }\n.dmr-badge.blue { background: var(--accent-soft); }\n.dmr-badge.good::before, .dmr-badge.warn::before, .dmr-badge.blue::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }\n.dmr-badge.good::before { background: var(--good); }\n.dmr-badge.warn::before { background: var(--warn); }\n.dmr-badge.blue::before { background: var(--accent); }\n.dmr-summary { display: flex; flex-direction: column; gap: 16px; background: linear-gradient(115deg, var(--accent-soft), var(--card) 72%); }\n.dmr-summary-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-summary-copy { flex: 1 1 280px; gap: 10px; }\n.dmr-summary-copy .dmr-heading { justify-content: flex-start; }\n.dmr-summary-copy strong { font-size: 16px; }\n.dmr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); }\n.dmr-stats .dmr-sub { font-size: 12px; }\n.dmr-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr); gap: 12px; }\n.dmr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }\n.dmr-field-label { font-weight: 500; }\n.dmr-input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-sm); background: var(--base); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.45; text-overflow: ellipsis; }\n.dmr-input::placeholder { color: var(--subtle); }\ntextarea.dmr-input { min-height: 104px; height: auto; resize: vertical; }\n.dmr-segments { display: flex; gap: 4px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--hover); overflow-x: auto; }\n.dmr-segments button { appearance: none; flex: none; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; transition: background-color 0.12s, color 0.12s; }\n.dmr-segments button[aria-pressed='true'] { border-color: var(--line); background: var(--base); color: var(--fg); font-weight: 600; }\n.dmr-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 64px; padding: 20px; border: 1px solid var(--line); border-radius: var(--dsw-radius-md); background: radial-gradient(var(--line) 0.85px, transparent 0.95px) 0 0 / 15px 15px, var(--base); }\n.dmr-node { position: relative; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: var(--dsw-radius-md); background: var(--card); }\n.dmr-node.primary { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }\n.dmr-node.primary > .dmr-row svg { color: var(--accent); }\n.dmr-node.optional { border-style: dashed; }\n.dmr-node > .dmr-row { flex-wrap: wrap; }\n.dmr-node > strong { font-size: 16px; }\n.dmr-branches { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dmr-branches .dmr-node::before, .dmr-flow:not(.single) .dmr-node.primary::after { content: ''; position: absolute; right: 100%; top: 50%; width: 33px; border-top: 1.5px solid var(--accent); }\n.dmr-flow:not(.single) .dmr-node.primary::after { right: auto; left: 100%; }\n.dmr-branches .dmr-node:not(:only-child)::after { content: ''; position: absolute; right: calc(100% + 32px); top: -8px; bottom: -8px; border-left: 1.5px solid var(--accent); }\n.dmr-branches .dmr-node:first-child::after { top: 50%; }\n.dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n.dmr-fact { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); gap: 16px; align-items: baseline; }\n.dmr-center details > .dmr-stack { margin-top: 14px; }\n.dmr-migration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dmr-migration-row > .dmr-description { flex: 1 1 300px; }\n.dmr-empty { align-items: center; padding: 44px 20px; text-align: center; }\n.dmr-empty progress { width: 240px; max-width: 100%; }\n.dmr-center > .dmr-hidden { display: none; }\n.dmr-footer { flex: none; max-height: 48%; overflow: auto; border-top: 1px solid var(--line); background: var(--base); }\n.dmr-footer .dmr-width { display: flex; flex-direction: column; gap: 10px; padding-block: 12px; }\n.dmr-busy { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }\n.dmr-busy progress { flex: 1; height: 4px; }\n.dmr-feedback { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }\n.dmr-feedback > span { flex: 1; min-width: 0; white-space: pre-line; }\n.dmr-feedback.good { background: var(--good-soft); }\n.dmr-feedback.warn { background: var(--warn-soft); }\n.dmr-feedback .dmr-btn { min-height: 24px; padding-block: 0; }\n.dmr-confirm { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--dsw-radius-md); background: var(--accent-soft); }\n.dmr-confirm > .dmr-description { flex: 1 1 300px; gap: 4px; }\n.dmr-confirm > .dmr-wrap { justify-content: flex-end; }\n.dmr-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }\n.dmr-actions-status { display: flex; flex-direction: column; flex: 1 1 280px; gap: 6px; min-width: 0; }\n.dmr-actions > .dmr-wrap { flex: 1 1 auto; justify-content: flex-end; }\n.dmr-native { min-width: 0; max-width: 100%; }\n.dmr-details-body { gap: 14px; }\n@media (hover: hover) {\n  .dmr-btn:not(:disabled):hover, .dmr-line:hover, .dmr-stat:hover, .dmr-segments button:hover { background-color: var(--hover); }\n  .dmr-btn.primary:not(:disabled):hover { border-color: var(--primary-hover); background-color: var(--primary-hover); }\n  .dmr-btn.quiet:not(:disabled):hover, .dmr-btn.link:not(:disabled):hover { background-color: var(--hover); color: var(--fg); }\n  .dmr-tabs button:hover { color: var(--fg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .dmr-center *, .dmr-center *::before, .dmr-center *::after { transition: none !important; }\n}\n@container dmr (max-width: 700px) {\n  .dmr-width { padding-inline: 16px; }\n  .dmr-center h1 { font-size: 21px; }\n  .dmr-fields { grid-template-columns: 1fr; }\n  .dmr-tabs { gap: 18px; }\n  .dmr-card, .dmr-summary { padding: 14px; }\n  .dmr-list { padding: 0; }\n  .dmr-flow { grid-template-columns: 1fr; gap: 18px; padding: 14px; }\n  .dmr-branches { padding-left: 20px; }\n  .dmr-branches .dmr-node::before { width: 11px; }\n  .dmr-branches .dmr-node:not(:only-child)::after, .dmr-branches .dmr-node:only-child::after { content: ''; position: absolute; right: calc(100% + 10px); border-left: 1.5px solid var(--accent); }\n  .dmr-flow .dmr-branches .dmr-node:first-child::after { top: -20px; }\n  .dmr-flow .dmr-branches .dmr-node:last-child::after { bottom: 50%; }\n  .dmr-flow:not(.single) .dmr-node.primary::after { display: none; }\n  .dmr-stat { padding: 4px; }\n  .dmr-stat svg { display: none; }\n  .dmr-stat strong { font-size: 18px; }\n  .dmr-stats .dmr-sub { font-size: 12px; }\n  .dmr-line { padding: 12px; gap: 8px; }\n  .dmr-line > svg:first-child { display: none; }\n  .dmr-heading { gap: 8px; }\n  .dmr-wrap { gap: 6px; }\n  .dmr-fact { grid-template-columns: 1fr; gap: 4px; }\n  .dmr-actions { align-items: stretch; }\n  .dmr-actions > .dmr-wrap { justify-content: flex-start; }\n  .dmr-confirm { padding: 12px; }\n  .dmr-confirm > .dmr-wrap { justify-content: flex-start; }\n  .dmr-migration-row { align-items: flex-start; }\n}\n@container dmr (max-width: 470px) {\n  .dmr-center h1 { font-size: 20px; }\n  .dmr-header { padding-bottom: 8px; }\n  .dmr-content { padding-top: 16px; }\n  .dmr-tabs { gap: 14px; font-size: 13px; }\n  .dmr-btn { padding-inline: 9px; }\n  .dmr-branches { padding-left: 12px; }\n  .dmr-line { flex-wrap: wrap; }\n  .dmr-line > .dmr-description:first-of-type { flex-basis: 100%; }\n  .dmr-stats { gap: 0; }\n  .dmr-stats .dmr-sub { font-size: 11px; }\n  .dmr-stats strong { font-size: 16px; }\n  .dmr-confirm > .dmr-wrap, .dmr-actions > .dmr-wrap { width: 100%; }\n}\n@media (pointer: coarse) { .dmr-input { font-size: 16px; } }\n"
+    const icons = {
+      cluster: 'M9 4a3 3 0 1 0 6 0a3 3 0 1 0-6 0M2 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M16 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 7v2q0 3-3 3H7q-2 0-2 2v2m7-7q0 3 3 3h2q2 0 2 2v2',
+      back: 'M20 12H4m7-7-7 7 7 7',
+      refresh: 'M20 9a8.4 8.4 0 1 0 0 6M20 3v6h-6',
+      next: 'm9 5 7 7-7 7',
+      check: 'm5 12 5 5L20 6',
+      plus: 'M5 12h14M12 5v14',
+      shield: 'M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM8 11l3 3 5-5',
+      layers: 'm2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
+      pulse: 'M2 12h5l3-8 4 16 3-8h5',
+      run: 'm6 4 13 8-13 8z',
+      edit: 'm4 16 12-12q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4',
+      undo: 'M4 11h10a6 6 0 0 1 0 12M10 5l-6 6 6 6',
+      external: 'M14 4h6v6m0-6L9 15M9 5H4v15h15v-5',
+      download: 'M12 3v12m0 0 4-4m-4 4-4-4M4 20h16',
+      upload: 'M12 16V4m0 0 4 4m-4-4-4 4M4 20h16',
+      alert: 'M12 3 2.5 20h19zM12 9v5m0 3v.5',
+      save: 'M5 3h11l3 3v15H5zM8 3v6h8V3M8 21v-7h8v7',
+    }
+    const glyph = (name, size = 16, stroke = 1.7) => h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: stroke, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: icons[name] }))
+    const box = (cls, ...items) => h('div', { className: cls }, ...items)
+    const row = (...items) => box('dmr-row', ...items)
+    const wrap = (...items) => box('dmr-wrap', ...items)
+    const sub = (...items) => h('span', { className: 'dmr-sub' }, ...items)
+    const strong = (...items) => h('strong', null, ...items)
+    const badge = (s, tone = '') => h('span', { className: 'dmr-badge' + (tone ? ' ' + tone : '') }, s)
+    const btn = (s, onClick, opts = {}) => h('button', { type: 'button', onClick, className: 'dmr-btn' + (opts.kind ? ' ' + opts.kind : ''), disabled: !!opts.disabled, title: opts.title, 'aria-label': opts.ariaLabel, autoFocus: !!opts.autoFocus }, opts.icon && glyph(opts.icon, 15), h('span', null, s))
+    const heading = (title, right) => box('dmr-heading', h('h2', null, title), right)
+    const field = (label, control, hint) => h('label', { className: 'dmr-field' }, h('span', { className: 'dmr-field-label' }, label), control, hint && h('span', { className: 'dmr-sub' }, hint))
+    const input = (value, change, extra = {}) => h('input', { className: 'dmr-input', autoComplete: 'off', spellCheck: false, value: value || '', onChange: e => change(e.target.value), ...extra })
+    const select = (value, list, change, extra = {}) => h('select', { className: 'dmr-input', value: value || '', onChange: e => change(e.target.value), ...extra }, list.map(([v, s]) => h('option', { key: v, value: v }, s)))
+    const segments = (choices, value, change, label) => h('div', { className: 'dmr-segments', role: 'group', 'aria-label': label }, ...choices.map(([id, text]) => h('button', { type: 'button', key: id, 'aria-pressed': id === value, onClick: () => change(id) }, text)))
+    const nonempty = (o, k, v) => { if (v) o[k] = v; else delete o[k] }
+    const effortKeys = { off: 'effort.off', none: 'effort.none', minimal: 'effort.minimal', low: 'effort.low', medium: 'effort.medium', high: 'effort.high', xhigh: 'effort.xhigh', max: 'effort.max' }
+    const effortName = (id, t) => effortKeys[id] ? t(effortKeys[id]) : id
+    const effortsLabel = (id, t) => id ? effortName(id, t) + ' · ' + id : t('flow.adapterDefault')
+    const routeText = (r, t) => r ? [r.provider, r.model, r.reasoningEffort ? effortName(r.reasoningEffort, t) + ' · ' + r.reasoningEffort : t('flow.adapterDefault')].join(' / ') : t('route.empty')
+    const sameRoute = (a, b) => !!a && !!b && a.provider === b.provider && a.model === b.model && (!a.reasoningEffort || a.reasoningEffort === b.reasoningEffort)
+    const warningText = item => typeof item === 'string' ? item : item && item.message ? String(item.message) : JSON.stringify(item)
+    const UI = {
+      zh: {
+        title: '模型协作中心 · Relay',
+        subtitle: '管理当前 DSH Profile 的模型别名、协作模式与运行状态。',
+        'nav.overview': '概览', 'nav.models': '模型与账号', 'nav.modes': '协作模式', 'nav.diagnostics': '运行诊断',
+        'storage.profile': 'DSH Profile 独立存储', 'storage.unknown': '存储位置未确认', 'storage.readOnly': '当前存储只读',
+        'action.refresh': '刷新', 'action.back': '返回会话', 'action.retry': '重试', 'action.close': '关闭', 'action.cancel': '取消',
+        'action.undo': '撤销上次更改', 'action.discard': '放弃修改', 'action.validate': '校验草稿', 'action.saveDraft': '保存草稿', 'action.apply': '保存并应用',
+        'action.import': '导入旧版 JSON', 'action.export': '导出已验证 JSON', 'action.addAlias': '新增别名', 'action.addMode': '新建模式',
+        'action.manageModels': '模型管理', 'action.openDiagnostics': '运行诊断', 'action.editBindings': '编辑绑定', 'action.manageProviders': '管理 API、密钥与账号',
+        'action.test': '测试连接', 'action.confirmTest': '确认测试', 'action.submitAuth': '提交授权信息', 'action.openAuth': '打开提供商授权页 ↗',
+        'action.login': '登录 {name}', 'action.cancelLogin': '取消登录', 'action.refreshStatus': '刷新状态', 'action.copyAlias': '从当前别名复制', 'action.createMode': '创建模式',
+        'summary.dirty.title': '草稿有未保存修改',
+        'summary.dirty.body': '以下修改仅存在于当前页面。先校验草稿，再选择保存草稿或保存并应用。未保存草稿只保留在此页面。',
+        'summary.dirty.validated': '当前草稿已通过校验。保存草稿只会暂存；保存并应用后，请新建会话并选择接力预设。',
+        'summary.active.title': '已应用正在运行', 'summary.active.body': '当前已应用版本正在运行。新建会话并选择接力预设即可使用；已有会话保留原绑定。',
+        'summary.startupFailed.title': '已保存，但启动失败', 'summary.startupFailed.body': '当前配置已记录为已应用，但运行中的接力预设没有启动。请查看运行诊断；修复后重新校验并保存并应用。已有会话保留原绑定。',
+        'summary.oldRunning.title': '旧版仍在运行', 'summary.oldRunning.body': '当前草稿尚未应用，正在运行的是上一份已应用版本。校验并保存并应用后，请新建会话并选择接力预设；已有会话保留原绑定。',
+        'summary.draftRunning.title': '草稿版本正在运行，但尚未记录为已应用', 'summary.draftRunning.body': '请查看运行诊断，并重新校验、保存并应用以记录此版本；已有会话保留原绑定。',
+        'summary.pending.title': '当前配置尚未应用', 'summary.pending.body': '保存并应用后，新建会话并选择接力预设；已有会话保留原绑定。',
+        'summary.readOnly': '当前 DSH Profile 存储不可写。仍可查看配置和运行诊断，但无法保存、应用或撤销。',
+        'runtime.foreign': '检测到外部接力注册。现有外部预设会保留，本插件不会自动接管；你仍可编辑并保存草稿。请等待现有任务结束，由你本人停用旧插件后，再回到这里校验并保存并应用。',
+        'summary.stat.providers': '绑定提供商已注册', 'summary.stat.models': '模型别名', 'summary.stat.modes': '协作模式',
+        'status.dirty': '草稿未保存', 'status.validated': '草稿已校验', 'status.applied': '已应用正在运行', 'status.startupFailed': '已保存但启动失败', 'status.oldRunning': '旧版运行', 'status.draftRunning': '草稿版本运行中', 'status.foreign': '外部注册保留', 'status.savedPending': '草稿已保存，尚未应用', 'status.readOnly': '只读',
+        'tabs.aliases': '模型别名', 'tabs.providers': '提供商与账号', 'heading.chooseModel': '选择模型',
+        'section.flow': '角色分工', 'section.aliases': '模型别名', 'section.migration': '导入与导出',
+        'overview.modeAria': '选择协作模式', 'overview.noModes': '当前没有可预览的协作模式。', 'overview.noModels': '当前没有模型别名。', 'overview.unregistered': '有 {count} 个绑定提供商尚未注册。无需先处理默认示例：请打开模型管理，选择已注册的提供商与可用模型，或在“提供商与账号”中完成原生接入后再校验草稿。', 'overview.configureModels': '配置模型',
+        'migration.importTitle': '导入旧版 relay.json', 'migration.importDesc': '仅作为草稿预览，不会写入、测试或应用。文件中的凭据字段会被拒绝。',
+        'migration.exportTitle': '导出已验证草稿', 'migration.exportDesc': '只导出通过校验且未再修改的当前草稿；不包含 API 密钥、账号授权或提供商状态。',
+        'import.previewTitle': '已导入为草稿预览', 'import.previewText': '来自 {name} 的草稿尚未保存、尚未应用：{models} 个模型别名，{modes} 个模式。请先校验草稿。',
+        'import.fileAria': '选择旧版 relay.json 文件', 'import.reading': '正在读取所选文件…',
+        'export.needValidate': '请先校验当前草稿，校验通过后才能导出。', 'export.stale': '草稿或版本已变化，请重新校验后再导出。', 'export.done': '已生成已验证草稿的 JSON 下载。', 'export.failed': '无法生成下载，请检查浏览器是否允许本地文件下载。',
+        'primary.lead': '只读分析', 'primary.execute': '主执行', 'primary.review': '只读审阅',
+        'slot.executor': '主执行', 'slot.helper': '轻量执行', 'slot.reviewer': '独立审阅',
+        'primaryBadge': '主代理', 'flow.off': '不启用', 'flow.optional': '可选角色', 'flow.aliasLabel': '{title}的模型别名',
+        'flow.reviewOnly': '只读审阅禁止派工、写入和运行命令。', 'flow.direct': '此模式由主代理直接完成任务。', 'flow.adapterDefault': '适配器默认',
+        'effort.off': '关闭', 'effort.none': '无', 'effort.minimal': '最低', 'effort.low': '低', 'effort.medium': '中', 'effort.high': '高', 'effort.xhigh': '超高', 'effort.max': '最高',
+        'route.empty': '暂无记录',
+        'mode.role.lead': '主代理只读，必须绑定主执行。只允许向已配置的角色派工。',
+        'mode.role.execute': '主代理可执行任务，仍受当前沙箱、审批和配额策略约束。',
+        'mode.role.review': '只允许读取和检索，禁用所有执行及派工工具。',
+        'mode.nameLabel': '预设名称', 'mode.extra': '补充要求', 'mode.currentInstruction': '当前模式补充要求', 'mode.allInstruction': '所有模式补充要求', 'mode.instructionHint': '补充要求不会放宽工具权限。请勿输入密钥或令牌。',
+        'mode.roleLabel': '主代理权限 · 创建后固定', 'mode.note': '调整角色绑定后先校验草稿。独立审阅始终只读；保存并应用后，新建会话使用新绑定，已有会话保留原来的预设版本。',
+        'add.aliasLabel': '新别名', 'add.aliasPlaceholder': '字母开头，可用数字、下划线和短横线', 'add.modeLabel': '模式 ID', 'add.modePlaceholder': '小写字母或数字，可用短横线连接', 'add.reserved': '这个名称已保留。', 'add.exists': '名称已存在。', 'add.invalid': '名称格式无效，请按输入框提示填写。',
+        'aliases.usedByModes': '使用此别名的模式', 'aliases.notBound': '尚未绑定，前往协作模式选择角色。', 'aliases.needProvider': '找不到模型或需要新地址？', 'aliases.empty': '当前没有模型别名。请新增别名，或从旧版 JSON 导入草稿。',
+        'field.provider': '提供商', 'field.modelId': '模型 ID', 'field.effort': '推理强度', 'field.catalog': '从提供商目录选择', 'field.currentMode': '当前模式', 'field.allModes': '所有模式',
+        'provider.registered': '已注册', 'provider.unregistered': '未注册', 'provider.configError': '配置异常',
+        'provider.effortUnconfirmed': '未确认',
+        'model.catalogPlaceholder': '选择模型以填入 ID', 'model.confirmTitle': '发送一次模型请求？', 'model.confirmBody': '仅发送“Reply OK.”，最多生成 32 个令牌。会消耗额度，不发送会话内容。', 'model.testBadge': '连接成功 · {ms} ms', 'model.testSuccess': '{name} 的模型已响应，耗时 {ms} 毫秒。', 'model.testDisabled': '需要模型 ID 和已注册的提供商。', 'model.providerUnregistered': '此提供商尚未注册，模型目录与连接测试暂不可用。请切换到已注册的提供商，或从下方进入“提供商与账号”完成 DSH 原生接入；修改后再校验草稿。',
+        'accounts.heading': '账号与提供商', 'accounts.statusLabel': '查看接入状态',
+        'accounts.note': '下方使用 DSH 原生设置，修改会影响共用该提供商的所有会话。添加自定义模型 API 时选择协议并填写 Base URL、模型 ID 与密钥。凭据由 DSH 保管。完成后刷新状态，再绑定别名。',
+        'accounts.loginDeepSeek': '登录 DeepSeek 账号', 'accounts.loginHelp': '登录完成后刷新状态。账号路由由 DSH 管理，不支持自定义地址。', 'accounts.loginUnavailable': '当前 DSH 没有可用的账号登录入口。', 'accounts.noSignIn': '当前 DSH 未提供账号登录服务，可直接使用下方原生设置。', 'accounts.none': '当前没有可读取的提供商状态。', 'native.missing': '当前 DSH 未加载模型设置，无法在这里编辑提供商。',
+        'oauth.notAvailable': '此提供商未开放账号登录。可用的 API 接入方式见下方原生设置。', 'oauth.override': '该路由优先使用 API 密钥。账号授权不会覆盖现有密钥。', 'oauth.waiting': '等待授权', 'oauth.progressAria': '等待授权', 'oauth.open': '打开提供商授权页 ↗', 'oauth.submit': '提交授权信息', 'oauth.saved': '授权已保存。请检查提供商注册和密钥覆盖状态。', 'oauth.cancelled': '已取消登录。', 'oauth.incomplete': '授权未完成，请重新登录。',
+        'diag.currentSession': '当前会话', 'diag.localBadge': '本地读取', 'diag.noSession': '当前没有可读取的活动会话。打开一个会话后刷新。', 'diag.noPreset': '未选择预设', 'diag.retained': '沿用旧版本', 'diag.matches': '请求与保存配置一致', 'diag.differs': '请求与保存配置不同',
+        'diag.savedPrimary': '已保存草稿的主模型', 'diag.expected': '会话绑定目标', 'diag.actual': '当前选择', 'diag.header': '最近请求头', 'diag.headerNote': '请求头反映最近一次准备的调用。手动选择、独立配额守卫和旧会话可能让实际路由发生变化。',
+        'diag.viewDetails': '查看运行详情', 'diag.noDetails': '当前没有可用的运行详情。',
+        'diag.application': '应用与注册状态', 'diag.storage': '配置存储', 'diag.storageProfile': '当前 DSH Profile（独立存储）', 'diag.storageUnknown': '未确认（需要更新后端）', 'diag.runtime': '运行中的版本', 'diag.runtime.applied': '已应用版本正在运行', 'diag.runtime.draft': '草稿版本正在运行（尚未记录为已应用）', 'diag.runtime.oldApplied': '上一份已应用版本仍在运行；当前草稿尚未应用', 'diag.runtime.none': '当前没有运行中的接力预设', 'diag.runtime.startupFailed': '已保存但启动失败；已应用版本未在运行', 'diag.noPresets': '尚未注册接力预设。保存并应用后，新建会话可选择协作模式。', 'diag.cleanupNote': '应用只注册此插件管理的接力预设。停用或卸载只释放本插件自己的运行时注册；当前 Profile 中保存的草稿、已应用配置与历史仍保留，同一 Profile 再次启用时恢复上次已应用的版本。', 'diag.boundProviders': '绑定提供商',
+        'save.needDirty': '没有需要保存的草稿修改。', 'save.readOnly': '当前 DSH Profile 存储不可写。', 'apply.needValidate': '请先校验当前草稿，再保存并应用。', 'apply.readOnly': '当前 DSH Profile 存储不可写。',  'apply.noChanges': '当前配置已应用，没有需要应用的更改。', 'undo.none': '没有可撤销的历史。', 'undo.readOnly': '当前 DSH Profile 存储不可写。',
+        'footer.persistNote': '保存草稿只写入当前 Profile，不改变运行中的路由。保存并应用不会自动测试模型或开始授权。', 'footer.applyHint': '保存并应用会更新此插件管理的接力预设，并使新会话可选择它们。',
+        'busy.read': '正在读取配置', 'busy.validate': '正在校验配置、模型目录与推理强度', 'busy.saveDraft': '正在保存草稿', 'busy.apply': '正在保存并应用', 'busy.undo': '正在撤销并重新应用', 'busy.test': '正在测试连接', 'busy.import': '正在读取所选文件',
+        'msg.validationPassed': '校验通过。现在可以导出已验证草稿；确认后可保存并应用。', 'msg.validationFailed': '校验发现 {count} 个问题：', 'msg.draftSaved': '草稿已保存到当前 Profile，尚未应用。新会话不会使用未应用的草稿。', 'msg.appliedWithNewSession': '已保存并应用。请新建会话并选择接力预设；已有会话保留原绑定。', 'msg.undoneWithNewSession': '已撤销并应用上一版本。请新建会话并选择接力预设；已有会话保留原绑定。', 'msg.savedNotApplied': '配置已保存，但尚未应用。请查看运行诊断。', 'msg.draftSavedApplied': '草稿已保存；当前已应用版本正在运行。', 'msg.startupFailed': '配置已保存，但接力预设启动失败或未在运行。请查看运行诊断，修复后重新校验并保存并应用。',
+        'msg.externalChanged': '配置已被其他页面或操作更新。请先保存草稿，或放弃修改后刷新。', 'msg.sessionChanged': '活动会话已变化；未保存的草稿仍然保留。需要最新诊断时请先保存或放弃草稿后刷新。', 'msg.imported': '已载入为草稿预览，尚未保存或应用。请校验草稿。', 'msg.discarded': '已放弃未保存的修改。',
+        'confirm.apply.title': '保存并应用当前配置？', 'confirm.apply.body': '将保存草稿并更新本插件管理的接力预设。已在运行的会话保留原绑定；请新建会话选择接力预设。此操作不会发送测试请求。', 'confirm.apply.button': '确认保存并应用',
+        'confirm.undo.title': '撤销最近一次配置变更？', 'confirm.undo.body': '将恢复上一版本并尝试重新应用。仅影响本插件的配置与注册；现有会话保留原绑定。', 'confirm.undo.button': '确认撤销',
+        'confirm.discard.title': '放弃未保存的修改？', 'confirm.discard.body': '草稿将恢复为当前 Profile 中已保存的配置。', 'confirm.discard.button': '放弃修改',
+        'confirm.refresh.title': '刷新并放弃未保存的修改？', 'confirm.refresh.body': '将重新读取当前 Profile，并丢弃页面里的草稿。', 'confirm.refresh.button': '刷新并放弃',
+        'confirm.exit.title': '离开并放弃未保存的修改？', 'confirm.exit.body': '保存草稿后才能保留这些修改。返回会话会丢弃当前草稿。', 'confirm.exit.button': '离开并放弃',
+        'confirm.import.title': '导入会替换当前草稿，是否继续？', 'confirm.import.body': '所选旧版 JSON 只作为新的草稿预览，不会自动保存、测试或应用。', 'confirm.import.button': '选择文件',
+        'error.connect': '无法连接模型协作中心。请检查当前 DSH 页面与插件状态。', 'error.unknown': '操作失败，请稍后重试。', 'error.loadTitle': '无法读取配置', 'error.loadBody': '请检查插件状态和当前页面权限，然后重试。', 'error.importRead': '无法读取所选文件。',
+        'import.error.tooLarge': '文件超过 {max} KB 的导入上限。', 'import.error.invalidJson': '文件不是有效的 JSON。', 'import.error.invalidShape': '文件不是可识别的接力配置草稿。', 'import.error.invalidVersion': '仅支持 version 为 1 的旧版 relay.json。', 'import.error.invalidType': '配置项类型无效：{path}。', 'import.error.missingKey': '缺少必填配置项：{path}。', 'import.error.missingModels': '配置至少需要一个模型别名。', 'import.error.missingModes': '配置至少需要一个协作模式。', 'import.error.limitExceeded': '内容超过允许的长度或数量上限（最多 {max}）。', 'import.error.invalidAlias': '模型别名格式无效：{path}。', 'import.error.invalidModeId': '模式 ID 格式无效或使用了保留名称：{path}。', 'import.error.invalidValue': '配置值无效：{path}。', 'import.error.danglingReference': '存在指向未知模型别名的绑定：{path}。', 'import.error.missingExecutor': '主代理为 lead 的模式必须绑定主执行。', 'import.error.reviewDelegation': '只读审阅模式不能配置派工对象。', 'import.error.credentials': '文件中包含疑似凭据或凭据字段，已拒绝导入。请在 DSH 的模型设置中管理密钥和账号授权。', 'import.error.unknownKey': '包含不支持的字段：{field}。', 'import.error.unverified': '只有通过校验且未再修改的当前草稿可以导出，请重新校验。',
+      },
+      en: {
+        title: 'Model Relay',
+        subtitle: 'Manage model aliases, collaboration modes, and runtime status for the current DSH profile.',
+        'nav.overview': 'Overview', 'nav.models': 'Models & accounts', 'nav.modes': 'Modes', 'nav.diagnostics': 'Diagnostics',
+        'storage.profile': 'Stored in the DSH profile', 'storage.unknown': 'Storage location not confirmed', 'storage.readOnly': 'Current storage is read-only',
+        'action.refresh': 'Refresh', 'action.back': 'Back to chat', 'action.retry': 'Retry', 'action.close': 'Close', 'action.cancel': 'Cancel',
+        'action.undo': 'Undo last change', 'action.discard': 'Discard changes', 'action.validate': 'Validate draft', 'action.saveDraft': 'Save draft', 'action.apply': 'Save & apply',
+        'action.import': 'Import legacy JSON', 'action.export': 'Export validated JSON', 'action.addAlias': 'Add alias', 'action.addMode': 'New mode',
+        'action.manageModels': 'Manage models', 'action.openDiagnostics': 'View diagnostics', 'action.editBindings': 'Edit bindings', 'action.manageProviders': 'Manage APIs, keys & accounts',
+        'action.test': 'Test connection', 'action.confirmTest': 'Confirm test', 'action.submitAuth': 'Submit authorization', 'action.openAuth': 'Open provider authorization page ↗',
+        'action.login': 'Sign in to {name}', 'action.cancelLogin': 'Cancel sign-in', 'action.refreshStatus': 'Refresh status', 'action.copyAlias': 'Copy from current alias', 'action.createMode': 'Create mode',
+        'summary.dirty.title': 'Draft has unsaved changes',
+        'summary.dirty.body': 'These changes exist only on this page. Validate the draft, then choose Save draft or Save & apply. An unsaved draft stays only on this page.',
+        'summary.dirty.validated': 'The current draft passed validation. Save draft only stages it; after Save & apply, start a new session and choose a relay preset.',
+        'summary.active.title': 'Applied and running', 'summary.active.body': 'The applied version is running. Start a new session and choose a relay preset to use it; existing sessions keep their bindings.',
+        'summary.startupFailed.title': 'Saved, but failed to start', 'summary.startupFailed.body': 'The current configuration is recorded as applied, but its relay presets are not running. Check diagnostics, then validate and Save & apply again after fixing the issue. Existing sessions keep their bindings.',
+        'summary.oldRunning.title': 'The previous version is still running', 'summary.oldRunning.body': 'The current draft is not applied; the previous applied version is still running. Validate and Save & apply, then start a new session and choose a relay preset; existing sessions keep their bindings.',
+        'summary.draftRunning.title': 'The draft version is running, but not recorded as applied', 'summary.draftRunning.body': 'Check diagnostics and validate and Save & apply again to record this version; existing sessions keep their bindings.',
+        'summary.pending.title': 'Current configuration is not applied', 'summary.pending.body': 'After Save & apply, start a new session and choose a relay preset; existing sessions keep their bindings.',
+        'summary.readOnly': 'The current DSH profile storage is not writable. You can inspect configuration and diagnostics, but cannot save, apply, or undo.',
+        'runtime.foreign': 'An external relay registration was detected. Existing external presets are preserved and this plugin will not take over automatically; you can still edit and save drafts. Wait for current tasks to finish, then disable the old plugin yourself before returning here to validate and Save & apply.',
+        'summary.stat.providers': 'Registered bound providers', 'summary.stat.models': 'Model aliases', 'summary.stat.modes': 'Collaboration modes',
+        'status.dirty': 'Draft unsaved', 'status.validated': 'Draft validated', 'status.applied': 'Applied and running', 'status.startupFailed': 'Saved but failed to start', 'status.oldRunning': 'Previous version running', 'status.draftRunning': 'Draft version running', 'status.foreign': 'External registration preserved', 'status.savedPending': 'Draft saved, not applied', 'status.readOnly': 'Read-only',
+        'tabs.aliases': 'Model aliases', 'tabs.providers': 'Providers & accounts', 'heading.chooseModel': 'Choose a model',
+        'section.flow': 'Role assignments', 'section.aliases': 'Model aliases', 'section.migration': 'Import and export',
+        'overview.modeAria': 'Choose a collaboration mode', 'overview.noModes': 'There is no collaboration mode to preview.', 'overview.noModels': 'There are no model aliases yet.', 'overview.unregistered': '{count} bound provider(s) are not registered. You do not need to validate the default example first: open model management, choose a registered provider and available model, or finish native setup in Providers & accounts, then validate the draft.', 'overview.configureModels': 'Configure models',
+        'migration.importTitle': 'Import a legacy relay.json', 'migration.importDesc': 'Previewed as a draft only; it is never saved, tested, or applied automatically. Credential fields are rejected.',
+        'migration.exportTitle': 'Export a validated draft', 'migration.exportDesc': 'Only the current validated and unchanged draft is exported. API keys, account grants, and provider status are excluded.',
+        'import.previewTitle': 'Imported as a draft preview', 'import.previewText': 'The draft from {name} is neither saved nor applied: {models} model aliases and {modes} modes. Validate the draft first.',
+        'import.fileAria': 'Choose a legacy relay.json file', 'import.reading': 'Reading the selected file…',
+        'export.needValidate': 'Validate the current draft before exporting it.', 'export.stale': 'The draft or revision changed. Validate again before exporting.', 'export.done': 'Downloaded JSON for the validated draft.', 'export.failed': 'Could not create the download. Check whether the browser allows local file downloads.',
+        'primary.lead': 'Read-only planner', 'primary.execute': 'Primary executor', 'primary.review': 'Read-only reviewer',
+        'slot.executor': 'Executor', 'slot.helper': 'Helper', 'slot.reviewer': 'Reviewer',
+        'primaryBadge': 'Primary agent', 'flow.off': 'Disabled', 'flow.optional': 'Optional role', 'flow.aliasLabel': '{title} model alias',
+        'flow.reviewOnly': 'Read-only review cannot delegate, write, or run commands.', 'flow.direct': 'The primary agent completes work directly in this mode.', 'flow.adapterDefault': 'Adapter default',
+        'effort.off': 'Off', 'effort.none': 'None', 'effort.minimal': 'Minimal', 'effort.low': 'Low', 'effort.medium': 'Medium', 'effort.high': 'High', 'effort.xhigh': 'Extra high', 'effort.max': 'Max',
+        'route.empty': 'No record yet',
+        'mode.role.lead': 'The lead is read-only and requires an executor. It can delegate only to configured roles.',
+        'mode.role.execute': 'The primary agent can execute work within the current sandbox, approval, and quota policies.',
+        'mode.role.review': 'Read and search only; all execution and delegation tools are disabled.',
+        'mode.nameLabel': 'Preset name', 'mode.extra': 'Additional instructions', 'mode.currentInstruction': 'Instructions for this mode', 'mode.allInstruction': 'Instructions for all modes', 'mode.instructionHint': 'Additional instructions never relax tool permissions. Do not enter keys or tokens.',
+        'mode.roleLabel': 'Primary agent permissions · fixed after creation', 'mode.note': 'Validate the draft after changing role bindings. Independent review stays read-only. After Save & apply, new sessions use the new bindings while existing sessions keep their earlier preset version.',
+        'add.aliasLabel': 'New alias', 'add.aliasPlaceholder': 'Start with a letter; use letters, numbers, underscores, or hyphens', 'add.modeLabel': 'Mode ID', 'add.modePlaceholder': 'Lowercase letters or digits, joined by single hyphens', 'add.reserved': 'This name is reserved.', 'add.exists': 'That name already exists.', 'add.invalid': 'That name has an invalid format. Follow the hint in the field.',
+        'aliases.usedByModes': 'Modes using this alias', 'aliases.notBound': 'Not bound yet. Choose a role in Modes.', 'aliases.needProvider': 'Cannot find a model or need a new endpoint?', 'aliases.empty': 'There are no model aliases. Add one or import a legacy JSON draft.',
+        'field.provider': 'Provider', 'field.modelId': 'Model ID', 'field.effort': 'Reasoning effort', 'field.catalog': 'Choose from provider catalog', 'field.currentMode': 'Current mode', 'field.allModes': 'All modes',
+        'provider.registered': 'Registered', 'provider.unregistered': 'Not registered', 'provider.configError': 'Configuration error',
+        'provider.effortUnconfirmed': 'not confirmed',
+        'model.catalogPlaceholder': 'Choose a model to fill the ID', 'model.confirmTitle': 'Send one model request?', 'model.confirmBody': 'Sends only “Reply OK.” with at most 32 tokens. This consumes quota and sends no conversation content.', 'model.testBadge': 'Connected · {ms} ms', 'model.testSuccess': 'The model for {name} responded in {ms} ms.', 'model.testDisabled': 'A model ID and a registered provider are required.', 'model.providerUnregistered': 'This provider is not registered, so its model catalog and connection test are unavailable. Choose a registered provider, or open Providers & accounts below to finish native DSH setup; validate the draft after editing.',
+        'accounts.heading': 'Accounts & providers', 'accounts.statusLabel': 'View connection status',
+        'accounts.note': 'The native DSH settings below affect every session sharing this provider. To add a custom model API, choose its protocol and fill in Base URL, model ID, and key. DSH stores credentials. Refresh status when done, then bind an alias.',
+        'accounts.loginDeepSeek': 'Sign in to DeepSeek account', 'accounts.loginHelp': 'Refresh status after signing in. DSH manages account routing and does not support a custom endpoint for it.', 'accounts.loginUnavailable': 'This DSH has no account sign-in entry available.', 'accounts.noSignIn': 'This DSH does not provide account sign-in here. Use the native settings below.', 'accounts.none': 'No provider status is available.', 'native.missing': 'Model settings are not loaded in this DSH, so providers cannot be edited here.',
+        'oauth.notAvailable': 'This provider does not offer account sign-in. Use the native settings below for available API options.', 'oauth.override': 'This route prefers its API key. Account authorization will not override the existing key.', 'oauth.waiting': 'Waiting for authorization', 'oauth.progressAria': 'Waiting for authorization', 'oauth.open': 'Open provider authorization page ↗', 'oauth.submit': 'Submit authorization', 'oauth.saved': 'Authorization saved. Check provider registration and key override status.', 'oauth.cancelled': 'Sign-in cancelled.', 'oauth.incomplete': 'Authorization did not complete. Please sign in again.',
+        'diag.currentSession': 'Current session', 'diag.localBadge': 'Read locally', 'diag.noSession': 'There is no active session to read. Open a session and refresh.', 'diag.noPreset': 'No preset selected', 'diag.retained': 'Earlier version retained', 'diag.matches': 'Request matches saved configuration', 'diag.differs': 'Request differs from saved configuration',
+        'diag.savedPrimary': 'Saved draft primary model', 'diag.expected': 'Bound session target', 'diag.actual': 'Current selection', 'diag.header': 'Latest request header', 'diag.headerNote': 'The header reflects the most recently prepared call. Manual selection, independent quota guards, and older sessions can change the effective route.',
+        'diag.viewDetails': 'View runtime details', 'diag.noDetails': 'No runtime details are available.',
+        'diag.application': 'Application and registration status', 'diag.storage': 'Configuration storage', 'diag.storageProfile': 'Current DSH profile (independent storage)', 'diag.storageUnknown': 'Not confirmed (backend update required)', 'diag.runtime': 'Running version', 'diag.runtime.applied': 'Applied version is running', 'diag.runtime.draft': 'Draft version is running (not recorded as applied)', 'diag.runtime.oldApplied': 'The previous applied version is still running; the current draft is not applied', 'diag.runtime.none': 'No relay presets are currently running', 'diag.runtime.startupFailed': 'Saved but failed to start; the applied version is not running', 'diag.noPresets': 'No relay presets are registered. After Save & apply, new sessions can choose collaboration modes.', 'diag.cleanupNote': 'Applying registers only relay presets managed by this plugin. Disabling or uninstalling releases only this plugin’s own runtime registrations; drafts, the applied configuration, and history in the current profile remain, and re-enabling in the same profile restores the last applied version.', 'diag.boundProviders': 'Bound providers',
+        'save.needDirty': 'There are no draft changes to save.', 'save.readOnly': 'The current DSH profile storage is not writable.', 'apply.needValidate': 'Validate the current draft before saving and applying.', 'apply.readOnly': 'The current DSH profile storage is not writable.', 'apply.noChanges': 'The current configuration is applied; there are no changes to apply.', 'undo.none': 'There is no history to undo.', 'undo.readOnly': 'The current DSH profile storage is not writable.',
+        'footer.persistNote': 'Save draft writes only to the current profile and leaves active routing unchanged. Save & apply never tests models or starts authorization automatically.', 'footer.applyHint': 'Save & apply updates the relay presets managed by this plugin and makes them available to new sessions.',
+        'busy.read': 'Reading configuration', 'busy.validate': 'Validating configuration, model catalog, and reasoning effort', 'busy.saveDraft': 'Saving draft', 'busy.apply': 'Saving and applying', 'busy.undo': 'Undoing and applying again', 'busy.test': 'Testing connection', 'busy.import': 'Reading the selected file',
+        'msg.validationPassed': 'Validation passed. You can now export the validated draft, or confirm Save & apply.', 'msg.validationFailed': 'Validation found {count} issue(s):', 'msg.draftSaved': 'Draft saved to the current profile; it is not applied yet. New sessions will not use an unapplied draft.', 'msg.appliedWithNewSession': 'Saved and applied. Start a new session and choose a relay preset; existing sessions keep their bindings.', 'msg.undoneWithNewSession': 'Undid and applied the previous version. Start a new session and choose a relay preset; existing sessions keep their bindings.', 'msg.savedNotApplied': 'Configuration saved, but not applied yet. Check runtime diagnostics.', 'msg.draftSavedApplied': 'Draft saved; the applied version is currently running.', 'msg.startupFailed': 'Configuration saved, but its relay presets failed to start or are not running. Check diagnostics, fix the issue, then validate and Save & apply again.',
+        'msg.externalChanged': 'Another page or operation changed the configuration. Save your draft first, or discard changes and refresh.', 'msg.sessionChanged': 'The active session changed; your unsaved draft is still here. Save or discard it, then refresh for the latest diagnostics.', 'msg.imported': 'Loaded as a draft preview; not saved or applied yet. Validate the draft.', 'msg.discarded': 'Discarded the unsaved changes.',
+        'confirm.apply.title': 'Save and apply the current configuration?', 'confirm.apply.body': 'This saves the draft and updates the relay presets managed by this plugin. Running sessions keep their bindings; start a new session and choose a relay preset. It sends no test requests.', 'confirm.apply.button': 'Confirm save & apply',
+        'confirm.undo.title': 'Undo the most recent configuration change?', 'confirm.undo.body': 'This restores the previous version and tries to apply it again. It affects only this plugin’s configuration and registrations; existing sessions keep their bindings.', 'confirm.undo.button': 'Confirm undo',
+        'confirm.discard.title': 'Discard unsaved changes?', 'confirm.discard.body': 'The draft will return to the configuration saved in the current profile.', 'confirm.discard.button': 'Discard changes',
+        'confirm.refresh.title': 'Refresh and discard unsaved changes?', 'confirm.refresh.body': 'This rereads the current profile and discards the draft on this page.', 'confirm.refresh.button': 'Refresh and discard',
+        'confirm.exit.title': 'Leave and discard unsaved changes?', 'confirm.exit.body': 'Save the draft to keep these changes. Returning to chat discards the current draft.', 'confirm.exit.button': 'Leave and discard',
+        'confirm.import.title': 'Importing replaces the current draft. Continue?', 'confirm.import.body': 'The selected legacy JSON becomes a new draft preview only; it is not saved, tested, or applied automatically.', 'confirm.import.button': 'Choose file',
+        'error.connect': 'Cannot connect to the model relay center. Check the current DSH page and plugin status.', 'error.unknown': 'The operation failed. Please try again.', 'error.loadTitle': 'Cannot read configuration', 'error.loadBody': 'Check the plugin status and page permissions, then retry.', 'error.importRead': 'The selected file could not be read.',
+        'import.error.tooLarge': 'The file exceeds the {max} KB import limit.', 'import.error.invalidJson': 'The file is not valid JSON.', 'import.error.invalidShape': 'The file is not a recognizable relay configuration draft.', 'import.error.invalidVersion': 'Only legacy relay.json files with version 1 are supported.', 'import.error.invalidType': 'A setting has the wrong type: {path}.', 'import.error.missingKey': 'A required setting is missing: {path}.', 'import.error.missingModels': 'Configuration needs at least one model alias.', 'import.error.missingModes': 'Configuration needs at least one collaboration mode.', 'import.error.limitExceeded': 'Content exceeds the allowed limit (at most {max}).', 'import.error.invalidAlias': 'Invalid model alias name: {path}.', 'import.error.invalidModeId': 'Invalid or reserved mode ID: {path}.', 'import.error.invalidValue': 'Invalid configuration value: {path}.', 'import.error.danglingReference': 'A binding points to an unknown model alias: {path}.', 'import.error.missingExecutor': 'A mode with the lead role requires an executor.', 'import.error.reviewDelegation': 'Read-only review modes cannot configure delegation targets.', 'import.error.credentials': 'The file contains a credential or credential-like field and was rejected. Manage keys and account authorization in DSH model settings.', 'import.error.unknownKey': 'Unsupported field: {field}.', 'import.error.unverified': 'Only the current validated and unchanged draft can be exported. Validate it again.',
+      },
+    }
+    function relayErrorText(error, t) {
+      if (!error || !error.code) return t('error.importRead')
+      const message = t('import.error.' + error.code, error.params || {})
+      return message === 'import.error.' + error.code ? (error.message || t('error.unknown')) : message
+    }
+    function Flow({ config, mode, t, change }) {
+      const m = config.modes[mode]
+      if (!m) return null
+      const primaryNames = { lead: t('primary.lead'), execute: t('primary.execute'), review: t('primary.review') }
+      const slotNames = { executor: t('slot.executor'), helper: t('slot.helper'), reviewer: t('slot.reviewer') }
+      const children = m.role === 'review' ? [] : Object.keys(slotNames).filter(id => change || m[id])
+      const models = Object.keys(config.models)
+      function node(slot) {
+        const primary = slot === 'primary'
+        const required = primary || (m.role === 'lead' && slot === 'executor')
+        const title = primary ? primaryNames[m.role] : slotNames[slot]
+        const alias = primary ? m.primary : m[slot]
+        const model = config.models[alias]
+        const options = models.map(k => [k, k])
+        if (!required) options.unshift(['', t('flow.off')])
+        return h('div', { className: 'dmr-node' + (primary ? ' primary' : '') + (!alias ? ' optional' : ''), key: slot },
+          row(glyph(primary ? 'cluster' : slot === 'reviewer' ? 'shield' : 'layers'), strong(title), primary && badge(t('primaryBadge'), 'blue')),
+          change ? select(alias, options, v => change(slot, v), { 'aria-label': t('flow.aliasLabel', { title }) }) : strong(alias),
+          model ? box('dmr-description', model.model, sub(model.provider + ' · ' + effortsLabel(model.reasoningEffort, t))) : sub(t('flow.optional')))
+      }
+      return box('dmr-flow' + (children.length ? '' : ' single'), node('primary'), children.length > 0 && box('dmr-branches', ...children.map(node)),
+        children.length === 0 && sub(m.role === 'review' ? t('flow.reviewOnly') : t('flow.direct')))
+    }
+    function Authorization({ provider, call, done, report, t }) {
+      const [attempt, setAttempt] = useState(null)
+      const answer = useRef(null)
+      const id = attempt && attempt.id
+      async function begin() {
+        try { setAttempt({ state: 'starting' }); setAttempt(await call({ action: 'login', provider: provider.id })) }
+        catch (e) { setAttempt(null); report(e.message, true) }
+      }
+      useEffect(() => {
+        if (!id) return
+        let alive = true, timer, finished = false
+        async function follow() {
+          try {
+            const part = await call({ action: 'authorization', id })
+            if (!alive) return
+            if (part.state !== 'waiting') {
+              finished = true; setAttempt(null)
+              if (part.state === 'authorized') done(t('oauth.saved'))
+              else report(part.state === 'cancelled' ? t('oauth.cancelled') : t('oauth.incomplete'), true)
+            } else { setAttempt({ ...part, id }); timer = setTimeout(follow, 1200) }
+          } catch (e) { if (alive) { setAttempt(null); report(e.message, true) } }
+        }
+        follow()
+        return () => { alive = false; clearTimeout(timer); if (!finished) call({ action: 'authorization', id, stop: true }).catch(() => {}) }
+      }, [id])
+      async function submit(e) {
+        e.preventDefault()
+        if (!answer.current) return
+        const value = answer.current.value
+        answer.current.value = ''
+        try { await call({ action: 'authorization', id, prompt: attempt.prompt.id, answer: value }) }
+        catch (e) { report(e.message, true) }
+      }
+      const q = attempt && attempt.prompt
+      if (!provider.oauth) return sub(t('oauth.notAvailable'))
+      return box('dmr-stack', provider.override && sub(t('oauth.override')),
+        !attempt ? wrap(btn(t('action.login', { name: provider.name }), begin, { icon: 'external' })) : box('dmr-callout info dmr-stack',
+          h('progress', { 'aria-label': t('oauth.progressAria') }), wrap(strong(t('oauth.waiting')), btn(t('action.cancelLogin'), () => setAttempt(null), { kind: 'quiet' })),
+          attempt.message, attempt.url && h('a', { href: attempt.url, target: '_blank', rel: 'noopener noreferrer' }, t('action.openAuth')), attempt.code && strong(attempt.code),
+          q && h('form', { key: q.id, onSubmit: submit }, field(q.message, q.options ? h('select', { ref: answer, className: 'dmr-input', defaultValue: '' }, q.options.map(o => h('option', { key: o.id, value: o.id }, o.label))) : h('input', { ref: answer, className: 'dmr-input', type: 'password', autoComplete: 'new-password', required: true })), h('button', { className: 'dmr-btn', type: 'submit' }, t('action.submitAuth')))))
+    }
+    function Providers({ data, call, ctx, t, render, report, refresh }) {
+      const [pid, choose] = useState('deepseek-account')
+      const list = Array.isArray(data.providers) ? data.providers : []
+      const selected = list.find(p => p.id === pid) || list[0]
+      let login, native = false
+      try { login = ctx.get && ctx.get('accountSignIn') } catch { login = undefined }
+      try { native = !!ctx.slots.entries && ctx.slots.entries('settings.section').some(e => e.options && e.options.id === 'models') } catch { native = false }
+      return box('dmr-stack', heading(t('accounts.heading'), btn(t('action.refreshStatus'), () => refresh(), { icon: 'refresh' })),
+        selected ? box('dmr-card dmr-stack', field(t('accounts.statusLabel'), select(selected.id, list.map(p => [p.id, p.id + (p.registered ? '' : ' · ' + t('provider.unregistered'))]), choose)),
+          wrap(strong(selected.name), badge(selected.registered ? t('provider.registered') : t('provider.unregistered'), selected.registered ? 'good' : 'warn'), selected.auth && badge(selected.auth), selected.protocol && badge(selected.protocol), selected.error && badge(t('provider.configError'), 'warn')),
+          selected.id === 'deepseek-account' ? wrap(btn(t('accounts.loginDeepSeek'), () => { try { login.open() } catch (e) { report(e.message || t('error.unknown'), true) } }, { disabled: !login, icon: 'external' }), sub(login ? t('accounts.loginHelp') : t('accounts.loginUnavailable'))) :
+            h(Authorization, { key: selected.id, provider: selected, call, report, t, done: text => refresh(text) }),
+          login === undefined && selected.id === 'deepseek-account' && sub(t('accounts.noSignIn'))) : box('dmr-card', sub(t('accounts.none'))),
+        box('dmr-callout', t('accounts.note')),
+        native && typeof render === 'function' ? h('div', { className: 'dmr-native' }, render('settings.section.view', { id: 'models', close: () => refresh() })) : badge(t('native.missing'), 'warn'))
+    }
+    function ModelEditor({ name, model, providers, change, call, report, busy, run, t }) {
+      const [meta, setMeta] = useState(null), [confirm, setConfirm] = useState(false), [tested, setTested] = useState('')
+      const signature = JSON.stringify(model)
+      const provider = providers.find(p => p.id === model.provider)
+      const providerOptions = providers.map(p => [p.id, (p.name && p.name !== p.id ? p.name + ' · ' + p.id : p.id) + (p.registered ? '' : ' · ' + t('provider.unregistered'))])
+      if (!providers.some(p => p.id === model.provider)) providerOptions.unshift([model.provider, model.provider + ' · ' + t('provider.unregistered')])
+      useEffect(() => {
+        let alive = true
+        setMeta(null)
+        const timer = setTimeout(async () => {
+          if (!model.model) return
+          try { const data = await call({ action: 'model', model }); if (alive) setMeta(data) }
+          catch (e) { if (alive) setMeta({ error: e.message, models: [], efforts: [] }) }
+        }, 200)
+        return () => { alive = false; clearTimeout(timer) }
+      }, [model.provider, model.model, providers])
+      useEffect(() => { setConfirm(false); setTested('') }, [signature, providers])
+      const levels = Array.from(new Set([...(meta && meta.efforts ? meta.efforts : []), ...(model.reasoningEffort ? [model.reasoningEffort] : [])]))
+      function test() {
+        setConfirm(false); setTested('')
+        run('busy.test', async () => {
+          const { ms } = await call({ action: 'test', model })
+          setTested(t('model.testBadge', { ms }))
+          report(t('model.testSuccess', { name, ms }))
+        })
+      }
+      return box('dmr-card dmr-stack', wrap(strong(name), badge(provider && provider.registered ? t('provider.registered') : t('provider.unregistered'), provider && provider.registered ? 'good' : 'warn'), provider && sub(provider.auth)),
+        box('dmr-fields', field(t('field.provider'), select(model.provider, providerOptions, id => change(m => { m.provider = id; delete m.reasoningEffort }))),
+          field(t('field.modelId'), h(Fragment, null, input(model.model, v => change(m => { m.model = v }), { list: 'dmr-model-ids', maxLength: 128, spellCheck: false }), h('datalist', { id: 'dmr-model-ids' }, (meta && meta.models || []).map(id => h('option', { key: id, value: id }))))),
+          field(t('field.effort'), select(model.reasoningEffort, [['', t('flow.adapterDefault')], ...levels.map(id => [id, effortName(id, t) + ' · ' + id + (meta && !(meta.efforts || []).includes(id) ? ' · ' + t('provider.effortUnconfirmed') : '')])], v => change(m => nonempty(m, 'reasoningEffort', v))))),
+        meta && meta.models && meta.models.length > 0 && field(t('field.catalog'), select('', [['', t('model.catalogPlaceholder')], ...meta.models.map(id => [id, id])], v => { if (v) change(m => { m.model = v; delete m.reasoningEffort }) })),
+        !(provider && provider.registered) && box('dmr-callout warn', t('model.providerUnregistered')),
+        meta && meta.error && box('dmr-callout warn', meta.error),
+        wrap(btn(t('action.test'), () => setConfirm(true), { disabled: busy || !model.model || !(provider && provider.registered), icon: 'pulse', title: (!model.model || !(provider && provider.registered)) ? t('model.testDisabled') : undefined }), tested && badge(tested, 'good')),
+        confirm && box('dmr-callout info dmr-stack', strong(t('model.confirmTitle')), sub(routeText(model, t)), sub(t('model.confirmBody')), wrap(btn(t('action.cancel'), () => setConfirm(false), { autoFocus: true }), btn(t('action.confirmTest'), test, { kind: 'primary' }))))
+    }
+    function Add({ kind, t, create }) {
+      const [id, setId] = useState(''), [role, setRole] = useState('lead'), [error, show] = useState('')
+      const isModel = kind === 'model'
+      const roleChoices = [['lead', t('primary.lead')], ['execute', t('primary.execute')], ['review', t('primary.review')]]
+      return h('form', { className: 'dmr-card dmr-stack', onSubmit: e => {
+        e.preventDefault()
+        const value = id.trim()
+        const valid = isModel ? /^[A-Za-z][A-Za-z0-9_-]*$/.test(value) : /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
+        if (!valid) { show(t('add.invalid')); return }
+        if (['constructor', 'prototype', '__proto__', 'worker', 'critic'].includes(value) && (!isModel || !['worker', 'critic'].includes(value))) { show(t('add.reserved')); return }
+        if (!create(value, role)) show(t('add.exists'))
+      } },
+        field(isModel ? t('add.aliasLabel') : t('add.modeLabel'), input(id, setId, { autoFocus: true, required: true, maxLength: 32, pattern: isModel ? '[A-Za-z][A-Za-z0-9_-]*' : '[a-z0-9]+(-[a-z0-9]+)*', placeholder: isModel ? t('add.aliasPlaceholder') : t('add.modePlaceholder') })),
+        !isModel && field(t('mode.roleLabel'), select(role, roleChoices, setRole)), error && box('dmr-callout warn', error), wrap(h('button', { className: 'dmr-btn primary', type: 'submit' }, isModel ? t('action.copyAlias') : t('action.createMode'))))
+    }
+    function Diagnostics({ data, t }) {
+      const d = data.diagnostic, rt = data.runtime || {}
+      const item = (label, value) => box('dmr-fact', sub(label), h('span', null, value))
+      const plan = d && typeof d.preset === 'string' && d.preset.startsWith('relay-') && data.config.modes[d.preset.slice(6)]
+      const planned = plan && data.config.models[plan.primary]
+      const presets = Array.isArray(rt.presets) ? rt.presets : []
+      const used = Object.values(data.config.models).map(m => m.provider)
+      const runState = relayRunState(data)
+      const runtimeText = runState.kind === 'applied' ? t('diag.runtime.applied')
+        : runState.kind === 'startup-failed' ? t('diag.runtime.startupFailed')
+        : runState.kind === 'old-running' ? t('diag.runtime.oldApplied')
+        : runState.kind === 'draft-running' ? t('diag.runtime.draft')
+        : t('diag.runtime.none')
+      const runtimeTone = runState.kind === 'applied' ? 'good' : ['startup-failed', 'old-running', 'draft-running'].includes(runState.kind) ? 'warn' : ''
+      return box('dmr-stack', heading(t('diag.currentSession'), badge(t('diag.localBadge'))),
+        d ? box('dmr-card dmr-stack', wrap(strong(d.preset || t('diag.noPreset')), d.retained && badge(t('diag.retained'), 'warn'), planned && d.header && badge(sameRoute(planned, d.header) ? t('diag.matches') : t('diag.differs'), sameRoute(planned, d.header) ? 'good' : 'warn')),
+          item(t('diag.savedPrimary'), routeText(planned, t)), item(t('diag.expected'), routeText(d.expected, t)), item(t('diag.actual'), routeText(d.actual, t)), item(t('diag.header'), routeText(d.header, t)),
+          sub(t('diag.headerNote')),
+          d.status ? h('details', null, h('summary', null, t('diag.viewDetails')), h('pre', null, d.status)) : sub(t('diag.noDetails'))) :
+          box('dmr-callout', t('diag.noSession')),
+        heading(t('diag.application')), box('dmr-card dmr-stack',
+          item(t('diag.storage'), data.storage === 'profile' ? t('diag.storageProfile') : t('diag.storageUnknown')),
+          item(t('diag.runtime'), badge(runtimeText, runtimeTone)),
+          ...presets.map(p => item(p.id, badge(p.state, p.state === '中心托管' || p.state === 'managed' ? 'good' : p.state === '加载失败' || p.state === 'failed' ? 'warn' : ''))),
+          presets.length === 0 && sub(t('diag.noPresets')), runState.foreign ? box('dmr-callout warn', t('runtime.foreign')) : rt.issue && box('dmr-callout warn', rt.issue), sub(t('diag.cleanupNote'))),
+        heading(t('diag.boundProviders')), box('dmr-card dmr-stack', ...data.providers.filter(p => used.includes(p.id)).map(p => item(p.id, (p.registered ? t('provider.registered') : t('provider.unregistered')) + ' · ' + p.auth))))
+    }
+    function Center({ ctx, t, props, call }) {
+      const selectSession = props.useSessions
+      const session = typeof selectSession === 'function' ? selectSession(s => Object.values((s && s.byId) || {}).find(v => v && v.retainedBy && v.retainedBy.mainView > 0)?.id) : undefined
+      const [data, setData] = useState(null)
+      const [draft, setDraft] = useState(null)
+      const [busyKey, setBusyKey] = useState('busy.read')
+      const [page, setPage] = useState('overview')
+      const [section, setSection] = useState('alias')
+      const [alias, setAlias] = useState('')
+      const [mode, setMode] = useState('')
+      const [message, setMessage] = useState(null)
+      const [confirm, setConfirm] = useState(null)
+      const [adding, setAdding] = useState(false)
+      const [validation, setValidation] = useState(null)
+      const [importPreview, setImportPreview] = useState(null)
+      const bodyRef = useRef(null)
+      const lock = useRef(false)
+      const dataRef = useRef(null)
+      const draftRef = useRef(null)
+      const dirtyRef = useRef(false)
+      const validationRef = useRef(null)
+      const fileRef = useRef(null)
+      const downloadRef = useRef(null)
+      const mountedRef = useRef(true)
+      const initializedRef = useRef(false)
+      const dataConfigSignature = data ? stableStringify(data.config) : ''
+      const draftSignature = draft ? stableStringify(draft) : ''
+      const dirty = !!draft && !!data && dataConfigSignature !== draftSignature
+      const validated = !!validation && validation.ok === true && validation.signature === draftSignature && validation.revision === data?.revision
+      const canSave = !!data && data.canSave === true
+      const canUndo = canSave && !!data && (data.canUndo === true || (typeof data.count === 'number' && data.count > 0))
+      const canExport = !!draft && validated
+      const canSaveDraft = canSave && dirty && !busyKey
+      const runState = relayRunState(data)
+      const runtimeForeign = runState.foreign
+      const canApply = canSave && validated && !runtimeForeign && !busyKey && (dirty || runState.kind !== 'applied')
+      const runBadge = runState.kind === 'applied' ? { text: t('status.applied'), tone: 'good' }
+        : runState.kind === 'startup-failed' ? { text: t('status.startupFailed'), tone: 'warn' }
+        : runState.kind === 'old-running' ? { text: t('status.oldRunning'), tone: 'warn' }
+        : runState.kind === 'draft-running' ? { text: t('status.draftRunning'), tone: 'warn' }
+        : null
+      const statusBadges = [
+        runtimeForeign && badge(t('status.foreign'), 'warn'),
+        !canSave && badge(t('status.readOnly'), 'warn'),
+        runBadge && badge(runBadge.text, runBadge.tone),
+        dirty && badge(t('status.dirty'), 'warn'),
+        validated && badge(t('status.validated'), 'good'),
+        !runBadge && !dirty && !validated && canSave && badge(t('status.savedPending')),
+      ].filter(Boolean)
+      const busy = busyKey ? t(busyKey) : ''
+      dataRef.current = data
+      draftRef.current = draft
+      dirtyRef.current = dirty
+      validationRef.current = validation
+      const report = (text, warn = false) => setMessage({ text, warn })
+      const applyValidation = next => { validationRef.current = next; setValidation(next) }
+      const errorText = error => error && error.message ? error.message : t('error.unknown')
+
+      async function run(labelKey, fn) {
+        if (lock.current) return undefined
+        lock.current = true
+        setBusyKey(labelKey); setMessage(null); setConfirm(null)
+        try { return await fn() }
+        catch (error) { report(errorText(error), true); return undefined }
+        finally { lock.current = false; if (mountedRef.current) setBusyKey(null) }
+      }
+
+      async function snapshot(reset = false) {
+        const result = await call({ action: 'read', session })
+        if (!result || typeof result.config !== 'object') throw new Error(t('error.loadTitle'))
+        const hadData = !!dataRef.current
+        if (!reset && dirtyRef.current && hadData && result.revision !== dataRef.current.revision) throw new Error(t('msg.externalChanged'))
+        dataRef.current = result
+        setData(result)
+        if (reset || !dirtyRef.current || !hadData) {
+          const next = structuredClone(result.config)
+          draftRef.current = next
+          dirtyRef.current = false
+          setDraft(next)
+          applyValidation(null)
+          setAdding(false)
+          if (reset) setImportPreview(null)
+        }
+        return result
+      }
+
+      function refreshFromServer(reset = false, noticeKey = null) {
+        return run('busy.read', async () => {
+          await snapshot(reset)
+          if (noticeKey) report(t(noticeKey), false)
+        })
+      }
+
+      function refreshProviders(notice) {
+        if (typeof notice === 'string') return run('busy.read', async () => { await snapshot(false); report(notice, false) })
+        return refreshFromServer(false)
+      }
+
+      function change(fn) {
+        if (lock.current || !draftRef.current) return
+        const next = structuredClone(draftRef.current)
+        fn(next)
+        draftRef.current = next
+        dirtyRef.current = stableStringify(next) !== (dataRef.current ? stableStringify(dataRef.current.config) : '')
+        setDraft(next)
+        applyValidation(null)
+        setMessage(null)
+        setConfirm(null)
+        setImportPreview(null)
+      }
+
+      function go(id, part) {
+        if (lock.current) return
+        if (part) setSection(part)
+        setPage(id); setAdding(false); setConfirm(null)
+        if (bodyRef.current) bodyRef.current.scrollTop = 0
+      }
+
+      function exitCenter() {
+        if (ctx.layout && typeof ctx.layout.selectPanel === 'function') ctx.layout.selectPanel(null)
+      }
+
+      function requestExit() {
+        if (lock.current) return
+        if (dirtyRef.current) setConfirm({ kind: 'exit' }); else exitCenter()
+      }
+
+      function requestRefresh() {
+        if (lock.current) return
+        if (dirtyRef.current) setConfirm({ kind: 'refresh' }); else refreshFromServer(false)
+      }
+
+      function discardDraft() {
+        if (!dataRef.current) return
+        const next = structuredClone(dataRef.current.config)
+        draftRef.current = next
+        dirtyRef.current = false
+        setDraft(next)
+        applyValidation(null)
+        setImportPreview(null)
+        setAdding(false)
+        report(t('msg.discarded'), false)
+      }
+
+      function checkDraft() {
+        if (!draftRef.current || !dataRef.current) return
+        return run('busy.validate', async () => {
+          const signature = stableStringify(draftRef.current)
+          const revision = dataRef.current.revision
+          const result = (await call({ action: 'check', config: draftRef.current, revision })) || {}
+          const warnings = Array.isArray(result.warnings) ? result.warnings.map(warningText) : []
+          const next = { ok: warnings.length === 0, warnings, signature, revision }
+          applyValidation(next)
+          if (!next.ok) report(t('msg.validationFailed', { count: warnings.length }) + '\n' + warnings.join('\n'), true)
+          else report(t('msg.validationPassed'), false)
+        })
+      }
+
+      function saveDraft() {
+        if (!canSave || lock.current || !draftRef.current || !dataRef.current) return
+        return run('busy.saveDraft', async () => {
+          const outcome = (await call({ action: 'save', saveOnly: true, config: draftRef.current, revision: dataRef.current.revision })) || {}
+          const fresh = await snapshot(true)
+          const freshKind = relayRunState(fresh).kind
+          if (outcome.warn === true) report(outcome.message || (freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied')), true)
+          else if (freshKind === 'applied') report(t('msg.draftSavedApplied'), false)
+          else if (freshKind === 'startup-failed') report(t('msg.startupFailed'), true)
+          else report(t('msg.draftSaved'), false)
+        })
+      }
+
+      function applyDraft() {
+        if (!canSave || lock.current || !draftRef.current || !dataRef.current) return
+        return run('busy.apply', async () => {
+          const signature = stableStringify(draftRef.current)
+          const ok = validationRef.current && validationRef.current.ok === true && validationRef.current.signature === signature && validationRef.current.revision === dataRef.current.revision
+          if (!ok) { report(t('apply.needValidate'), true); return }
+          const outcome = (await call({ action: 'save', saveOnly: false, config: draftRef.current, revision: dataRef.current.revision })) || {}
+          const fresh = await snapshot(true)
+          const freshKind = relayRunState(fresh).kind
+          if (outcome.warn === true) report(outcome.message || (freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied')), true)
+          else if (freshKind !== 'applied') report(freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied'), true)
+          else report(t('msg.appliedWithNewSession'), false)
+        })
+      }
+
+      function undoChange() {
+        if (!canUndo || lock.current || !dataRef.current) return
+        return run('busy.undo', async () => {
+          const outcome = (await call({ action: 'undo', revision: dataRef.current.revision })) || {}
+          const fresh = await snapshot(true)
+          const freshKind = relayRunState(fresh).kind
+          if (outcome.warn === true) report(outcome.message || (freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied')), true)
+          else if (freshKind !== 'applied') report(freshKind === 'startup-failed' ? t('msg.startupFailed') : t('msg.savedNotApplied'), true)
+          else report(t('msg.undoneWithNewSession'), false)
+        })
+      }
+
+      function requestUndo() { if (canUndo) setConfirm({ kind: 'undo' }) }
+      function requestDiscard() { if (dirty) setConfirm({ kind: 'discard' }) }
+      function requestApply() { if (canApply) setConfirm({ kind: 'apply' }) }
+
+      function acceptConfirm() {
+        const kind = confirm && confirm.kind
+        setConfirm(null)
+        if (kind === 'apply') applyDraft()
+        else if (kind === 'undo') undoChange()
+        else if (kind === 'discard') discardDraft()
+        else if (kind === 'refresh') refreshFromServer(true)
+        else if (kind === 'exit') exitCenter()
+        else if (kind === 'import' && fileRef.current) fileRef.current.click()
+      }
+
+      function requestImport() {
+        if (lock.current) return
+        if (dirtyRef.current) { setConfirm({ kind: 'import' }); return }
+        if (fileRef.current) fileRef.current.click()
+      }
+
+      function onFileChange(event) {
+        const file = event.target.files && event.target.files[0]
+        event.target.value = ''
+        if (!file) return undefined
+        return run('busy.import', async () => {
+          try {
+            if (file.size > RELAY_IMPORT_LIMIT) throw new RelayFormatError('tooLarge', { max: 512 })
+            const parsed = parseRelayImport(await file.text())
+            if (!dataRef.current) throw new Error(t('error.loadTitle'))
+            const next = structuredClone(parsed.config)
+            draftRef.current = next
+            dirtyRef.current = stableStringify(next) !== stableStringify(dataRef.current.config)
+            setDraft(next)
+            applyValidation(null)
+            setImportPreview({ name: file.name, summary: parsed.summary })
+            setAdding(false)
+            report(t('msg.imported'), false)
+          } catch (error) {
+            report(error instanceof RelayFormatError ? relayErrorText(error, t) : t('error.importRead'), true)
+          }
+        })
+      }
+
+      function downloadJson() {
+        if (lock.current) return
+        try {
+          const current = draftRef.current
+          const revision = dataRef.current ? dataRef.current.revision : undefined
+          const payload = createRelayExport(current, validationRef.current, stableStringify(current), revision)
+          const blob = new Blob([payload.text], { type: 'application/json;charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const anchor = downloadRef.current
+          if (!anchor) throw new Error('download anchor unavailable')
+          anchor.href = url
+          anchor.download = payload.filename
+          anchor.click()
+          setTimeout(() => URL.revokeObjectURL(url), 1000)
+          report(t('export.done'), false)
+        } catch (error) {
+          report(error instanceof RelayFormatError ? relayErrorText(error, t) : t('export.failed'), true)
+        }
+      }
+
+      useEffect(() => {
+        mountedRef.current = true
+        return () => { mountedRef.current = false }
+      }, [])
+
+      useEffect(() => {
+        if (initializedRef.current && dirtyRef.current) { report(t('msg.sessionChanged'), true); return }
+        initializedRef.current = true
+        refreshFromServer(false)
+      }, [session])
+
+      useEffect(() => {
+        if (!dirty) return undefined
+        const handler = event => { event.preventDefault(); event.returnValue = '' }
+        window.addEventListener('beforeunload', handler)
+        return () => window.removeEventListener('beforeunload', handler)
+      }, [dirty])
+
+      useEffect(() => {
+        if (!confirm) return undefined
+        const handler = event => { if (event.key === 'Escape') { event.preventDefault(); setConfirm(null) } }
+        window.addEventListener('keydown', handler)
+        return () => window.removeEventListener('keydown', handler)
+      }, [confirm])
+
+      function pageContent() {
+        if (!draft) return null
+        const dataProviders = Array.isArray(data.providers) ? data.providers : []
+        const models = Object.keys(draft.models || {})
+        const modes = Object.keys(draft.modes || {})
+        const id = modes.includes(mode) ? mode : modes[0]
+        const name = models.includes(alias) ? alias : models[0]
+        const m = id ? draft.modes[id] : null
+        const rt = data.runtime || {}
+        const primaryNames = { lead: t('primary.lead'), execute: t('primary.execute'), review: t('primary.review') }
+        const slotNames = { executor: t('slot.executor'), helper: t('slot.helper'), reviewer: t('slot.reviewer') }
+        const modePick = id ? select(id, modes.map(k => [k, draft.modes[k].name]), v => { setMode(v); setAdding(false) }, { 'aria-label': t('overview.modeAria') }) : null
+        const setModeField = (k, v) => change(c => nonempty(c.modes[id], k, v))
+
+        if (page === 'overview') {
+          const used = new Set(Object.values(draft.models || {}).map(a => a.provider))
+          const ready = dataProviders.filter(p => used.has(p.id) && p.registered).length
+          const summaryKeys = runState.kind === 'applied' ? ['summary.active.title', 'summary.active.body']
+            : runState.kind === 'startup-failed' ? ['summary.startupFailed.title', 'summary.startupFailed.body']
+            : runState.kind === 'old-running' ? ['summary.oldRunning.title', 'summary.oldRunning.body']
+            : runState.kind === 'draft-running' ? ['summary.draftRunning.title', 'summary.draftRunning.body']
+            : ['summary.pending.title', 'summary.pending.body']
+          const summaryTitle = dirty ? t('summary.dirty.title') : t(summaryKeys[0])
+          const summaryBody = dirty ? t(validated ? 'summary.dirty.validated' : 'summary.dirty.body') : t(summaryKeys[1])
+          const stat = (label, value, target, part) => h('button', { type: 'button', className: 'dmr-stat', onClick: () => go(target, part) }, sub(label), row(strong(value), glyph('next', 14)))
+          const exportTitle = canExport ? t('migration.exportDesc') : validation && validation.ok ? t('export.stale') : t('export.needValidate')
+          return box('dmr-stack',
+            box('dmr-card dmr-summary dmr-stack',
+              box('dmr-summary-main',
+                box('dmr-stack dmr-summary-copy',
+                  box('dmr-heading', wrap(strong(summaryTitle), badge(data.storage === 'profile' ? t('storage.profile') : t('storage.unknown'), data.storage === 'profile' ? 'blue' : 'warn'), ...statusBadges),
+                  sub(summaryBody))),
+                wrap(btn(t('action.openDiagnostics'), () => go('diagnostics'), { icon: 'pulse', kind: 'quiet' }))),
+              !canSave && box('dmr-callout warn', t('summary.readOnly')),
+              runtimeForeign ? box('dmr-callout warn', t('runtime.foreign')) : rt.issue && box('dmr-callout warn', rt.issue),
+              used.size > ready && box('dmr-callout warn dmr-wrap', h('span', null, t('overview.unregistered', { count: used.size - ready })), btn(t('overview.configureModels'), () => go('models', 'alias'), { icon: 'layers' })),
+              box('dmr-stats', stat(t('summary.stat.providers'), ready + ' / ' + used.size, 'models', 'provider'), stat(t('summary.stat.models'), models.length, 'models'), stat(t('summary.stat.modes'), modes.length, 'modes'))),
+            heading(t('section.flow'), modePick),
+            id ? box('dmr-card dmr-stack',
+              box('dmr-heading', wrap(strong(m.name), badge('relay-' + id), badge(primaryNames[m.role] || m.role, 'blue')), btn(t('action.editBindings'), () => { setMode(id); go('modes') }, { icon: 'edit' })),
+              h(Flow, { config: draft, mode: id, t })) : box('dmr-card dmr-stack', sub(t('overview.noModes')), wrap(btn(t('action.addMode'), () => go('modes'), { icon: 'plus' }))),
+            heading(t('section.aliases'), btn(t('action.manageModels'), () => go('models'), { kind: 'quiet' })),
+            box('dmr-list', ...models.map(k => {
+              const model = draft.models[k]
+              const provider = dataProviders.find(p => p.id === model.provider)
+              return h('button', { key: k, className: 'dmr-line', type: 'button', onClick: () => { setAlias(k); go('models', 'alias') } }, glyph('layers'), box('dmr-description', strong(k), sub(model.provider)), box('dmr-description', model.model, sub(effortsLabel(model.reasoningEffort, t))), badge(provider && provider.registered ? t('provider.registered') : t('provider.unregistered'), provider && provider.registered ? 'good' : 'warn'), glyph('next', 15))
+            })),
+            models.length === 0 && box('dmr-card', sub(t('overview.noModels'))),
+            box('dmr-card dmr-stack dmr-migration',
+              heading(t('section.migration')),
+              box('dmr-migration-row', box('dmr-description', strong(t('migration.importTitle')), sub(t('migration.importDesc'))), btn(t('action.import'), requestImport, { icon: 'upload', disabled: !!busyKey })),
+              box('dmr-migration-row', box('dmr-description', strong(t('migration.exportTitle')), sub(t('migration.exportDesc'))), btn(t('action.export'), downloadJson, { icon: 'download', disabled: !canExport || !!busyKey, title: exportTitle })),
+              importPreview && box('dmr-callout good dmr-stack', strong(t('import.previewTitle')), sub(t('import.previewText', { name: importPreview.name, models: importPreview.summary.models, modes: importPreview.summary.modes }))))
+          )
+        }
+
+        if (page === 'diagnostics') return h(Diagnostics, { data, t })
+
+        if (page === 'models') {
+          return box('dmr-stack',
+            segments([['alias', t('tabs.aliases')], ['provider', t('tabs.providers')]], section, v => { setSection(v); setAdding(false) }, t('nav.models')),
+            section === 'provider' ? h(Providers, { ctx, t, call, report, refresh: refreshProviders, render: props.renderFactorySlot, data }) :
+            box('dmr-stack',
+              heading(t('heading.chooseModel'), btn(adding ? t('action.cancel') : t('action.addAlias'), () => setAdding(!adding), { icon: adding ? null : 'plus', disabled: models.length >= 32 })),
+              models.length > 0 ? segments(models.map(k => [k, k]), name, k => { setAlias(k); setAdding(false) }, t('tabs.aliases')) : sub(t('aliases.empty')),
+              adding && h(Add, { key: 'add-model', kind: 'model', t, create: k => {
+                if (models.includes(k)) return false
+                const base = name ? draft.models[name] : { provider: dataProviders[0] ? dataProviders[0].id : '', model: '' }
+                const copy = structuredClone(base)
+                change(c => { c.models[k] = copy })
+                setAlias(k); setAdding(false); return true
+              } }),
+              name ? h(ModelEditor, { key: name, name, model: draft.models[name], providers: dataProviders, change: fn => change(c => fn(c.models[name])), call, report, busy: !!busyKey, run, t }) : box('dmr-card', sub(t('aliases.empty'))),
+              wrap(sub(t('aliases.needProvider')), btn(t('action.manageProviders'), () => go('models', 'provider'), { kind: 'link' })),
+              heading(t('aliases.usedByModes')),
+              box('dmr-list', ...modes.filter(k => ['primary', 'executor', 'helper', 'reviewer'].some(field => draft.modes[k][field] === name)).map(k => {
+                const entry = draft.modes[k]
+                const boundNames = Object.entries({ primary: primaryNames[entry.role], ...slotNames }).filter(([field]) => entry[field] === name).map(pair => pair[1])
+                return h('button', { className: 'dmr-line', type: 'button', key: k, onClick: () => { setMode(k); go('modes') } }, strong(entry.name), sub(boundNames.join(' / ')), glyph('next'))
+              })),
+              !modes.some(k => ['primary', 'executor', 'helper', 'reviewer'].some(field => draft.modes[k][field] === name)) && sub(t('aliases.notBound'))
+            )
+          )
+        }
+
+        return box('dmr-stack',
+          heading(t('nav.modes'), wrap(modePick, btn(adding ? t('action.cancel') : t('action.addMode'), () => setAdding(!adding), { icon: adding ? null : 'plus', disabled: modes.length >= 24 || models.length === 0 }))),
+          adding && h(Add, { key: 'add-mode', kind: 'mode', t, create: (k, role) => {
+            if (modes.includes(k)) return false
+            const base = m || draft.modes[modes[0]] || { primary: models[0] }
+            if (!base) return false
+            change(c => {
+              const next = { name: k, role, primary: base.primary || models[0] }
+              if (role === 'lead') next.executor = base.executor || base.primary || models[0]
+              c.modes[k] = next
+            })
+            setMode(k); setAdding(false); return true
+          } }),
+          m ? box('dmr-card dmr-stack',
+            box('dmr-heading', strong('relay-' + id), badge(primaryNames[m.role] || m.role, 'blue')),
+            field(t('mode.nameLabel'), input(m.name, v => setModeField('name', v), { maxLength: 64 })),
+            row(glyph('shield'), sub(t('mode.role.' + m.role))),
+            h(Flow, { config: draft, mode: id, t, change: setModeField }),
+            h('details', null, h('summary', null, t('mode.extra')), box('dmr-stack dmr-details-body',
+              field(t('mode.currentInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: m.instruction || '', onChange: e => setModeField('instruction', e.target.value) })),
+              field(t('mode.allInstruction'), h('textarea', { className: 'dmr-input', maxLength: 4000, value: draft.instruction || '', onChange: e => change(c => nonempty(c, 'instruction', e.target.value)) })),
+              sub(t('mode.instructionHint'))))) : box('dmr-card', sub(t('overview.noModes'))),
+          box('dmr-callout', t('mode.note'))
+        )
+      }
+
+      const tabs = [['overview', t('nav.overview')], ['models', t('nav.models')], ['modes', t('nav.modes')], ['diagnostics', t('nav.diagnostics')]]
+      let content = null
+      if (!draft) content = box('dmr-card dmr-empty dmr-stack', strong(busyKey ? t('busy.read') : t('error.loadTitle')), sub(t('error.loadBody')), busyKey && h('progress', { 'aria-label': busy }), !busyKey && wrap(btn(t('action.retry'), () => refreshFromServer(false), { icon: 'refresh' })))
+      else content = pageContent()
+      const footerVisible = !!draft || !!busyKey || !!message || !!confirm
+      const label = t('action.close')
+      return h('section', { className: 'dmr-center', 'aria-label': t('title') },
+        h('style', null, css),
+        h('input', { ref: fileRef, type: 'file', accept: '.json,application/json', className: 'dmr-hidden', tabIndex: -1, 'aria-label': t('import.fileAria'), onChange: onFileChange }),
+        h('a', { ref: downloadRef, className: 'dmr-hidden', hidden: true, tabIndex: -1, 'aria-hidden': true, download: RELAY_EXPORT_NAME }, RELAY_EXPORT_NAME),
+        h('div', { className: 'dmr-body', ref: bodyRef }, box('dmr-width',
+          h('header', { className: 'dmr-header' },
+            box('dmr-brand', box('dmr-brand-mark', glyph('cluster', 23)), box('dmr-brand-copy', h('h1', null, t('title')), sub(t('subtitle')))),
+            wrap(btn(t('action.refresh'), requestRefresh, { icon: 'refresh', kind: 'quiet', disabled: !!busyKey }), btn(t('action.back'), requestExit, { icon: 'back', kind: 'quiet', disabled: !!busyKey }))),
+          h('nav', { className: 'dmr-tabs', 'aria-label': t('title') }, ...tabs.map(([id, title]) => h('button', { type: 'button', key: id, disabled: !!busyKey, onClick: () => go(id), 'aria-current': id === page ? 'page' : undefined }, title))),
+          h('fieldset', { className: 'dmr-content', disabled: !!busyKey }, content))),
+        footerVisible && h('footer', { className: 'dmr-footer' }, box('dmr-width',
+          busyKey && box('dmr-busy', h('progress', { 'aria-label': busy }), h('span', null, busy)),
+          message && h('div', { className: 'dmr-feedback ' + (message.warn ? 'warn' : 'good'), role: message.warn ? 'alert' : 'status' }, h('span', null, message.text), btn(t('action.close'), () => setMessage(null), { kind: 'quiet', ariaLabel: label })),
+          confirm && !busyKey ? h('div', { className: 'dmr-confirm', role: 'alertdialog', 'aria-label': t('confirm.' + confirm.kind + '.title') },
+            box('dmr-description', strong(t('confirm.' + confirm.kind + '.title')), sub(t('confirm.' + confirm.kind + '.body'))),
+            wrap(btn(t('action.cancel'), () => setConfirm(null), { autoFocus: true }), btn(t('confirm.' + confirm.kind + '.button'), acceptConfirm, { kind: confirm.kind === 'discard' ? '' : 'primary' }))) :
+          (draft && data && box('dmr-actions',
+            box('dmr-actions-status', wrap(
+              ...statusBadges,
+              dirty && btn(t('action.discard'), requestDiscard, { kind: 'quiet', disabled: !!busyKey })
+            ), sub(runtimeForeign ? t('runtime.foreign') : t('footer.persistNote'))),
+            wrap(
+              btn(t('action.undo'), requestUndo, { icon: 'undo', kind: 'quiet', disabled: !canUndo || !!busyKey, title: !canSave ? t('undo.readOnly') : !canUndo ? t('undo.none') : t('confirm.undo.body') }),
+              btn(t('action.validate'), checkDraft, { icon: 'check', disabled: !!busyKey }),
+              btn(t('action.saveDraft'), saveDraft, { icon: 'save', disabled: !canSaveDraft, title: !canSave ? t('save.readOnly') : !dirty ? t('save.needDirty') : t('footer.persistNote') }),
+              btn(t('action.apply'), requestApply, { kind: 'primary', icon: 'check', disabled: !canApply, title: !canSave ? t('apply.readOnly') : runtimeForeign ? t('runtime.foreign') : !validated ? t('apply.needValidate') : runState.kind === 'applied' && !dirty ? t('apply.noChanges') : t('footer.applyHint') })
+            )
+          ))
+        ))
+      )
+    }
+
+    return {
+      inject: ['slots', 'locale', 'connection', 'layout'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(key, { zh: UI.zh, en: UI.en }), 'model relay center locale')
+        const t = ctx.locale.bind(key)
+        const abort = new AbortController()
+        async function call(payload) {
+          let result
+          try { result = await ctx.connection.rpc.call('/api', endpoint, payload, abort.signal) }
+          catch { throw new Error(t('error.connect')) }
+          if (!result || !result.ok) throw new Error(result && result.error && result.error.message ? result.error.message : t('error.unknown'))
+          return result.value
+        }
+        const Panel = props => h(Center, { ctx, t, props, call })
+        const Icon = ({ size, active }) => glyph('cluster', size || 20, active ? 2 : 1.65)
+        register(ctx, key, t, Panel, Icon)
+        ctx.effect(() => () => abort.abort(), 'model relay center lifetime')
+      },
+    }
+  },
+})
