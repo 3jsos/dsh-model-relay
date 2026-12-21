@@ -1052,6 +1052,145 @@ function createRelayExport(draft, validation, signature, revision) {
     const field = (label, control, hint) => h('label', { className: 'dmr-field' }, h('span', { className: 'dmr-field-label' }, label), control, hint && h('span', { className: 'dmr-sub' }, hint))
     const input = (value, change, extra = {}) => h('input', { className: 'dmr-input', autoComplete: 'off', spellCheck: false, value: value || '', onChange: e => change(e.target.value), ...extra })
     const select = (value, list, change, extra = {}) => h('select', { className: 'dmr-input', value: value || '', onChange: e => change(e.target.value), ...extra }, list.map(([v, s]) => h('option', { key: v, value: v }, s)))
+
+    // Relay main conversations split the built-in @ reference menu: DSH's
+    // reference source keeps hiding subagent sessions, while this additional
+    // @ source exposes them under a clickable, initially collapsed "子对话"
+    // group. The submenu is still the same input-trigger menu (same keyboard,
+    // pointer, codec and mention insertion), opened for this source alone via
+    // InputTriggerController.toggleSource without touching the draft text.
+    const SUBAGENT_MENU_SOURCE = 'relay-subagents'
+    const SUBAGENT_MENU_ORDER = 0.5
+    function registerSubagentReferenceSource(scope, translate, call) {
+      const expanded = new Set()
+      const queries = new Map()
+      const observed = new WeakSet()
+      const unsubs = []
+      const chevronIcon = props => glyph('next', (props && props.size) || 14, 1.8)
+      const backIcon = props => glyph('back', (props && props.size) || 14, 1.8)
+      function encode(value) { return JSON.stringify(value) }
+      function controlOf(id) {
+        let actx
+        try { actx = scope.sessions.scope(id) } catch { return undefined }
+        if (!actx) return undefined
+        let ctrl
+        try { ctrl = scope.inputTriggers.sessionOf(actx) } catch { return undefined }
+        if (!ctrl) return undefined
+        if (!observed.has(ctrl)) {
+          observed.add(ctrl)
+          try {
+            if (ctrl.menu && typeof ctrl.menu.subscribe === 'function') {
+              const off = ctrl.menu.subscribe(() => {
+                let open = true
+                try { open = ctrl.menu.getSnapshot().open === true } catch {}
+                if (!open) {
+                  expanded.delete(id)
+                  queries.delete(id)
+                }
+              })
+              if (typeof off === 'function') unsubs.push(off)
+            }
+          } catch {}
+        }
+        return ctrl
+      }
+      const source = {
+        trigger: '@',
+        name: SUBAGENT_MENU_SOURCE,
+        order: SUBAGENT_MENU_ORDER,
+        showGroupTitle: false,
+        async candidates(session, req) {
+          const id = session && session.sessionId
+          if (typeof id !== 'string' || id.length === 0) return []
+          const ctrl = controlOf(id)
+          if (!ctrl || typeof ctrl.toggleSource !== 'function') return []
+          const query = req && typeof req.query === 'string' ? req.query : ''
+          queries.set(id, query)
+          let data
+          try { data = await call({ action: 'referenceSubagents', session: id, query }) } catch { return [] }
+          const rows = data && Array.isArray(data.candidates) ? data.candidates : []
+          if (rows.length === 0) return []
+          if (!expanded.has(id)) {
+            return [{
+              name: translate('menu.subagents.toggle', { count: rows.length }),
+              description: translate('menu.subagents.toggleHint'),
+              icon: chevronIcon,
+              section: translate('menu.subagents.section'),
+              value: encode({ kind: 'toggle' }),
+            }]
+          }
+          const out = [{
+            name: translate('menu.subagents.back'),
+            description: translate('menu.subagents.backHint'),
+            icon: backIcon,
+            value: encode({ kind: 'back' }),
+          }]
+          for (const row of rows) {
+            if (!row || typeof row.mention !== 'string') continue
+            const title = typeof row.displayTitle === 'string' && row.displayTitle
+              ? row.displayTitle
+              : (typeof row.label === 'string' && row.label ? row.label : row.sessionId)
+            if (typeof title !== 'string' || title.length === 0) continue
+            const item = {
+              name: title,
+              icon: 'session',
+              section: translate('menu.subagents.section'),
+              value: encode({ kind: 'session', mention: row.mention, label: title }),
+            }
+            if (row.sameWorkspace === false && typeof row.cwd === 'string' && row.cwd) item.description = row.cwd
+            out.push(item)
+          }
+          return out
+        },
+        onPick(pick) {
+          let value
+          try { value = JSON.parse(pick && pick.candidate && pick.candidate.value) } catch { return undefined }
+          if (!value || typeof value !== 'object') return undefined
+          if (value.kind === 'session') {
+            if (typeof value.mention !== 'string' || typeof value.label !== 'string') return undefined
+            return {
+              insert: {
+                source: 'reference',
+                ref: value.mention,
+                label: value.label,
+                appearance: 'session',
+                clipboardText: value.mention,
+              },
+            }
+          }
+          if (value.kind !== 'toggle' && value.kind !== 'back') return undefined
+          const id = pick && pick.session && pick.session.sessionId
+          if (typeof id !== 'string') return undefined
+          const hit = {
+            trigger: '@',
+            query: queries.get(id) || '',
+            quoted: false,
+            position: pick.position,
+            span: pick.span,
+          }
+          const sourceName = value.kind === 'toggle' ? SUBAGENT_MENU_SOURCE : 'reference'
+          // settle() closes the menu after this handler returns; re-open it on
+          // the next microtask through the public controller route: the hidden
+          // submenu for a toggle, or the normal reference list for "back".
+          Promise.resolve().then(() => {
+            try {
+              const ctrl = controlOf(id)
+              if (!ctrl || typeof ctrl.toggleSource !== 'function') return
+              if (value.kind === 'toggle') expanded.add(id)
+              ctrl.toggleSource(sourceName, hit)
+            } catch {}
+          })
+          return 'handled'
+        },
+      }
+      const off = scope.inputTriggers.registerSource(source)
+      return () => {
+        try { off() } catch {}
+        for (const unsubscribe of unsubs.splice(0)) { try { unsubscribe() } catch {} }
+        expanded.clear()
+        queries.clear()
+      }
+    }
     const segments = (choices, value, change, label) => h('div', { className: 'dmr-segments', role: 'group', 'aria-label': label }, ...choices.map(([id, text]) => h('button', { type: 'button', key: id, 'aria-pressed': id === value, onClick: () => change(id) }, text)))
     const nonempty = (o, k, v) => { if (v) o[k] = v; else delete o[k] }
     const effortKeys = { off: 'effort.off', none: 'effort.none', minimal: 'effort.minimal', low: 'effort.low', medium: 'effort.medium', high: 'effort.high', xhigh: 'effort.xhigh', max: 'effort.max' }
@@ -1179,6 +1318,11 @@ function createRelayExport(draft, validation, signature, revision) {
       zh: {
         title: '模型协作中心 · Relay',
         subtitle: '管理当前 DSH Profile 的模型别名、协作模式与运行状态。',
+        'menu.subagents.section': '子对话',
+        'menu.subagents.toggle': '展开 {count} 个',
+        'menu.subagents.toggleHint': '点击展开子智能体对话',
+        'menu.subagents.back': '返回主对话',
+        'menu.subagents.backHint': '回到文件和主对话',
         'nav.overview': '概览', 'nav.models': '模型与账号', 'nav.modes': '协作模式', 'nav.guard': '配额守卫', 'nav.cost': '成本调度', 'nav.diagnostics': '运行诊断',
         'storage.profile': 'DSH Profile 独立存储', 'storage.unknown': '存储位置未确认', 'storage.readOnly': '当前存储只读',
         'action.refresh': '刷新', 'action.back': '返回会话', 'action.retry': '重试', 'action.close': '关闭', 'action.cancel': '取消',
@@ -1668,6 +1812,11 @@ function createRelayExport(draft, validation, signature, revision) {
       en: {
         title: 'Model Relay',
         subtitle: 'Manage model aliases, collaboration modes, and runtime status for the current DSH profile.',
+        'menu.subagents.section': 'Sub-conversations',
+        'menu.subagents.toggle': 'Expand {count}',
+        'menu.subagents.toggleHint': 'Click to expand subagent conversations',
+        'menu.subagents.back': 'Back to main conversations',
+        'menu.subagents.backHint': 'Return to files and main conversations',
         'nav.overview': 'Overview', 'nav.models': 'Models & accounts', 'nav.modes': 'Modes', 'nav.guard': 'Quota guard', 'nav.cost': 'Cost routing', 'nav.diagnostics': 'Diagnostics',
         'storage.profile': 'Stored in the DSH profile', 'storage.unknown': 'Storage location not confirmed', 'storage.readOnly': 'Current storage is read-only',
         'action.refresh': 'Refresh', 'action.back': 'Back to chat', 'action.retry': 'Retry', 'action.close': 'Close', 'action.cancel': 'Cancel',
@@ -3359,6 +3508,14 @@ function createRelayExport(draft, validation, signature, revision) {
         const Panel = props => h(Center, { ctx, t, props, call })
         const Icon = ({ size, active }) => glyph('cluster', size || 20, active ? 2 : 1.65)
         register(ctx, key, t, Panel, Icon)
+        if (typeof ctx.inject === 'function') {
+          try {
+            ctx.inject(['inputTriggers', 'sessions'], (scope) => {
+              if (!scope.inputTriggers || typeof scope.inputTriggers.registerSource !== 'function') return
+              scope.effect(() => registerSubagentReferenceSource(scope, t, call), 'model relay @ sub-conversations')
+            })
+          } catch {}
+        }
         ctx.effect(() => () => abort.abort(), 'model relay center lifetime')
       },
     }

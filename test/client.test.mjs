@@ -2364,4 +2364,162 @@ assert.equal(englishUi.hasText('Not a bill'), true)
 assert.equal(englishUi.hasText('Unattributed tokens'), true)
 englishUi.dispose()
 pass('interactive states: failed save keeps the draft and surfaces the error, read-only disables editing, old backend is unavailable, unmanaged/none hide usage, empty uses neutral no-records or warning, English runtime copy works')
+
+// 26. Relay @ reference split: main conversations stay in the built-in reference
+// source; subagent conversations live in a clickable, initially collapsed
+// submenu source that reopens through the input-trigger controller.
+{
+  const sid = 'session-self'
+  const subagentRows = [
+    { sessionId: 'sub-one', label: '子对话一', displayTitle: '子对话一', mention: '@[子对话一](dsh-session:InN1Yi1vbmUi)', cwd: '/workspace', sameWorkspace: true, createdAt: 1 },
+    { sessionId: 'sub-two', label: '子对话二', displayTitle: '子对话二', mention: '@[子对话二](dsh-session:InN1Yi10d28i)', cwd: '/other', sameWorkspace: false, createdAt: 2 },
+  ]
+  let hostRows = subagentRows
+  let failRpc = false
+  const listeners = new Set()
+  let menuState = { open: false, hit: null, groups: [], highlight: null }
+  let launcher = null
+  const toggleCalls = []
+  const rpcCalls = []
+  const menu = {
+    getSnapshot: () => menuState,
+    subscribe(fn) { listeners.add(fn); return () => { listeners.delete(fn) } },
+  }
+  function setMenu(next) {
+    menuState = next
+    for (const fn of listeners) fn()
+  }
+  const controller = {
+    menu,
+    launcher: { getSnapshot: () => launcher },
+    toggleSource(sourceName, hit) {
+      toggleCalls.push({ source: sourceName, hit })
+      launcher = sourceName
+      setMenu({ open: true, hit, groups: [], highlight: null })
+    },
+  }
+  const effects = []
+  let registeredSource = null
+  let injectedDeps = null
+  const localeText = {
+    'menu.subagents.section': '子对话',
+    'menu.subagents.toggle': '展开 {count} 个',
+    'menu.subagents.toggleHint': '点击展开子智能体对话',
+    'menu.subagents.back': '返回主对话',
+    'menu.subagents.backHint': '回到文件和主对话',
+  }
+  const ctx = {
+    effect(fn, label) {
+      const dispose = fn()
+      const run = () => { if (typeof dispose === 'function') dispose() }
+      effects.push({ run, label })
+      return run
+    },
+    slots: {
+      register() { return () => {} },
+      inject(_name, create) { return ctx.effect(create, 'slots.inject') },
+    },
+    locale: {
+      register() { return () => {} },
+      bind() { return (keyName, params) => {
+        const raw = localeText[keyName]
+        if (raw === undefined) return keyName
+        return raw.replace(/\{(\w+)\}/g, (match, name) => params && Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match)
+      } },
+    },
+    connection: { rpc: { async call(_api, _endpoint, payload) {
+      rpcCalls.push(payload)
+      if (failRpc) throw new Error('rpc unavailable')
+      return { ok: true, value: { candidates: payload.query ? hostRows.slice(0, 1) : hostRows } }
+    } } },
+    layout: { selectPanel() {} },
+    inject(deps, callback) { injectedDeps = [...deps]; callback(ctx); return { dispose() {} } },
+    sessions: { scope(id) { return id === sid ? {} : undefined } },
+    inputTriggers: {
+      registerSource(source) { registeredSource = source; return () => { if (registeredSource === source) registeredSource = null } },
+      sessionOf(actx) { if (actx === undefined) throw new Error('no scope'); return controller },
+    },
+  }
+  plugin.apply(ctx)
+  assert.deepEqual(injectedDeps, ['inputTriggers', 'sessions'], 'the optional @ source follows InputTriggerService/sessions lifecycle')
+  assert.ok(registeredSource, 'the sub-conversation @ source must be registered')
+  assert.equal(registeredSource.trigger, '@')
+  assert.equal(registeredSource.name, 'relay-subagents')
+  assert.equal(registeredSource.order, 0.5, 'the hidden group appears after reference and before plugin entries')
+  assert.equal(registeredSource.showGroupTitle, false)
+
+  const session = { sessionId: sid }
+  const signal = new AbortController().signal
+  const req = query => ({ query, quoted: false, position: 'inline', drilled: false, signal })
+  const collapsed = await registeredSource.candidates(session, req(''))
+  assert.equal(collapsed.length, 1, 'collapsed state shows one clickable toggle row')
+  assert.equal(collapsed[0].name, '展开 2 个')
+  assert.equal(collapsed[0].description, '点击展开子智能体对话')
+  assert.equal(collapsed[0].section, '子对话')
+  assert.equal(typeof collapsed[0].icon, 'function')
+  assert.equal(rpcCalls.at(-1).action, 'referenceSubagents')
+  assert.equal(rpcCalls.at(-1).session, sid)
+  assert.equal(rpcCalls.at(-1).query, '')
+  assert.equal((await registeredSource.candidates(session, req('子'))).map(row => row.name).join(','), '展开 1 个', 'query filtering and the shown count follow the host result')
+  await registeredSource.candidates(session, req(''))
+
+  const span = { start: 0, end: 1, draftRev: 4 }
+  const toggleOutcome = registeredSource.onPick({ candidate: collapsed[0], session, position: 'leading', via: 'menu', action: 'pick', span })
+  assert.equal(toggleOutcome, 'handled', 'toggle does not edit the draft')
+  assert.equal(toggleCalls.length, 0, 're-open is deferred until settle() closed the previous menu')
+  setMenu({ open: false, hit: null, groups: [], highlight: null })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(toggleCalls.length, 1, 'the hidden submenu opens on the next microtask')
+  assert.equal(toggleCalls[0].source, 'relay-subagents')
+  assert.deepEqual(JSON.parse(JSON.stringify(toggleCalls[0].hit)), { trigger: '@', query: '', quoted: false, position: 'leading', span })
+
+  const expanded = await registeredSource.candidates(session, req(''))
+  assert.equal(expanded[0].name, '返回主对话')
+  assert.equal(typeof expanded[0].icon, 'function')
+  assert.equal(expanded[1].name, '子对话一')
+  assert.equal(expanded[1].section, '子对话')
+  assert.equal(expanded[1].icon, 'session')
+  assert.equal(expanded[2].description, '/other', 'cross-workspace subagent rows keep their location')
+  assert.equal(expanded[1].description, undefined)
+
+  const picked = registeredSource.onPick({ candidate: expanded[1], session, position: 'leading', via: 'menu', action: 'pick', span })
+  assert.deepEqual(JSON.parse(JSON.stringify(picked)), {
+    insert: {
+      source: 'reference',
+      ref: '@[子对话一](dsh-session:InN1Yi1vbmUi)',
+      label: '子对话一',
+      appearance: 'session',
+      clipboardText: '@[子对话一](dsh-session:InN1Yi1vbmUi)',
+    },
+  }, 'picking a subagent inserts a normal session reference through the built-in reference codec')
+
+  setMenu({ open: false, hit: null, groups: [], highlight: null })
+  assert.equal((await registeredSource.candidates(session, req('')))[0].name, '展开 2 个', 'closing the menu collapses the hidden group again')
+
+  // Re-expand, then use the back row: it returns to the ordinary reference list.
+  const again = await registeredSource.candidates(session, req(''))
+  registeredSource.onPick({ candidate: again[0], session, position: 'leading', via: 'menu', action: 'pick', span })
+  setMenu({ open: false, hit: null, groups: [], highlight: null })
+  await Promise.resolve()
+  await Promise.resolve()
+  const expandedAgain = await registeredSource.candidates(session, req(''))
+  registeredSource.onPick({ candidate: expandedAgain[0], session, position: 'leading', via: 'menu', action: 'pick', span })
+  setMenu({ open: false, hit: null, groups: [], highlight: null })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(toggleCalls.at(-1).source, 'reference', 'back opens the normal reference group (files + main conversations)')
+  assert.deepEqual(JSON.parse(JSON.stringify(toggleCalls.at(-1).hit)), { trigger: '@', query: '', quoted: false, position: 'leading', span })
+
+  hostRows = []
+  assert.equal((await registeredSource.candidates(session, req(''))).length, 0, 'no toggle row when the host reports no subagent candidates')
+  hostRows = subagentRows
+  failRpc = true
+  assert.equal((await registeredSource.candidates(session, req(''))).length, 0, 'an RPC failure hides the group instead of breaking the menu')
+  failRpc = false
+
+  for (const { run } of effects.reverse()) run()
+  assert.equal(registeredSource, null, 'plugin disposal removes only the relay @ source')
+  pass('relay main @ menu splits main conversations and a clickable collapsed 子对话 submenu; toggle/back reopen through the controller, subagent picks insert normal session references, state resets on close, and non-relay/RPC failures stay silent')
+}
 console.log('PASS  ' + checks + ' test groups passed (offline, Node built-ins only)')

@@ -829,6 +829,51 @@ try {
   assert.equal(afterGiant.revision, snapJ.revision)
   const unknownAction = await call(ctxJ, { action: 'apply', config: clone(defaults()), revision: snapJ.revision })
   assert.equal(unknownAction.ok, false); assert.ok(unknownAction.error.message.includes('不支持'))
+
+  // 15b. The read-only referenceSubagents RPC backs the relay main @ submenu.
+  const refAgent = makeAgent(ctxJ, 'ref-parent', 'relay-quality', { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+  const normalAgent = makeAgent(ctxJ, 'ref-normal', '', { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+  const workerAgent = makeAgent(ctxJ, 'ref-worker', 'relay-worker', { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' })
+  const refRecords = [
+    { header: { id: refAgent.id, origin: 'user' }, title: 'parent root' },
+    { header: { id: 'ref-sub-one', origin: 'subagent', parentSession: refAgent.id }, title: 'ref child one' },
+    { header: { id: 'ref-sub-two', origin: 'subagent', parentSession: 'other-root' }, title: 'ref child two' },
+    { header: { id: 'ref-normal-one', origin: 'user' }, title: 'ref ordinary' },
+    { header: { id: 'ref-legacy-one', origin: 'user', parentSession: refAgent.id }, title: 'ref legacy ordinary' },
+  ]
+  const refResolverCalls = []
+  ctxJ.sessionReferenceResolver = {
+    config: { candidateLimit: 50 },
+    ctx: { sessionQuery: { async listSessions() { return refRecords } } },
+    async listCandidates(agent, query = '', limit = 50, signal) {
+      refResolverCalls.push({ agent, query, limit, signal })
+      if (signal && signal.aborted) throw new Error('cancelled')
+      return refRecords
+        .filter(record => record.header.id !== agent.id)
+        .filter(record => !query || record.title.includes(query))
+        .slice(0, limit)
+        .map(record => ({ sessionId: record.header.id, label: record.title, displayTitle: record.title, cwd: '/workspace', sameWorkspace: true, createdAt: 1 }))
+    },
+  }
+  const refMenu = await ok(ctxJ, { action: 'referenceSubagents', session: refAgent.id, query: '' })
+  assert.deepEqual(refMenu.candidates.map(candidate => candidate.sessionId), ['ref-sub-one', 'ref-sub-two'], 'only durable origin=subagent sessions reach the submenu')
+  assert.equal(refMenu.candidates[0].mention, '@[ref child one](dsh-session:' + Buffer.from(JSON.stringify('ref-sub-one'), 'utf8').toString('base64url') + ')')
+  assert.equal(refMenu.candidates[0].label, 'ref child one')
+  assert.equal(refMenu.candidates[0].sameWorkspace, true)
+  const refQuery = await ok(ctxJ, { action: 'referenceSubagents', session: refAgent.id, query: 'child two' })
+  assert.deepEqual(refQuery.candidates.map(candidate => candidate.sessionId), ['ref-sub-two'], 'the query is forwarded to the original resolver')
+  assert.equal(refResolverCalls.at(-1).limit, 500, 'the host cap is 500 candidates')
+  assert.equal(refResolverCalls.at(-1).query, 'child two')
+  assert.equal(refResolverCalls.at(-1).agent.id, refAgent.id)
+  assert.deepEqual((await ok(ctxJ, { action: 'referenceSubagents', session: normalAgent.id, query: '' })).candidates, [], 'non-relay sessions keep DSH native menus')
+  assert.deepEqual((await ok(ctxJ, { action: 'referenceSubagents', session: workerAgent.id, query: '' })).candidates, [], 'internal relay workers keep DSH native menus')
+  assert.deepEqual((await ok(ctxJ, { action: 'referenceSubagents', session: 'missing-session', query: '' })).candidates, [], 'unknown sessions return an empty list')
+  assert.equal((await fail(ctxJ, { action: 'referenceSubagents', session: refAgent.id, query: '', extra: true })).message.includes('参数无效'), true)
+  assert.equal((await fail(ctxJ, { action: 'referenceSubagents', session: '', query: '' })).message.includes('会话'), true)
+  assert.equal((await fail(ctxJ, { action: 'referenceSubagents', session: refAgent.id, query: 'x'.repeat(201) })).message.includes('搜索'), true)
+  assert.equal(refResolverCalls.length, 2, 'invalid or non-managed requests never reach the resolver')
+  assert.equal(ctxJ._state.route.path, '/api/dsh-model-relay-v1')
+  delete ctxJ.sessionReferenceResolver
   pass('RPC enforces UTF-8 512KB+envelope limit, rejects wrong content type/malformed/oversized/wrong envelopes and unknown actions')
 
   // 16. Missing/broken storage degrades to read-only and never applies defaults.

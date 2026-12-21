@@ -1,15 +1,20 @@
 # 发行指南
 
-适用于 `dsh-model-relay` 的 `v1.0.0-beta.10`：MIT、GitHub 个人公开仓库 [3jsos/dsh-model-relay](https://github.com/3jsos/dsh-model-relay)。本版本是预发布，**不发布 npm**。本指南描述可复现的发行流程；具体版本的发布状态以仓库的 GitHub Actions 和 Releases 页面为准。
+适用于 `dsh-model-relay` 的 `v1.0.0-beta.12`：MIT、GitHub 个人公开仓库 [3jsos/dsh-model-relay](https://github.com/3jsos/dsh-model-relay)。本版本是预发布，**不发布 npm**。本指南描述可复现的发行流程；具体版本的发布状态以仓库的 GitHub Actions 和 Releases 页面为准。
+
+> **beta.12 本地候选说明（2026-12-21）：** 当前版本为 `v1.0.0-beta.12`，本指南正文中的当前标签、归档名与命令请使用 `v1.0.0-beta.12`、`dsh-model-relay-1.0.0-beta.12.tgz`、`dsh-model-relay-1.0.0-beta.12.tgz.sha256`，例如 `node tools/package.mjs --tag v1.0.0-beta.12 --out dist` 与 `--sha256` 同理。beta.12 已在当前 Desktop profile 本地安装并应用：默认 `quality` 模式写入 2026-12-21 Astra × DSF 谷价实测推荐的默认质量协作策略（`QUALITY_INSTRUCTION`），`reviewSection` 由强制每次复核改为按需复核。GitHub 发布由标签 `v1.0.0-beta.12` 的 Release 工作流生成（见下文推送步骤），状态以 Actions/Releases 页面为准；未发布 npm；真实模型 E2E 与安装后的新会话实跑未验证；beta.11 为上一本地候选，其历史与本地打包产物保留。
+>
+> **beta.11 本地候选说明（2026-12-18）：** 当前版本为 `v1.0.0-beta.11`，本指南正文中的当前标签、归档名与命令请使用 `v1.0.0-beta.11`、`dsh-model-relay-1.0.0-beta.11.tgz`、`dsh-model-relay-1.0.0-beta.11.tgz.sha256`，例如 `node tools/package.mjs --tag v1.0.0-beta.11 --out dist` 与 `--sha256` 同理。beta.11 已在当前 Desktop profile 本地安装并应用，但当前桌面页仍加载上一版客户端模块（boot 图中 `dsh-model-relay` revision 未刷新），真实 UI 核对尚未完成，需完整重启 DSH 后核对客户端 `@` 源 `relay-subagents` 经只读 RPC `referenceSubagents` 列出的“子对话”隐藏菜单（`InputTriggerController.toggleSource` 打开同一菜单的子对话视图，见 CHANGELOG 与 README）；尚未创建 GitHub 标签或发布，未发布 npm，真实模型 E2E 仍未验证。beta.10 为上一本地候选（本地安装验证于 2026-12-17），其历史与本地打包产物保留。
 
 > **保留历史版本与已打包候选。** `v1.0.0-beta.1`、`v1.0.0-beta.2`、`v1.0.0-beta.3`、`v1.0.0-beta.4`、`v1.0.0-beta.5`、`v1.0.0-beta.6`、`v1.0.0-beta.7` 与 `v1.0.0-beta.8` 的标签、GitHub Release、资产与 CHANGELOG 条目按既有记录保留：不删除、不移动、不改写。上一本地候选 `v1.0.0-beta.9`（未安装、未发布）的 CHANGELOG 历史与 `dist/` 中既有本地打包产物（`.tgz`、`.sha256`、检查记录）同样保留、不覆盖；不要假定它已有标签或 Release。不要把历史资产名复用为 beta.10。本指南未特别标注为历史的版本号、标签、资产名与命令均对应 `v1.0.0-beta.10`。**验收状态（2026-12-17）：** beta.10 是本地候选，已在本机 Desktop profile 从本地 beta.10 tgz 安装并应用（`application: applied`）：`list_bundles` 显示 `dsh-model-relay` 1.0.0-beta.10 且 enabled/installed 均为 true，旧 `@local/dsh-ai-collab` 停用，`selectedDefault` 仍为 `relay-quality`，`dsh_relay_config read` 显示 `runtime.active`/`appliedActive` 为 true、`legacy.detected` 为 false。已完成一次真实 UI 的只读核对：新开会话的预设下拉只显示内置模式与新版接力预设；在空输入框仅键入 `@` 后，引用菜单分组为“文件与文件夹”“对话”“插件”，未出现“子智能体”会话分组，未出现 `origin=subagent` 的会话候选（菜单 50 条对话候选均对应非 subagent 根会话；磁盘上 241 个 `origin=subagent` 会话中有标题者无一出现），普通根会话与文件引用仍可见；“插件”分组仍列出已安装插件入口。验证后已清空输入并退出草稿，未发送消息、未发起模型请求。真实模型 E2E 尚未验证/未通过，其他手工核对项仍未验收；未发布到 npm。GitHub 发布由标签 `v1.0.0-beta.10` 的 Release 工作流生成，发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 与 Actions 页面为准。下文是可复现的发行流程与验收清单。
 
 ## 版本、标签与资产
 
-- `package.json` 的 `version` 为 `1.0.0-beta.10`，`private: true` 阻止 npm 发布，许可证为 MIT。
-- 发布标签固定为 `v1.0.0-beta.10`；打包预检要求标签等于 `v` 加包版本，`verify.mjs` 要求 `CHANGELOG.md` 包含对应版本条目并保留历史版本条目。
-- 标签 `v1.0.0-beta.10` 的工作流成功后，GitHub Release 应附上 `dsh-model-relay-1.0.0-beta.10.tgz` 与 `dsh-model-relay-1.0.0-beta.10.tgz.sha256`。标签含连字符，发布脚本自动把该 Release 标为预发布。
-- 历史 `v1.0.0-beta.1`、`v1.0.0-beta.2`、`v1.0.0-beta.3`、`v1.0.0-beta.4`、`v1.0.0-beta.5`、`v1.0.0-beta.6`、`v1.0.0-beta.7` 与 `v1.0.0-beta.8` 的标签、Release、资产和 CHANGELOG 条目保留，供已有安装与回退使用；不要把新版本的资产写成旧版本名，也不要覆盖旧版本的发布。
+- `package.json` 的 `version` 为 `1.0.0-beta.12`，`private: true` 阻止 npm 发布，许可证为 MIT。
+- 发布标签固定为 `v1.0.0-beta.12`；打包预检要求标签等于 `v` 加包版本，`verify.mjs` 要求 `CHANGELOG.md` 包含对应版本条目并保留历史版本条目。
+- 标签 `v1.0.0-beta.12` 的工作流成功后，GitHub Release 应附上 `dsh-model-relay-1.0.0-beta.12.tgz` 与 `dsh-model-relay-1.0.0-beta.12.tgz.sha256`。标签含连字符，发布脚本自动把该 Release 标为预发布。
+- 历史 `v1.0.0-beta.1`、`v1.0.0-beta.2`、`v1.0.0-beta.3`、`v1.0.0-beta.4`、`v1.0.0-beta.5`、`v1.0.0-beta.6`、`v1.0.0-beta.7`、`v1.0.0-beta.8`、`v1.0.0-beta.10` 与 `v1.0.0-beta.11` 的标签、Release、资产和 CHANGELOG 条目保留，供已有安装与回退使用；不要把新版本的资产写成旧版本名，也不要覆盖旧版本的发布。
+- 上一本地候选 `v1.0.0-beta.11` 与 `v1.0.0-beta.10` 的 CHANGELOG 条目、README/SECURITY 验收说明与 `dist/` 中既有本地打包产物保留；beta.12 为当前本地候选，其标签与 Release 由本流程创建；beta.11 为上一本地候选，未打标签、未发布。
 - 上一本地候选 `v1.0.0-beta.9` 的 CHANGELOG 条目与 `dist/` 中既有本地打包产物和检查记录保留，供本地核对与回退；因未发布，不把它们写成已有标签、Release 或可下载资产。
 - README 安装地址中的 `<40位完整提交哈希>` 是供复制时替换的变量；仓库所有者和标签已写为本项目实际值。
 

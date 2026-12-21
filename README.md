@@ -1,7 +1,15 @@
 # 模型协作中心 · dsh-model-relay
 
-`v1.0.0-beta.10` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`） · 暂不发布 npm
+`v1.0.0-beta.12` · MIT · DSH `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`，已在 `0.3.0-rc.4` 上验证） · 暂不发布 npm
 
+> beta.12 把 2026-12-21 Astra × DSF 谷价实测中推荐的协作逻辑设为默认 `quality` 模式（“接力 · 质量协作”）：先做任务分类与风险识别；简单低风险交 `relay_quick`（DSF Low）；重复/批量任务由 Astra 制定一次可复用的验收清单，再交 `relay_execute`（DSF High）执行；复杂、高价值、关键决策由 Astra High 分析决策；自动验收优先；只有失败证据、高风险异常或关键结论需要独立证据时，才按需调用 `relay_review`（Astra High）；验收通过即停止，不无条件全量复核、不循环互审。同时把原先“每次实质变更后必须复核”的固定提示改为按需复核。配置 schema、模型别名、角色绑定、成本调度与权限不变；新策略对新会话生效，已有会话保留原绑定。
+>
+> **验收状态（2026-12-21）：** beta.12 是本地候选，已在当前 Desktop profile 从本地 beta.12 tgz 安装并应用（`application: applied`）：`dsh-model-relay` 1.0.0-beta.12 的 enabled/installed 为 true，`selectedDefault` 仍为 `relay-quality`；默认 `quality` 配置已写入推荐策略并通过离线编译/校验与测试。真实模型 E2E 与安装后的新会话实跑尚未完成；未发布到 npm。GitHub 发布由标签 `v1.0.0-beta.12` 的 Release 工作流生成，发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。
+>
+> beta.11 在 beta.10 基础上，把接力主对话 `@` 菜单中原本完全隐藏的子对话放进一个**可点击展开的“子对话”隐藏菜单**：主菜单仍只显示文件、主对话与插件；未展开时只显示“子对话”分组下的“展开 N 个”行，点击/回车后进入只列出子对话的菜单（含“返回主对话”），选择后仍按普通 session 引用插入。只改候选呈现，不删除或修改会话，不阻止手输 mention、拖拽引用、已有引用或 prepare 内容，不是权限隔离；普通会话与内部 worker/critic 的 `@` 菜单保持 DSH 原生行为。其余沿用 beta.10 的过滤与 beta.9 的账本、预算、`autoRestore`、等待提示及成本调度保护；配置 schema 与 beta.5 契约不变。
+>
+> **验收状态（2026-12-18）：** beta.11 是本地候选，已在本机 Desktop profile 从本地 beta.11 tgz 安装并应用（`application: applied`）：`dsh-model-relay` 1.0.0-beta.11 的 enabled/installed 为 true，`selectedDefault` 仍为 `relay-quality`，旧 `@local/dsh-ai-collab` 停用。**真实 UI 核对尚未完成**：安装返回 `application: applied`，但当前桌面窗口仍加载上一版客户端模块（页面 boot 图中 `dsh-model-relay` 的 revision 未随安装、启停或页面刷新变化），实际 `@` 菜单没有出现“子对话”分组；需要完整重启 DSH（或使客户端模块图重建）后，在接力主对话输入 `@` 再核对“子对话”分组、点击展开、选择与“返回主对话”。离线测试见下文；真实模型 E2E 尚未验证/未通过，其他手工项仍未验收；未发布到 npm。GitHub 发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。
+>
 > beta.10 在 beta.9 候选基础上，为接力主对话的 @ 引用候选隐藏所有子代理会话（直接、嵌套、其他会话）；仅影响候选列表，不删除或修改会话，不阻止手输 mention、拖拽引用、已有引用或 prepare 内容，不是权限隔离。其余沿用 beta.9 的 Token 用量账本与默认关闭的每受管 root 预算、默认关闭的配额守卫自动回升（`autoRestore`）、子代理等待与唤醒提示及更严格的成本调度手动选择保护；配置 schema 与 beta.5 契约不变。完整复盘、已验证范围与仍待改进见 [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md)（beta.8 历史条目与 beta.9/beta.10 补充说明均保留）。
 >
 > **验收状态（2026-12-17）：** beta.10 是本地候选，已在本机 Desktop profile 从本地 beta.10 tgz 安装并应用（`application: applied`）：`list_bundles` 显示 `dsh-model-relay` 1.0.0-beta.10 且 enabled/installed 均为 true，旧 `@local/dsh-ai-collab` 停用，`selectedDefault` 仍为 `relay-quality`，`dsh_relay_config read` 显示 `runtime.active`/`appliedActive` 为 true、`legacy.detected` 为 false。已完成一次真实 UI 的只读核对：新开会话的预设下拉只显示内置模式与新版接力预设；在空输入框仅键入 `@` 后，引用菜单分组为“文件与文件夹”“对话”“插件”，未出现“子智能体”会话分组，未出现 `origin=subagent` 的会话候选（菜单 50 条对话候选均对应非 subagent 根会话；磁盘上 241 个 `origin=subagent` 会话中有标题者无一出现），普通根会话与文件引用仍可见；“插件”分组仍列出已安装插件入口。验证后已清空输入并退出草稿，未发送消息、未发起模型请求。真实模型 E2E 尚未验证/未通过，其他手工核对项仍未验收；未发布到 npm。GitHub 发布由标签 `v1.0.0-beta.10` 的 Release 工作流生成，发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。
@@ -49,7 +57,7 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 其他来源：
 
-- **GitHub Release 压缩包**：从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 列表查看并下载与本版本对应的 `dsh-model-relay-1.0.0-beta.10.tgz` 与 `dsh-model-relay-1.0.0-beta.10.tgz.sha256`（beta.10 是本地候选，已在本机 Desktop profile 本地安装验证；GitHub 发布由标签 `v1.0.0-beta.10` 的 Release 工作流生成，是否已有该版本资产以 Releases 页面为准）。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。
+- **GitHub Release 压缩包**：从 [Releases](https://github.com/3jsos/dsh-model-relay/releases) 列表查看并下载与本版本对应的 `dsh-model-relay-1.0.0-beta.12.tgz` 与 `dsh-model-relay-1.0.0-beta.12.tgz.sha256`（beta.12 是本地候选，已在本机 Desktop profile 本地安装验证；GitHub 发布由标签 `v1.0.0-beta.12` 的 Release 工作流生成，是否已有该版本资产以 Releases 页面为准）。核对 SHA-256 后，在**添加插件**里填入 `.tgz` 路径或 HTTPS 地址。
 - **本地源码目录**（开发者）：把仓库的**绝对目录路径**填入**添加插件**。DSH 以链接方式使用目录；修改 `panel.js`、`panel.css` 或 `register.mjs` 后要运行 `node build.mjs`，并按需重新启用或重启 DSH。
 - **不要从 npm 安装**：包标记为 `private`，本版本不发布到 npm，也没有插件市场条目。
 
@@ -107,11 +115,25 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 
 | 默认模式 ID / 名称 | `role`（主代理） | 分工 | 默认绑定（示例） |
 | --- | --- | --- | --- |
-| `quality` · 接力 · 质量协作 | `lead` 只读分析 | 只读主代理负责拆解、读取证据、交办与验收；不能写文件或运行命令，必须绑定主执行，可选用助手、独立审阅。 | 主 `analyst`；执行 `worker`；助手 `helper`；审阅 `analyst` |
+| `quality` · 接力 · 质量协作 | `lead` 只读分析 | 只读主代理负责分类、拆解、读取证据、交办与验收；默认按 beta.12 质量协作策略分工：简单低风险→`relay_quick`（DSF Low），重复/批量→Astra 清单+`relay_execute`（DSF High），复杂/高价值→Astra High 分析决策；自动验收优先，按需 `relay_review` 异常升级，通过即停止。 | 主 `analyst`；执行 `worker`；助手 `helper`；审阅 `analyst` |
 | `fast` · 接力 · 快省协作 | `execute` 主执行 | 主代理直接读写文件、运行命令和测试，受 DSH 沙箱、审批和配额约束；可委派已配置的审阅等角色。 | 主 `worker`；审阅 `analyst` |
 | `review` · 接力 · 只读审阅 | `review` 只读审阅 | 只允许读取、检索与读取图片；不能写文件、执行、运行测试或派工。 | 主 `analyst`；无派工角色 |
 
 角色映射到内部工具：主执行 `relay_execute`、轻量执行 `relay_quick`、独立审阅 `relay_review`。这些工具和内部 `relay-worker`/`relay-critic` 子代理由插件在应用后注册，不需要手动选择。角色创建后固定；非全新配置中，保存或应用不能移除已有模式或改变其角色（内置 `quality`/`fast`/`review` 的角色固定；全新配置首次的内置草稿可只保留一个自定义模式）。实际可用工具、子代理和图片能力以当前 DSH 注册、模型能力及权限为准；模式提示不会放宽沙箱或审批。
+
+### 默认 `quality` 质量协作策略（beta.12）
+
+`modes.quality.instruction` 默认写入 `lib/defaults.js` 的 `QUALITY_INSTRUCTION`（`examples/relay.json` 同步），内容来自 2026-12-21 的 Astra × DSF 谷价实测推荐：
+
+1. **先分类任务与风险**：看复杂度、可验证性、交付时限和出错代价；不对所有任务套同一流程。
+2. **简单低风险**（机械批处理、低风险提取/信息草稿）→ `relay_quick`（helper 别名首选 DSF Low）；金额、单位、数值、约束排程、SQL、代码、关键结论出错代价高，不得只凭 DSF Low 自述通过。
+3. **重复/批量任务**（同类清洗、报表、批量编程、系列文档/格式统一）→ 先由主代理（Astra）制定一次可复用的验收清单（输入字段、高风险边界、可执行检查、停止条件、需人判断项），再交 `relay_execute`（executor 别名首选 DSF High）执行；同类任务复用清单，不重复规划。
+4. **复杂、高价值、关键决策或紧急任务** → 由主代理（Astra High）负责分析、方案与关键决策，实现交 `relay_execute` 分模块执行。
+5. **自动验收优先** → 要求执行者运行单元测试、独立复算、事件重放/对账、边界/反例、SQL 对照、可行性/最优性验证等并带回命令、实际输出与改动路径；主代理读取实际结果核对；验收覆盖金额/单位、合计、边界、空值、重复键、排程约束与最优性等真实错误类型。
+6. **证据驱动升级与提前终止** → 验收通过且无实质未决风险即交付并停止，不做无条件全量复核、不循环互审；只有自动验收失败、已有异常证据、风险高且无法自动验证，或关键结论需要独立证据时才调用 `relay_review`（Astra High）做针对性复核，提供失败位置、最小输入、实际结果、预期结果、复现命令与要质疑的风险。复核可驳回误报，同一问题一次修订仍失败就保留失败样例、当前结果与待确认假设，停止返工并交用户决定。
+7. **控制代理启动成本** → 每次独立代理约 1.9 万 token 固定上下文；优先合并同类任务、复用规划与既有代理，不无条件同时启动多个审阅者。
+
+为此 `lib/compile.mjs` 的 `reviewSection` 把原先“配置了 `relay_review` 就必须在每次实质变更后复核”的固定义务改为按需独立复核；`relay_review` 目标与角色绑定保持不变。策略作为 `quality.instruction` 追加在 lead 提示词末尾；`fast`、`review`、`relay-worker`、`relay-critic` 不继承该策略。保存并应用后**新建**的接力质量会话使用新策略；已有会话保留原绑定与旧提示。
 
 ## 为模型别名配置候选模型（1–3 个）
 
@@ -181,6 +203,18 @@ Magpie 的网关协议、路由和 CLI 由 Magpie 自己提供，说明见 [Magp
 - **生效范围**：仅当 `runtime.managedPresetFor(agent)` 返回本插件托管的接力主预设（排除内部 `relay-worker`、`relay-critic`）时，按会话 `header.origin === 'subagent'` 过滤候选，隐藏直接、嵌套与其他会话的子代理会话；普通用户会话（即使有 `parentSession`）保留。保持原排序、查询、自身排除、`limit` 重填及取消语义；`Remote('candidates')` 经 `remoteExportCandidates` 动态调用 `this.listCandidates`，同样经过包装。
 - **不改动的路径与失败处理**：普通非接力会话、内部 `relay-worker` / `relay-critic` 与未托管预设直接委托原方法，不额外查询来源。来源查询服务缺失、同步抛错、异步拒绝、返回非数组或结构无效时 fail-open，返回原候选；真实候选错误与取消继续传播。`dispose` 或服务替换恢复原方法，重复安装/释放以引用计数共享同一包装。
 - **边界**：只改变本插件进程内的候选列表，**不删除或修改会话**，不阻止手动输入 mention、拖拽引用、已有引用或 `prepare` 内容（本实现未处理这些路径），**不是权限隔离**。它依赖 DSH `0.3.0-rc.3` 的 `sessionReferenceResolver`、`sessionQuery` 与 gateway 结构，DSH 升级后需重新验证。以上为本地源码与进程内测试说明。2026-12-17 已在本机 Desktop profile 安装并应用 beta.10，并完成真实 UI 的只读核对：新建会话（预设“接力 · 质量协作”）仅键入 `@` 后，引用菜单分组为“文件与文件夹”“对话”“插件”，未出现“子智能体”会话分组或 `origin=subagent` 会话候选，文件引用可见；验证后已清空输入并退出草稿，未发送消息或发起模型请求。真实模型 E2E 仍未验证/未通过，其他手工项见 docs/RELEASE.md。
+
+## 接力主对话的子对话隐藏菜单（beta.11）
+
+beta.11 保留上面的 process-local 过滤：内置 `reference` 源仍只列出主对话与文件。为了不把子对话彻底变成不可选，插件另外注册一个同 trigger 的客户端 `@` 源 `relay-subagents`（`order: 0.5`、`showGroupTitle: false`），并新增只读 Host RPC `referenceSubagents`：
+
+- **主菜单保持“仅主对话”**：`reference-filter.js` 的包装对托管接力主预设继续过滤 `origin === 'subagent'`；非接力会话、`relay-worker`、`relay-critic` 仍然委托原方法（原样 fail-open）。`relay-subagents` 在这些会话的 `referenceSubagents` 返回空，因此不出现“子对话”分组。
+- **未展开的隐藏入口**：在托管接力主对话中，`relay-subagents` 的候选在菜单里只显示为“子对话”分组下的“展开 N 个”一行（N 为当前查询匹配、由 Host 返回的子对话数，最多 500）。`N` 为 0 或 RPC 失败时该分组自动隐藏，不影响其余菜单。
+- **点击展开、选择与返回**：来源候选在 `@` 菜单中始终只读；用户点击或回车“展开 N 个”行后，客户端通过 `InputTriggerController.toggleSource('relay-subagents', hit)` 重新打开同一 `@` 菜单，只显示本源候选：顶部“返回主对话”行，随后“子对话”分组内的子对话条目（沿用创建标签/显示标题、工作区位置；跨工作区条目显示 cwd 说明）。点击/回车“返回主对话”会打开内置 `reference` 分组（文件与主对话）。`toggleSource` 的动作不改写草稿文本，`onPick` 只返回 `'handled'`，由下一微任务重开菜单。
+- **选择仍是普通 session 引用**：选中子对话后 `onPick` 返回 `{ insert: { source: 'reference', ref: mention, label, appearance: 'session', clipboardText: mention } }`，由 DSH 内置 `ui-reference` 的 codec 序列化并插入既有 mention，不改变引用/快照/权限语义。
+- **数据来源**：Host 的 `listSubagentReferenceCandidates(ctx, agent, query, limit, signal)` 取 `sessionReferenceResolver` 的原始 `listCandidates`（绕过 beta.10 的包装；包装未安装时使用当前方法），再以 `sessionQuery.listSessions` 的 `header.origin === 'subagent'` 过滤，并用与 DSH 相同的规则生成规范 `@[label](dsh-session:…)` mention；排序/查询/自身排除/limit 由原解析器决定。不写入任何会话历史；只读的服务缺失、来源失败、取消或异常返回空或中止，不抛出到菜单外。
+- **状态与清理**：展开状态、查询文本、控制器订阅都只存在当前页面客户端闭包中；菜单关闭（选择、Escape、点击外部、全部候选为空）时清除该会话的展开与查询状态；插件停用时注销该 source、退订并清理，主面板与其它入口不受影响。
+- **边界**：只改变本源在 `@` 菜单中的展示与一次只读候选查询，**不删除或修改会话**，不阻止手动输入 mention、拖拽引用、已有引用或 `prepare` 内容，**不是权限隔离**；不覆盖 `reference` 源的 `onPick`/`codec`，也不改变 DSH 安装文件。依赖 DSH `0.3.0-rc.4` 的 `inputTriggers`、`InputTriggerController.toggleSource`、`sessionReferenceResolver`、`sessionQuery`、`ui-input-trigger` 菜单 reducer 与 `ui-reference` codec；DSH 升级后需重新验证。`referenceSubagents` 的请求经本插件已有 `/api/dsh-model-relay-v1` 认证 RPC 通道发出，不接受任意路径或凭据。
 
 ## Token 用量账本与每受管 root 预算（beta.9）
 
@@ -305,7 +339,7 @@ node build.mjs           # 从 panel.js、panel.css、register.mjs 生成 client
 node build.mjs --check   # 只检查 client.js 是否与确定性构建一致，不写入
 node verify.mjs          # 清单/隐私扫描/确定性构建/零依赖/CLI 与编译测试
 node cli.mjs check       # 校验默认 examples/relay.json
-node tools/package.mjs --tag v1.0.0-beta.10 --out dist  # 仅打包预检，不生成归档
+node tools/package.mjs --tag v1.0.0-beta.12 --out dist  # 仅打包预检，不生成归档
 node tools/check-relay-e2e.mjs --help                   # 查看离线记录检查脚本用法
 ```
 

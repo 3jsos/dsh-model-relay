@@ -2,6 +2,37 @@
 
 本项目的版本号和变更记录遵循 [Semantic Versioning](https://semver.org/) 与 [Keep a Changelog](https://keepachangelog.com/) 的约定。
 
+## [1.0.0-beta.12] - 2026-12-21
+
+> **验收状态（2026-12-21）：** beta.12 是本地候选，已在当前 Desktop profile 从本地 beta.12 tgz 安装并应用（`application: applied`）；`dsh-model-relay` 1.0.0-beta.12 的 enabled/installed 为 true，`selectedDefault` 仍为 `relay-quality`。默认 `quality` 模式已带上 `QUALITY_INSTRUCTION`（依据 2026-12-21 Astra × DSF 谷价实测推荐）：先做任务分类与风险识别；简单低风险交 `relay_quick`（DSF Low）；重复/批量先由 Astra 制定可复用验收清单、再交 `relay_execute`（DSF High）执行；复杂/高价值由 Astra High 分析决策；自动验收优先；只有自动验收失败、异常证据、高风险歧义或关键结论需要独立证据时才按需调用 `relay_review`（Astra High）；验收通过即停止，不无条件全量复核、不循环互审。`reviewSection` 中原先“每次实质变更完成后必须复核”的固定要求改为按需复核。新策略对新会话生效（已有会话保留原绑定）；离线测试通过；真实模型 E2E 与安装后的真实新会话验证尚未完成；未发布到 npm；GitHub 发布由标签 `v1.0.0-beta.12` 的 Release 工作流生成，发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准。
+>
+> beta.12 基于本地候选 beta.11，只调整默认 `quality` 模式的补充要求与共享的复核/升级提示；配置 schema（`version: 1`、角色固定、字段集合）不变；beta.1–beta.11 历史条目与本地打包产物保留。
+
+### Added
+
+- **默认质量协作策略（`QUALITY_INSTRUCTION`）**：`lib/defaults.js` 导出 `QUALITY_INSTRUCTION` 并写入 `modes.quality.instruction`；`examples/relay.json` 同步。策略覆盖：①任务分类与风险识别；②简单低风险且验收客观明确的任务交 `relay_quick`（helper 别名首选 DSF Low），但金额/单位/数值/约束/SQL/代码/关键结论出错代价高，不得只凭 DSF Low 自述通过；③重复或批量任务由主代理（Astra）制定一次可复用的验收清单（输入字段、高风险边界、可执行检查、停止条件、需人判断项），再交 `relay_execute`（DSF High）按清单执行；④复杂、高价值、关键决策或紧急任务由 Astra High 分析并决策，实现交 `relay_execute` 分模块完成；⑤自动验收优先（单测、独立复算、事件重放/对账、边界/反例、SQL 对照、可行性/最优性验证），必须读取实际输出核对；⑥证据驱动升级与提前终止——验收通过即交付并停止，不做无条件全量复核、不循环互审，只有失败证据/高风险异常/关键结论需要独立证据时才调用 `relay_review`（Astra High），并只提供失败位置、最小输入、实际结果、预期结果、复现命令与要质疑的风险；复核可驳回误报，同一问题一次修订仍失败就保留失败样例与假设停止返工；⑦控制代理启动成本（每次独立代理约 1.9 万 token 固定上下文）。
+- **按需独立复核**：`lib/compile.mjs` 的 `reviewSection` 不再要求配置了 `relay_review` 的模式在每次实质变更后强制复核；改为默认以确定性验收和当前模式补充要求为准，按异常证据/高风险歧义/关键结论按需发起针对性复核，并明确同一问题修订一次仍失败即停止返工。`relay_review` 目标与角色绑定保持不变，质量模式仍由 Astra High 承担审计升级。
+- **测试**：`test/compile.test.mjs` 更新默认配置断言，新增默认质量策略覆盖率与“无无条件复核/无策略泄漏到其他模式”测试；`verify.mjs` 版本历史与文档断言同步。
+
+### Changed
+
+- **版本与文档**：版本升级至 `1.0.0-beta.12`；同步 README、SECURITY、docs/PROVIDERS.md、docs/RELEASE.md、docs/RETROSPECTIVE.md。默认配置的 `models`、角色绑定、`costScheduler` 与 schema 不变；仅 `quality.instruction` 与复核提示变化。
+
+## [1.0.0-beta.11] - 2026-12-18
+
+> **验收状态（2026-12-18）：** beta.11 是本地候选，已在本机 Desktop profile 从本地 beta.11 tgz 安装并应用（`application: applied`）：`dsh-model-relay` 1.0.0-beta.11 的 enabled/installed 为 true，`selectedDefault` 仍为 `relay-quality`，旧 `@local/dsh-ai-collab` 停用。**真实 UI 核对尚未完成**：安装返回 `application: applied`，但当前桌面窗口仍加载上一版客户端模块（页面 boot 图中 `dsh-model-relay` 的 revision 未随安装、启停或页面刷新变化），实际 `@` 菜单没有出现“子对话”分组；已验证的是 Host RPC/模块与客户端源逻辑的离线测试。需要完整重启 DSH（或使客户端模块图重建）后，在接力主对话输入 `@` 再核对“子对话”分组、点击展开、选择与“返回主对话”；在完成前不能写成已通过真实 UI 验收。真实模型 E2E 尚未验证/未通过，其他手工项仍未验收；未发布到 npm。GitHub 发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。
+>
+> beta.11 基于本地候选 beta.10，只调整接力主对话的 `@` 引用菜单呈现；配置 schema、模型路由、守卫、成本调度、Token 账本与预算契约不变；beta.1–beta.10 历史条目与本地打包产物保留。
+
+### Added
+
+- **接力主对话的 `@` 子对话可点击隐藏菜单（`relay-subagents` 源 + `referenceSubagents` RPC）**：beta.10 的 process-local `reference-filter` 继续让内置 `reference` 源隐藏 `header.origin === 'subagent'` 的候选（`fail-open` 语义不变）；新增客户端 `@` 源 `relay-subagents`（`order: 0.5`、`showGroupTitle: false`）与 Host RPC `referenceSubagents`。仅当 `runtime.managedPresetFor(agent)` 为托管接力主预设（排除 `relay-worker` / `relay-critic`）时，Host 用 `listSubagentReferenceCandidates` 调用解析器原始的 `listCandidates`（绕过过滤包装）、再用 `sessionQuery.listSessions` 的持久 `header.origin === 'subagent'` 过滤，返回带规范 `@[label](dsh-session:…)` mention 的子对话候选（上限 500）；agent 不可用、来源查询失败、异常或取消时返回空或中止，不改变内置主候选列表。客户端未展开时只渲染“子对话”分组下的“展开 N 个”行；用户点击/回车后通过 `InputTriggerController.toggleSource('relay-subagents', hit)` 重新打开同一 `@` 菜单，但只显示本源子对话（带“返回主对话”行），不改写草稿；选择后经内置 `reference` codec 插入普通 session mention。关闭菜单后恢复折叠；输入新查询时沿用原生菜单重查并在展开状态下列出匹配子对话。该分组只在托管接力主对话中出现；普通会话与 `relay-worker` / `relay-critic` 的 `@` 菜单保持 DSH 原生行为。只改变候选展示并执行一次只读查询，不删除或修改会话，不阻止手输 mention、拖拽引用、已有引用或 `prepare` 内容，**不是权限隔离**；依赖 DSH `0.3.0-rc.4` 的 `inputTriggers`、`InputTriggerController.toggleSource`、`sessionReferenceResolver`、`sessionQuery`，DSH 升级后需重新验证。
+- **离线测试**：`test/reference-filter.test.mjs` 新增 `listSubagentReferenceCandidates` 的仅子代理过滤、原始 `limit`/`query`、规范 mention 转义、缺少服务/来源失败/取消行为；`test/client.test.mjs` 新增 `relay-subagents` 源的折叠、展开、返回、选择、关闭复位与 RPC 失败静默；`verify.mjs` 新增对应静态/运行时探针与版本、文档断言。
+
+### Changed
+
+- **版本与文档**：版本升级至 `1.0.0-beta.11`；同步 README、SECURITY、docs/PROVIDERS.md、docs/RELEASE.md、docs/RETROSPECTIVE.md，并保留 beta.1–beta.10 历史与既有本地打包产物。`docs/RELEASE.md` 的 `tools/package.mjs` 预检命令与打包示例改用 `v1.0.0-beta.11`；旧版本标签与资产不移动、不覆盖。
+
 ## [1.0.0-beta.10] - 2026-12-17
 
 > **验收状态（2026-12-17）：** beta.10 是本地候选，已在本机 Desktop profile 从本地 beta.10 tgz 安装并应用（`application: applied`）：`list_bundles` 显示 `dsh-model-relay` 1.0.0-beta.10 且 enabled/installed 均为 true，旧 `@local/dsh-ai-collab` 停用，`selectedDefault` 仍为 `relay-quality`，`dsh_relay_config read` 显示 `runtime.active`/`appliedActive` 为 true、`legacy.detected` 为 false。已完成一次真实 UI 的只读核对：新开会话的预设下拉只显示内置模式与新版接力预设；在空输入框仅键入 `@` 后，引用菜单分组为“文件与文件夹”“对话”“插件”，未出现“子智能体”会话分组，未出现 `origin=subagent` 的会话候选（菜单 50 条对话候选均对应非 subagent 根会话；磁盘上 241 个 `origin=subagent` 会话中有标题者无一出现），普通根会话与文件引用仍可见；“插件”分组仍列出已安装插件入口。验证后已清空输入并退出草稿，未发送消息、未发起模型请求。真实模型 E2E 尚未验证/未通过，其他手工核对项仍未验收；未发布到 npm。GitHub 发布由标签 `v1.0.0-beta.10` 的 Release 工作流生成，发布状态与资产以 [GitHub Releases](https://github.com/3jsos/dsh-model-relay/releases) 为准，发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。

@@ -14,7 +14,7 @@ import { createQuotaGuard } from './lib/quota-guard.js'
 import { createCostGuard } from './lib/cost-guard.js'
 import { createCostRouter } from './lib/cost-router.js'
 import { createUsageLedger } from './lib/usage-ledger.js'
-import { createReferenceFilter } from './lib/reference-filter.js'
+import { createReferenceFilter, listSubagentReferenceCandidates, SUBAGENT_CANDIDATE_LIMIT } from './lib/reference-filter.js'
 
 export const inject = ['connection', 'agentPresets', 'agents', 'commands', 'tools', 'llm']
 
@@ -435,11 +435,49 @@ export async function apply(ctx, options = {}) {
     return { message: '配额守卫设置已保存。', warn: false, quotaGuard: snapshot }
   }
 
+  /**
+   * List only subagent (child/nested/cross-session) reference candidates for the
+   * relay main conversation's expandable "子对话" submenu. The built-in @ list
+   * keeps hiding subagents through the installed resolver wrapper; this action
+   * reads the un-wrapped original list and filters by durable subagent origin.
+   * Relay workers/critics and non-relay sessions receive [] and keep DSH's
+   * native menu; nothing is written, installed, or added to session history.
+   */
+  async function handleReferenceSubagents(input, signal) {
+    for (const key of Object.keys(input)) {
+      if (key !== 'action' && key !== 'session' && key !== 'query') {
+        throw new Notice('参数无效：子对话引用只接受 session 与 query。')
+      }
+    }
+    if (typeof input.session !== 'string' || input.session.length === 0 || input.session.length > 200) {
+      throw new Notice('缺少有效的会话标识。')
+    }
+    if (input.query !== undefined && (typeof input.query !== 'string' || input.query.length > 200)) {
+      throw new Notice('搜索文本无效。')
+    }
+    let agent
+    try { agent = ctx.agents && typeof ctx.agents.get === 'function' ? ctx.agents.get(input.session) : undefined } catch { agent = undefined }
+    if (!agent) return { candidates: [] }
+    let preset = null
+    try { preset = engine.managedPresetFor(agent) } catch { preset = null }
+    if (typeof preset !== 'string' || !preset || preset === 'relay-worker' || preset === 'relay-critic') {
+      return { candidates: [] }
+    }
+    let candidates
+    try {
+      candidates = await listSubagentReferenceCandidates(ctx, agent, input.query ?? '', SUBAGENT_CANDIDATE_LIMIT, signal)
+    } catch {
+      candidates = []
+    }
+    return { candidates: Array.isArray(candidates) ? candidates : [] }
+  }
+
   async function handle(input, signal) {
     signal.throwIfAborted()
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Notice('不支持的操作。')
     if (input.action === 'guardSave') return handleGuardSave(input)
     if (input.action === 'budgetSave') return handleBudgetSave(input)
+    if (input.action === 'referenceSubagents') return handleReferenceSubagents(input, signal)
     if (input.action === 'login') return auth.begin(input.provider)
     if (input.action === 'authorization') return auth.update(input)
     if (input.action === 'model' || input.action === 'test') {

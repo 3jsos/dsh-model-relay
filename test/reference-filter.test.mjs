@@ -1,7 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { createReferenceFilter, installReferenceFilter } from '../lib/reference-filter.js'
+import {
+  createReferenceFilter,
+  installReferenceFilter,
+  listSubagentReferenceCandidates,
+  SUBAGENT_CANDIDATE_LIMIT,
+} from '../lib/reference-filter.js'
 
 const SUBAGENT_IDS = ['sub-direct', 'sub-nested', 'sub-other', 'sub-noparent']
 const NORMAL_ALPHA_IDS = ['normal-a', 'normal-b', 'normal-c']
@@ -456,4 +461,81 @@ test('dispose restores an original own method and createReferenceFilter follows 
   await fallback.ready
   assert.equal(fallback.installed, false)
   await fallback.dispose()
+})
+
+function referenceCtx(resolver) {
+  return { get(name) { return name === 'sessionReferenceResolver' ? resolver : undefined } }
+}
+
+function canonicalMention(sessionId, label) {
+  const escaped = label.replace(/[\\\]]/g, match => '\\' + match)
+  return '@[' + escaped + '](dsh-session:' + Buffer.from(JSON.stringify(sessionId), 'utf8').toString('base64url') + ')'
+}
+
+test('subagent candidate helper bypasses the wrapper, returns only durable subagents, and keeps canonical mentions', async () => {
+  const { resolver, original, originalCalls, originCalls } = makeResolver({ candidateLimit: 2 })
+  const release = installReferenceFilter(resolver, { runtime: makeRuntime() })
+  const ctx = referenceCtx(resolver)
+  const agent = makeAgent('relay-quality')
+  try {
+    const rows = await listSubagentReferenceCandidates(ctx, agent, '', 20)
+    assert.deepEqual(idsOf(rows), SUBAGENT_IDS)
+    assert.equal(idsOf(rows).includes(agent.id), false, 'the requesting agent remains excluded by the original list')
+    assert.equal(originalCalls.length, 1, 'the helper calls the un-wrapped list once, without the filter refill path')
+    assert.equal(originalCalls[0].self, resolver)
+    assert.equal(originalCalls[0].args[0], agent)
+    assert.equal(originalCalls[0].args[1], '')
+    assert.equal(originalCalls[0].args[2], 20)
+    assert.equal(originCalls.length, 1)
+    assert.equal(rows[0].mention, canonicalMention('sub-direct', 'alpha direct'))
+    assert.equal(rows[0].displayTitle, 'alpha direct')
+    assert.equal(rows[0].label, 'alpha direct')
+    assert.equal(rows[0].sameWorkspace, true)
+    assert.equal(rows[0].cwd, '/workspace')
+
+    const filtered = await listSubagentReferenceCandidates(ctx, agent, 'alpha', 2)
+    assert.deepEqual(idsOf(filtered), ['sub-direct'], 'query and limit stay those of the original resolver')
+    assert.equal(originalCalls.at(-1).args[1], 'alpha')
+    assert.equal(originalCalls.at(-1).args[2], 2)
+
+    const none = await listSubagentReferenceCandidates(ctx, agent, 'beta', 20)
+    assert.deepEqual(none, [], 'ordinary sessions (even with parentSession) never enter the subagent menu')
+
+    await listSubagentReferenceCandidates(ctx, agent)
+    assert.equal(originalCalls.at(-1).args[2], SUBAGENT_CANDIDATE_LIMIT, 'empty query asks for every known subagent by default')
+  } finally {
+    release()
+  }
+  assert.equal(resolver.listCandidates, original)
+})
+
+test('subagent candidate helper works without a wrapper and escapes labels in canonical mentions', async () => {
+  const records = [
+    { header: { id: 'self', origin: 'user' }, title: 'root' },
+    { header: { id: 'sub-x', origin: 'subagent', parentSession: 'self' }, title: 'alpha ]\\ title' },
+    { header: { id: 'normal-x', origin: 'user' }, title: 'alpha normal' },
+  ]
+  const { resolver } = makeResolver({ records, candidateLimit: 4 })
+  const rows = await listSubagentReferenceCandidates(referenceCtx(resolver), makeAgent('relay-quality'), 'alpha', 10)
+  assert.deepEqual(idsOf(rows), ['sub-x'])
+  assert.equal(rows[0].mention, canonicalMention('sub-x', 'alpha ]\\ title'))
+})
+
+test('subagent candidate helper reports nothing on unavailable, invalid, failed or aborted reads', async () => {
+  const { resolver } = makeResolver({ candidateLimit: 4 })
+  assert.deepEqual(await listSubagentReferenceCandidates({ get() { return undefined } }, makeAgent('relay-quality'), '', 5), [])
+  assert.deepEqual(await listSubagentReferenceCandidates(referenceCtx(resolver), null, '', 5), [])
+  assert.deepEqual(await listSubagentReferenceCandidates(referenceCtx(resolver), undefined, '', 5), [])
+  const badQuery = await listSubagentReferenceCandidates(referenceCtx(resolver), makeAgent('relay-quality'), 42, 20)
+  assert.deepEqual(idsOf(badQuery), SUBAGENT_IDS, 'a non-string query behaves like an empty query')
+
+  const failOrigin = makeResolver({ candidateLimit: 4, sessionQuery: { async listSessions() { throw new Error('origin unavailable') } } })
+  assert.deepEqual(await listSubagentReferenceCandidates(referenceCtx(failOrigin.resolver), makeAgent('relay-quality'), '', 5), [], 'without durable origin evidence no session is labeled as a subagent')
+
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(
+    () => listSubagentReferenceCandidates(referenceCtx(resolver), makeAgent('relay-quality'), '', 5, controller.signal),
+    error => error && (error.name === 'AbortError' || error.code === 'SESSION_REFERENCE_CANCELLED'),
+  )
 })

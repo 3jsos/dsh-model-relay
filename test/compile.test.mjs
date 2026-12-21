@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compile, RelayConfigError, LIMITS, REASONING_EFFORTS } from '../lib/compile.mjs';
-import { defaults as createDefaults } from '../lib/defaults.js';
+import { defaults as createDefaults, QUALITY_INSTRUCTION } from '../lib/defaults.js';
 import { normalizeRoutes } from '../lib/guard.js';
 import { buildConfig, describeConfigError } from '../lib/store.js';
 import fs from 'node:fs';
@@ -98,7 +98,7 @@ test('self-contained fixture matches the agreed default configuration', () => {
       helper: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
     },
     modes: {
-      quality: { name: '接力 · 质量协作', role: 'lead', primary: 'analyst', executor: 'worker', helper: 'helper', reviewer: 'analyst' },
+      quality: { name: '接力 · 质量协作', role: 'lead', primary: 'analyst', executor: 'worker', helper: 'helper', reviewer: 'analyst', instruction: QUALITY_INSTRUCTION },
       fast: { name: '接力 · 快省协作', role: 'execute', primary: 'worker', reviewer: 'analyst' },
       review: { name: '接力 · 只读审阅', role: 'review', primary: 'analyst' },
     },
@@ -309,10 +309,34 @@ test('quality lead has only read/search/skill tools and delegates to all configu
   for (const token of [
     '{{model}}', 'relay_execute', 'relay_quick', 'relay_review',
     '自包含合同', '写入域', 'wait_agent', '实际读取', 'send_message',
-    '独立复核', '每次实质变更完成后', '不可用', '披露',
+    '独立复核', '按需独立复核', '不要无条件全量复核', '针对性复核', '不可用', '披露',
     '旧会话只读交接', '如实报告', '权限', 'read_image',
   ]) assert.ok(text.includes(token), 'quality persona must mention ' + token);
   assert.equal(text.includes('run_code'), false, 'lead preset is not PTC');
+});
+
+test('default quality mode carries the tested Astra-plan / DSF-execute / automatic-acceptance / evidence-escalation policy', () => {
+  const insert = insertOf();
+  const quality = personaOf(findPreset(insert, 'relay-quality'));
+  for (const token of [
+    '默认质量协作策略（依据 2026-12-21 Astra × DSF 谷价实测）',
+    '任务分类与风险识别',
+    'relay_quick（helper 别名首选 DSF Low）',
+    'relay_execute（executor 别名首选 DSF High）',
+    '可复用的验收清单',
+    '自动验收优先',
+    '证据驱动升级与提前终止',
+    '不要无条件全量复核',
+    '1.9 万 token',
+  ]) assert.ok(quality.includes(token), 'default quality policy must mention ' + token);
+  assert.ok(quality.includes('### 当前模式的补充要求\n\n默认质量协作策略'), 'the policy rides the quality mode instruction block');
+  assert.equal(quality.includes('每次实质变更完成后'), false, 'the old unconditional review mandate must be gone');
+  for (const row of insert.slice(1)) {
+    assert.equal(personaOf(row).includes('每次实质变更完成后'), false, row.id + ' must use on-demand review wording');
+  }
+  assert.equal(personaOf(findPreset(insert, 'relay-fast')).includes('默认质量协作策略'), false, 'quality policy must not leak into fast');
+  assert.equal(personaOf(findPreset(insert, 'relay-worker')).includes('默认质量协作策略'), false, 'quality policy must not leak into worker');
+  assert.equal(personaOf(findPreset(insert, 'relay-critic')).includes('默认质量协作策略'), false, 'quality policy must not leak into critic');
 });
 
 test('fast execute mode uses full PTC toolchain and only the configured reviewer target', () => {
@@ -346,7 +370,7 @@ test('fast execute mode uses full PTC toolchain and only the configured reviewer
     maxDepth: 1,
   });
   const text = personaOf(row);
-  for (const token of ['run_code', 'PTC', 'relay_review', 'wait_agent', '自包含合同', '写入域', '每次实质变更完成后', '披露', '旧会话只读交接', '权限']) {
+  for (const token of ['run_code', 'PTC', 'relay_review', 'wait_agent', '自包含合同', '写入域', '按需独立复核', '不要无条件全量复核', '披露', '旧会话只读交接', '权限']) {
     assert.ok(text.includes(token), 'fast persona must mention ' + token);
   }
   assert.equal(text.includes('relay_execute'), false);
@@ -514,12 +538,12 @@ test('custom modes, custom aliases, omitted efforts and omitted targets compile 
   assert.ok(leadMinText.includes('未配置独立复核'));
   assert.equal(leadMinText.includes('relay_quick'), false);
   assert.equal(leadMinText.includes('relay_review'), false);
-  assert.equal(leadMinText.includes('每次实质变更完成后'), false);
+  assert.equal(leadMinText.includes('按需独立复核'), false);
 
   const leadFull = findPreset(insert, 'relay-lead-full');
   assert.deepEqual(subagentToolNames(leadFull), ['relay_execute', 'relay_quick', 'relay_review']);
   assert.deepEqual(subagentRows(leadFull).map((entry) => entry.config.agentPreset), ['relay-worker', 'relay-worker', 'relay-critic']);
-  assert.ok(personaOf(leadFull).includes('每次实质变更完成后'));
+  assert.ok(personaOf(leadFull).includes('按需独立复核'));
 
   const reviewX = findPreset(insert, 'relay-review-x');
   assert.equal(subagentRows(reviewX).length, 0);
@@ -546,6 +570,9 @@ test('mode and top-level instructions are trimmed, newline-normalized, and kept 
   const config = fresh();
   config.instruction = '  顶层补充\r\n第二行  ';
   config.modes.fast.instruction = '  模式补充\r\n第二行  ';
+  // The built-in quality policy is tested separately; clear it to isolate the
+  // generic mode/top-level instruction placement behavior here.
+  delete config.modes.quality.instruction;
   const insert = insertOf(config);
 
   const fast = personaOf(findPreset(insert, 'relay-fast'));
@@ -558,12 +585,12 @@ test('mode and top-level instructions are trimmed, newline-normalized, and kept 
   const quality = personaOf(findPreset(insert, 'relay-quality'));
   assert.ok(quality.includes('### 本预设的通用补充要求\n\n顶层补充\n第二行'));
   assert.equal(quality.includes('### 当前模式的补充要求'), false);
-  assert.equal(quality.includes('模式补充'), false);
+  assert.equal(quality.includes('### 当前模式的补充要求\n\n模式补充'), false);
 
   for (const presetId of ['relay-worker', 'relay-critic']) {
     const text = personaOf(findPreset(insert, presetId));
     assert.ok(text.includes('### 本预设的通用补充要求\n\n顶层补充\n第二行'));
-    assert.equal(text.includes('模式补充'), false);
+    assert.equal(text.includes('### 当前模式的补充要求\n\n模式补充'), false);
   }
 });
 
@@ -1299,7 +1326,7 @@ test('defaults() returns fresh v1 defaults that match the public example and car
 
   const example = JSON.parse(fs.readFileSync(new URL('../examples/relay.json', import.meta.url), 'utf8'));
   assert.deepEqual(example, second);
-  assert.equal(JSON.stringify(example).includes('\\'), false, 'examples must not contain Windows local paths');
+  assert.equal(/[A-Za-z]:\\\\/.test(JSON.stringify(example)), false, 'examples must not contain Windows local paths');
   assert.equal(/https?:\/\//i.test(JSON.stringify(example)), false, 'examples must not contain URLs');
   assert.equal(/api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password/i.test(JSON.stringify(example)), false);
   assert.doesNotThrow(() => compile(second), 'public defaults must compile');

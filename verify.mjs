@@ -148,7 +148,9 @@ assert.ok(changelogText.includes('runtime.legacy') && changelogText.includes('te
 assert.ok(changelogText.includes('autoRestore') && changelogText.includes('Token 用量') && changelogText.includes('usage-ledger') && changelogText.includes('check-relay-e2e'), 'CHANGELOG must document beta.9 opt-in autoRestore, token usage ledger/budget, and offline relay E2E checker')
 assert.ok(changelogText.includes('reference-filter') && changelogText.includes('sessionReferenceResolver') && changelogText.includes("header.origin === 'subagent'") && changelogText.includes('fail-open'), 'CHANGELOG must document beta.10 process-local @ reference candidate filter and fail-open scope')
 assert.ok(changelogText.includes('不是权限隔离') && changelogText.includes('prepare'), 'CHANGELOG must document beta.10 @ reference filter non-permission and prepare boundaries')
-for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3', '1.0.0-beta.4', '1.0.0-beta.5', '1.0.0-beta.6', '1.0.0-beta.7', '1.0.0-beta.8', '1.0.0-beta.9']) {
+assert.ok(changelogText.includes('relay-subagents') && changelogText.includes('referenceSubagents') && changelogText.includes('toggleSource') && changelogText.includes('listSubagentReferenceCandidates'), 'CHANGELOG must document beta.11 sub-conversation hidden menu source, RPC, toggleSource and helper')
+assert.ok(changelogText.includes('QUALITY_INSTRUCTION') && changelogText.includes('默认质量协作策略') && changelogText.includes('按需独立复核') && changelogText.includes('自动验收优先'), 'CHANGELOG must document beta.12 default quality collaboration policy and on-demand review')
+for (const historical of ['1.0.0-beta.1', '1.0.0-beta.2', '1.0.0-beta.3', '1.0.0-beta.4', '1.0.0-beta.5', '1.0.0-beta.6', '1.0.0-beta.7', '1.0.0-beta.8', '1.0.0-beta.9', '1.0.0-beta.10', '1.0.0-beta.11']) {
   assert.ok(changelogText.includes(`## [${historical}]`), `CHANGELOG must retain the ${historical} history entry`)
 }
 const releaseGuide = readText('docs/RELEASE.md')
@@ -156,7 +158,7 @@ const releaseTag = `v${pkg.version}`
 assert.ok(releaseGuide.includes('`' + releaseTag + '`'), 'docs/RELEASE.md must document the current tag')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz`), 'docs/RELEASE.md must document the current archive name')
 assert.ok(releaseGuide.includes(`dsh-model-relay-${pkg.version}.tgz.sha256`), 'docs/RELEASE.md must document the current checksum name')
-for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3', 'v1.0.0-beta.4', 'v1.0.0-beta.5', 'v1.0.0-beta.6', 'v1.0.0-beta.7', 'v1.0.0-beta.8', 'v1.0.0-beta.9']) {
+for (const historical of ['v1.0.0-beta.1', 'v1.0.0-beta.2', 'v1.0.0-beta.3', 'v1.0.0-beta.4', 'v1.0.0-beta.5', 'v1.0.0-beta.6', 'v1.0.0-beta.7', 'v1.0.0-beta.8', 'v1.0.0-beta.9', 'v1.0.0-beta.10', 'v1.0.0-beta.11']) {
   assert.ok(releaseGuide.includes(historical), `docs/RELEASE.md must preserve historical tag ${historical}`)
 }
 assert.ok(releaseGuide.includes('候选编辑器') && releaseGuide.includes('模型别名'), 'docs/RELEASE.md must cover per-alias candidate editor manual acceptance')
@@ -173,6 +175,12 @@ for (const token of ['autoRestore', '_usage', 'MODEL_RELAY_TOKEN_BUDGET', 'tools
 for (const token of ['lib/reference-filter.js', 'test/reference-filter.test.mjs', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', 'prepare', '真实模型 E2E']) {
   assert.ok(releaseGuide.includes(token), `docs/RELEASE.md must cover beta.10 @ reference filter capability/boundary: ${token}`)
 }
+for (const token of ['relay-subagents', 'referenceSubagents', '子对话', 'beta.11']) {
+  assert.ok(releaseGuide.includes(token), `docs/RELEASE.md must cover beta.11 sub-conversation menu: ${token}`)
+}
+for (const token of ['beta.12', 'QUALITY_INSTRUCTION', '默认质量协作策略', '按需复核', 'v1.0.0-beta.12']) {
+  assert.ok(releaseGuide.includes(token), `docs/RELEASE.md must cover beta.12 default quality policy: ${token}`)
+}
 const readmeText = readText('README.md')
 assert.ok(readmeText.includes('`v' + pkg.version + '`'), 'README.md must document the current version')
 assert.ok(readmeText.includes(`dsh-model-relay-${pkg.version}.tgz`), 'README.md must document the current archive name')
@@ -182,6 +190,12 @@ for (const token of ['autoRestore', '_usage', 'MODEL_RELAY_TOKEN_BUDGET', 'tools
 for (const token of ['reference-filter', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', 'prepare', '真实模型 E2E']) {
   assert.ok(readmeText.includes(token), `README.md must document beta.10 @ reference filter capability/boundary: ${token}`)
 }
+for (const token of ['relay-subagents', 'referenceSubagents', 'toggleSource', 'listSubagentReferenceCandidates', '子对话']) {
+  assert.ok(readmeText.includes(token), `README.md must document beta.11 sub-conversation menu: ${token}`)
+}
+for (const token of ['beta.12', 'QUALITY_INSTRUCTION', '默认 `quality` 质量协作策略', '按需独立复核', '自动验收优先']) {
+  assert.ok(readmeText.includes(token), `README.md must document beta.12 default quality policy: ${token}`)
+}
 const securityText = readText('SECURITY.md')
 assert.ok(securityText.includes('`v' + pkg.version + '`'), 'SECURITY.md must document the target version')
 for (const token of ['autoRestore', '_usage', 'MODEL_RELAY_TOKEN_BUDGET']) {
@@ -189,6 +203,12 @@ for (const token of ['autoRestore', '_usage', 'MODEL_RELAY_TOKEN_BUDGET']) {
 }
 for (const token of ['reference-filter', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', 'prepare']) {
   assert.ok(securityText.includes(token), `SECURITY.md must document beta.10 @ reference filter security boundary: ${token}`)
+}
+for (const token of ['relay-subagents', 'referenceSubagents', 'toggleSource', '不是权限隔离']) {
+  assert.ok(securityText.includes(token), `SECURITY.md must document beta.11 sub-conversation menu boundary: ${token}`)
+}
+for (const token of ['beta.12', 'quality', 'relay_review', '按需复核', '不放宽工具权限']) {
+  assert.ok(securityText.includes(token), `SECURITY.md must document beta.12 default quality policy boundary: ${token}`)
 }
 const providersGuide = readText('docs/PROVIDERS.md')
 assert.ok(providersGuide.includes('`v' + pkg.version + '`'), 'docs/PROVIDERS.md must document the target version')
@@ -198,9 +218,21 @@ for (const token of ['autoRestore', '_usage', 'MODEL_RELAY_TOKEN_BUDGET']) {
 for (const token of ['reference-filter', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', 'prepare']) {
   assert.ok(providersGuide.includes(token), `docs/PROVIDERS.md must document beta.10 @ reference filter capability/boundary: ${token}`)
 }
+for (const token of ['relay-subagents', 'referenceSubagents', 'toggleSource', 'listSubagentReferenceCandidates']) {
+  assert.ok(providersGuide.includes(token), `docs/PROVIDERS.md must document beta.11 sub-conversation menu: ${token}`)
+}
+for (const token of ['beta.12', 'QUALITY_INSTRUCTION', '默认质量协作策略', '按需独立复核', '自动验收优先']) {
+  assert.ok(providersGuide.includes(token), `docs/PROVIDERS.md must document beta.12 default quality policy: ${token}`)
+}
 const retrospectiveText = readText('docs/RETROSPECTIVE.md')
 for (const token of ['beta.10', 'reference-filter', 'sessionReferenceResolver', 'fail-open', '不是权限隔离', '真实模型 E2E']) {
   assert.ok(retrospectiveText.includes(token), `docs/RETROSPECTIVE.md must document beta.10 status/boundary: ${token}`)
+}
+for (const token of ['beta.11', 'relay-subagents', 'referenceSubagents', 'toggleSource', 'listSubagentReferenceCandidates']) {
+  assert.ok(retrospectiveText.includes(token), `docs/RETROSPECTIVE.md must document beta.11 sub-conversation menu: ${token}`)
+}
+for (const token of ['beta.12', 'QUALITY_INSTRUCTION', 'quality', '按需独立复核', '自动验收优先']) {
+  assert.ok(retrospectiveText.includes(token), `docs/RETROSPECTIVE.md must document beta.12 default quality policy: ${token}`)
 }
 const skillText = readText('skills/model-relay-config/SKILL.md')
 for (const field of ['candidates', 'tier', 'price', 'peakAware']) {
@@ -260,6 +292,8 @@ const referenceFilterModule = await import(pathToFileURL(absolute('lib/reference
 for (const name of ['installReferenceFilter', 'createReferenceFilter']) {
   assert.equal(typeof referenceFilterModule[name], 'function', 'lib/reference-filter.js must export ' + name + '()')
 }
+assert.equal(typeof referenceFilterModule.listSubagentReferenceCandidates, 'function', 'lib/reference-filter.js must export listSubagentReferenceCandidates()')
+assert.equal(referenceFilterModule.SUBAGENT_CANDIDATE_LIMIT, 500, 'the subagent menu has a fixed 500 candidate host cap')
 const refProbeRecords = [
   { header: { id: 'self', origin: 'user' }, title: 'alpha self' },
   { header: { id: 'normal-a', origin: 'user', parentSession: 'self' }, title: 'alpha normal A' },
@@ -336,17 +370,66 @@ try {
   refRelease()
 }
 assert.equal(refManagedProbe.resolver.listCandidates, refManagedProbe.original, 'dispose must restore the original instance method')
+const subagentProbe = makeRefProbeResolver()
+const subagentRelease = referenceFilterModule.installReferenceFilter(subagentProbe.resolver, { runtime: refProbeRuntime })
+try {
+  const subagentRows = await referenceFilterModule.listSubagentReferenceCandidates(
+    { get: name => name === 'sessionReferenceResolver' ? subagentProbe.resolver : undefined },
+    { id: 'self', managedPreset: 'relay-quality' },
+    'alpha',
+    100,
+  )
+  assert.deepEqual(subagentRows.map(row => row.sessionId), ['sub-direct', 'sub-nested', 'sub-other'], 'the helper reads the un-wrapped original list and keeps only durable subagent origins')
+  assert.equal(subagentRows[0].displayTitle, 'alpha direct')
+  assert.equal(subagentRows[0].mention, '@[alpha direct](dsh-session:' + Buffer.from(JSON.stringify('sub-direct'), 'utf8').toString('base64url') + ')', 'the helper emits the canonical session mention')
+  const ordinary = await subagentProbe.resolver.listCandidates({ id: 'self', managedPreset: 'relay-quality' }, 'alpha', 100)
+  assert.deepEqual(ordinary.map(row => row.sessionId), ['normal-a', 'normal-b'], 'the wrapped list simultaneously hides subagents from the main reference source')
+  assert.deepEqual(await referenceFilterModule.listSubagentReferenceCandidates({ get: () => undefined }, { id: 'self' }, '', 5), [], 'a missing resolver returns no subagents')
+  assert.deepEqual(await referenceFilterModule.listSubagentReferenceCandidates({ get: () => subagentProbe.resolver }, null, '', 5), [], 'a missing agent returns no subagents')
+  const abortController = new AbortController()
+  abortController.abort()
+  await assert.rejects(
+    () => referenceFilterModule.listSubagentReferenceCandidates({ get: () => subagentProbe.resolver }, { id: 'self' }, '', 5, abortController.signal),
+    error => error && (error.name === 'AbortError' || error.code === 'SESSION_REFERENCE_CANCELLED'),
+    'an aborted menu request is not silently turned into an ordinary list',
+  )
+} finally {
+  subagentRelease()
+}
+assert.equal(subagentProbe.resolver.listCandidates, subagentProbe.original, 'dispose restores the original resolver after helper probes')
 const hostRefSource = readText('index.js')
-for (const token of ["from './lib/reference-filter.js'", 'createReferenceFilter(ctx, { runtime: engine })', 'await referenceFilter.dispose()']) {
+for (const token of ["from './lib/reference-filter.js'", 'createReferenceFilter(ctx, { runtime: engine })', 'await referenceFilter.dispose()', 'listSubagentReferenceCandidates', 'SUBAGENT_CANDIDATE_LIMIT', 'referenceSubagents', 'relay-worker', 'relay-critic']) {
   assert.ok(hostRefSource.includes(token), 'index.js must wire the process-local @ reference filter: ' + token)
 }
-pass('beta.10 process-local @ reference filter hides subagent candidates only for managed relay main presets, preserves limit/remote/order, delegates non-relay/worker/critic, fails open, and restores on dispose')
+for (const token of ['name: SUBAGENT_MENU_SOURCE', "'relay-subagents'", 'referenceSubagents', 'toggleSource', 'menu.subagents.toggle', 'appearance: \'session\'']) {
+  assert.ok(readText('panel.js').includes(token), 'panel.js must carry the beta.11 sub-conversation @ source: ' + token)
+}
+for (const token of ["'relay-subagents'", 'toggleSource', 'referenceSubagents', "menu.subagents.section"]) {
+  assert.ok(readText('client.js').includes(token), 'built client.js must carry the beta.11 sub-conversation @ source: ' + token)
+}
+pass('beta.10/beta.11 process-local @ reference filter hides subagent candidates only for managed relay main presets, preserves limit/remote/order, delegates non-relay/worker/critic, fails open, and restores on dispose; the subagent helper bypasses the wrapper, keeps durable subagent origins and canonical mentions, and rejects aborted requests')
 
 // Per-alias model candidates are compiled in order and keep legacy shorthand configs unchanged.
 const compileModule = await import(pathToFileURL(absolute('lib/compile.mjs')).href)
 const exampleConfig = readJson('examples/relay.json')
 const cloneExample = () => JSON.parse(JSON.stringify(exampleConfig))
 const compiledExample = compileModule.compile(cloneExample())[0].insert[0].config.routes
+const defaultsProbe = await import(pathToFileURL(absolute('lib/defaults.js')).href)
+assert.ok(typeof defaultsProbe.QUALITY_INSTRUCTION === 'string' && defaultsProbe.QUALITY_INSTRUCTION.length > 500 && defaultsProbe.QUALITY_INSTRUCTION.length <= compileModule.LIMITS.instructionLength, 'QUALITY_INSTRUCTION must be a bounded non-empty policy')
+assert.equal(exampleConfig.modes.quality.instruction, defaultsProbe.QUALITY_INSTRUCTION, 'the public example carries the same default quality policy as defaults()')
+const qualityPolicyInsert = compileModule.compile(cloneExample())[0].insert
+const qualityPresetRow = qualityPolicyInsert.find(row => row.id === 'preset-relay-quality')
+const qualityPersona = qualityPresetRow.config.plugins.find(plugin => plugin.id === 'persona').config.prefix
+for (const token of ['默认质量协作策略（依据 2026-12-21 Astra × DSF 谷价实测）', '任务分类与风险识别', 'relay_quick（helper 别名首选 DSF Low）', 'relay_execute（executor 别名首选 DSF High）', '自动验收优先', '证据驱动升级与提前终止', '按需独立复核', '不要无条件全量复核', '1.9 万 token']) {
+  assert.ok(qualityPersona.includes(token), 'compiled default quality persona must include ' + token)
+}
+assert.equal(qualityPersona.includes('每次实质变更完成后'), false, 'the old unconditional review mandate must be absent')
+for (const row of qualityPolicyInsert.slice(1)) {
+  if (row.id === 'preset-relay-quality') continue
+  const text = row.config.plugins.find(plugin => plugin.id === 'persona')?.config?.prefix ?? ''
+  assert.equal(text.includes('默认质量协作策略'), false, 'default quality policy must not leak into ' + row.id)
+}
+pass('default quality mode embeds the recommended Astra-plan / DSF-execute / automatic-acceptance / evidence-escalation policy and on-demand review wording')
 for (const presetId of ['relay-quality', 'relay-fast', 'relay-review', 'relay-worker', 'relay-critic']) {
   const route = compiledExample[presetId]
   for (const field of ['primaryBackups', 'targetBackups', 'primaryCandidates', 'targetCandidates']) {
